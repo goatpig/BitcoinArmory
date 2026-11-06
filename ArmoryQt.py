@@ -4561,7 +4561,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             self.updateStatusBarText()
          self.updateSyncProgress()
 
-      elif which == 'disconnected':
+      elif which in ('disconnected', 'bdvDropped'):
          self.setDashboardDetails()
          self.updateStatusBarText()
 
