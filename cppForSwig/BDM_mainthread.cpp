@@ -124,8 +124,9 @@ void BlockDataManagerThread::run()
       WAIT_ON_START_SIGNAL,
       SYNC_DB,
       ENABLE_ZC,
-      LOOP_OVER_BLOCKS,
       ERROR,
+      //the db is ready in the states from here on
+      BDM_READY,
       EXIT
    };
 
@@ -228,11 +229,11 @@ void BlockDataManagerThread::run()
                bdm->enableZeroConf(Config::DBSettings::clearMempool());
             }
             pimpl->readyPromise.set_value(true);
-            bdmStep = Sequence::LOOP_OVER_BLOCKS;
+            bdmStep = Sequence::BDM_READY;
             break;
          }
 
-         case Sequence::LOOP_OVER_BLOCKS:
+         case Sequence::BDM_READY:
          {
             auto newBlockStack = bdm->processNode->getInvBlockStack();
             try {
@@ -289,8 +290,14 @@ void BlockDataManagerThread::run()
       }
    }
 
-   if (bdmStep != Sequence::EXIT) {
-      //on errors, isReadyPromise has yet to be set
+   /*
+   ENABLE_ZC sets the ready promise on the way to BDM_READY. shutdown()
+   clears the run flag before it terminates the new block queue, so a busy
+   thread can leave the loop in BDM_READY as well as EXIT: the promise is
+   set by then. Ending before BDM_READY means the db never got ready (an
+   init error, or a shutdown before ENABLE_ZC).
+   */
+   if (bdmStep < Sequence::BDM_READY) {
       pimpl->readyPromise.set_value(false);
       LOGERR << "bdm thread failed with status: " << (int)bdmStep;
    } else {
