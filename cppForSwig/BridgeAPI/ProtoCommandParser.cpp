@@ -1861,7 +1861,7 @@ bool ProtoCommandParser::processData(
 
          //a prompt's handler is gone once its reply is processed, keep
          //that failure fatal as before
-         if (toBridge.which() == Codec::Bridge::ToBridge::NOTIFICATION) {
+         if (toBridge.which() == Codec::Bridge::ToBridge::PROMPT) {
             return false;
          }
          referenceId = toBridge.getReferenceId();
