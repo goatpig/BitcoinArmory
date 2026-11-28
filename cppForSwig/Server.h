@@ -122,7 +122,7 @@ public:
    ClientConnection(struct lws*, uint64_t,
       std::unique_ptr<Armory::NetworkPeers::PeerStoreView>, bool);
 
-   void closeConnection(WebSocketServer*);
+   void closeConnection(WebSocketServer*) const;
    void processReadQueue(std::shared_ptr<Clients>, WebSocketServer*);
    bool isMaster(void) const;
 };
@@ -191,6 +191,7 @@ public:
 
    static void write(const uint64_t&,
       std::unique_ptr<Armory::Network::Socket_WritePayload>);
+   static void dropConnection(const uint64_t&);
 
    std::shared_ptr<const std::map<uint64_t, ClientConnection>>
       getConnectionStateMap(void) const;

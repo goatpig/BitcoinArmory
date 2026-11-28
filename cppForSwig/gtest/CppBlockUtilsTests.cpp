@@ -3353,6 +3353,36 @@ protected:
       data[3] = 0x7F;
       return data;
    }
+
+   /*
+   A request whose root reads fine but whose one tx points past the end of
+   the message: the list pointer to its bytes claims far more than there
+   is. Only reading that tx fails.
+   */
+   static std::vector<uint8_t> requestWithBadTxPointer()
+   {
+      std::vector<uint8_t> tx{1, 2, 3};
+      capnp::MallocMessageBuilder message;
+      auto request = message.initRoot<Codec::BDV::Request>();
+      auto txList = request.initStatic().initBroadcast(1);
+      txList.set(0, capnp::Data::Reader(tx.data(), tx.size()));
+      auto data = toBytes(message);
+
+      //list pointer: low 2 bits 1, element size 2 (bytes), count above
+      unsigned found = 0;
+      for (size_t pos=8; pos + 8 <= data.size(); pos += 8) {
+         uint64_t word;
+         memcpy(&word, data.data() + pos, 8);
+         if ((word & 3) == 1 && ((word >> 32) & 7) == 2 &&
+            (word >> 35) == tx.size()) {
+            word |= uint64_t{0x1FFFFFFF} << 35;
+            memcpy(data.data() + pos, &word, 8);
+            ++found;
+         }
+      }
+      EXPECT_EQ(found, 1U);
+      return data;
+   }
 };
 
 ////
@@ -3488,11 +3518,12 @@ TEST_F(BlockUtilsBareWithServerDeathTest, DroppedConnection_ClientLeaves)
 }
 
 ////
-TEST_F(BlockUtilsBareWithServerDeathTest, MalformedRequest_RegisteredBdv)
+TEST_F(BlockUtilsBareWithServerDeathTest, UndecodableRequest_RegisteredBdv)
 {
    /*
-   A request from a registered client that fails to parse gets an error
-   reply, and the client's next request is processed
+   A registered client that sends a request that does not decode gets
+   dropped: no reply, the server closes its connection. The server keeps
+   serving other clients.
    */
    EXPECT_EXIT(runScenario([this]{
       WebSocketServer::initPeerStore({
@@ -3503,19 +3534,61 @@ TEST_F(BlockUtilsBareWithServerDeathTest, MalformedRequest_RegisteredBdv)
       auto bdvObj = connectClient(pCallback);
       bdvObj->registerWithDB(
          Config::BitcoinSettings::getMagicBytes().toHexStr());
+      ASSERT_TRUE(nodeStatusReplies(*bdvObj));
 
+      //the client fails its pending requests once the server is gone
       auto fut = sendRawRequest(*bdvObj, malformedRequest());
-      ASSERT_EQ(fut.wait_for(5s), std::future_status::ready);
+      ASSERT_EQ(fut.wait_for(10s), std::future_status::ready);
       auto reply = fut.get();
       EXPECT_FALSE(reply.success);
-      EXPECT_FALSE(reply.error.empty());
+      EXPECT_NE(reply.error.find("was disconnected"), std::string::npos)
+         << reply.error;
 
-      EXPECT_TRUE(nodeStatusReplies(*bdvObj));
+      auto otherCallback = std::make_shared<DBTestUtils::UTCallback>();
+      auto otherBdv = connectClient(otherCallback);
+      otherBdv->registerWithDB(
+         Config::BitcoinSettings::getMagicBytes().toHexStr());
+      EXPECT_TRUE(nodeStatusReplies(*otherBdv));
    }), ::testing::ExitedWithCode(0), "");
 }
 
 ////
-TEST_F(BlockUtilsBareWithServerDeathTest, MalformedRequest_UnregisteredClient)
+TEST_F(BlockUtilsBareWithServerDeathTest, UndecodableRequest_BadTxPointer)
+{
+   /*
+   A request that only fails to decode past its root (here the bytes of
+   its one tx) drops the client too, rather than failing in the handler
+   */
+   EXPECT_EXIT(runScenario([this]{
+      WebSocketServer::initPeerStore({
+         homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+      startWSServer(nullptr);
+      theBDMt_->start(Config::DBSettings::initMode());
+      ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+
+      auto pCallback = std::make_shared<DBTestUtils::UTCallback>();
+      auto bdvObj = connectClient(pCallback);
+      bdvObj->registerWithDB(
+         Config::BitcoinSettings::getMagicBytes().toHexStr());
+      ASSERT_TRUE(nodeStatusReplies(*bdvObj));
+
+      auto fut = sendRawRequest(*bdvObj, requestWithBadTxPointer());
+      ASSERT_EQ(fut.wait_for(10s), std::future_status::ready);
+      auto reply = fut.get();
+      EXPECT_FALSE(reply.success);
+      EXPECT_NE(reply.error.find("was disconnected"), std::string::npos)
+         << reply.error;
+
+      auto otherCallback = std::make_shared<DBTestUtils::UTCallback>();
+      auto otherBdv = connectClient(otherCallback);
+      otherBdv->registerWithDB(
+         Config::BitcoinSettings::getMagicBytes().toHexStr());
+      EXPECT_TRUE(nodeStatusReplies(*otherBdv));
+   }), ::testing::ExitedWithCode(0), "");
+}
+
+////
+TEST_F(BlockUtilsBareWithServerDeathTest, UndecodableRequest_UnregisteredClient)
 {
    /*
    Same as above, from a client that has yet to register its bdv
@@ -3529,13 +3602,54 @@ TEST_F(BlockUtilsBareWithServerDeathTest, MalformedRequest_UnregisteredClient)
       auto bdvObj = connectClient(pCallback);
 
       auto fut = sendRawRequest(*bdvObj, malformedRequest());
+      ASSERT_EQ(fut.wait_for(10s), std::future_status::ready);
+      auto reply = fut.get();
+      EXPECT_FALSE(reply.success);
+      EXPECT_NE(reply.error.find("was disconnected"), std::string::npos)
+         << reply.error;
+
+      auto otherCallback = std::make_shared<DBTestUtils::UTCallback>();
+      auto otherBdv = connectClient(otherCallback);
+      otherBdv->registerWithDB(
+         Config::BitcoinSettings::getMagicBytes().toHexStr());
+      EXPECT_TRUE(nodeStatusReplies(*otherBdv));
+   }), ::testing::ExitedWithCode(0), "");
+}
+
+////
+TEST_F(BlockUtilsBareWithServerDeathTest, FailingRequest_RegisteredBdv)
+{
+   /*
+   A request that decodes but fails in its handler (here a p2p broadcast
+   of a tx that does not deserialize) gets an error reply, the client
+   stays connected and its next request is served
+   */
+   EXPECT_EXIT(runScenario([this]{
+      WebSocketServer::initPeerStore({
+         homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+      startWSServer(nullptr);
+      theBDMt_->start(Config::DBSettings::initMode());
+      ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+
+      auto pCallback = std::make_shared<DBTestUtils::UTCallback>();
+      auto bdvObj = connectClient(pCallback);
+      bdvObj->registerWithDB(
+         Config::BitcoinSettings::getMagicBytes().toHexStr());
+
+      std::vector<uint8_t> invalidTx{1, 2, 3};
+      capnp::MallocMessageBuilder message;
+      auto request = message.initRoot<Codec::BDV::Request>();
+      auto txList = request.initStatic().initBroadcast(1);
+      txList.set(0, capnp::Data::Reader(invalidTx.data(), invalidTx.size()));
+
+      auto fut = sendRawRequest(*bdvObj, toBytes(message));
       ASSERT_EQ(fut.wait_for(5s), std::future_status::ready);
       auto reply = fut.get();
       EXPECT_FALSE(reply.success);
       EXPECT_FALSE(reply.error.empty());
+      EXPECT_EQ(reply.error.find("was disconnected"), std::string::npos)
+         << reply.error;
 
-      bdvObj->registerWithDB(
-         Config::BitcoinSettings::getMagicBytes().toHexStr());
       EXPECT_TRUE(nodeStatusReplies(*bdvObj));
    }), ::testing::ExitedWithCode(0), "");
 }

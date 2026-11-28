@@ -28,6 +28,7 @@
 
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <kj/exception.h>
 #include "capnp/BDV.capnp.h"
 
 using namespace Armory;
@@ -54,6 +55,41 @@ namespace {
       reply.setError(errStr);
       return std::make_unique<Network::WritePayload_Capnp>(
          msgId, std::move(builder), std::vector<uint8_t>{});
+   }
+
+   //a request whose message does not decode, see decodeRequest
+   class UndecodableRequest : public std::runtime_error
+   {
+   public:
+      using std::runtime_error::runtime_error;
+   };
+
+   struct DecodedRequest
+   {
+      std::unique_ptr<capnp::MessageReader> reader;
+      Codec::BDV::Request::Reader request;
+   };
+
+   /*
+   capnp only checks the parts of a message that get read, so a request
+   that does not decode would fail somewhere down its handler, among the
+   handler's own errors. Walk all of it before anything acts on it.
+
+   The walk checks the structure of the message (segment table, pointer
+   bounds, nesting, size), not that each pointer is of the kind its field
+   has in the schema: that still fails in the handler, with an error reply.
+   */
+   DecodedRequest decodeRequest(const Network::CapnpReader& msgReader)
+   {
+      try {
+         DecodedRequest result;
+         result.reader = msgReader.getReader();
+         result.request = result.reader->getRoot<Codec::BDV::Request>();
+         result.request.totalSize();
+         return result;
+      } catch (const kj::Exception& e) {
+         throw UndecodableRequest(e.getDescription().cStr());
+      }
    }
 
    /////////////////////////////////////////////////////////////////////////////
@@ -1576,8 +1612,8 @@ void Clients::parseStandAlonePayload(std::shared_ptr<BDV_Payload> payloadPtr)
 
    try {
       auto msgReader = msg.getReader();
-      auto capnReader = msgReader->getReader();
-      auto request = capnReader->getRoot<Codec::BDV::Request>();
+      auto decoded = decodeRequest(*msgReader);
+      auto request = decoded.request;
       if (!request.isStatic()) {
          //we only allow static requests in here
          return;
@@ -1594,6 +1630,11 @@ void Clients::parseStandAlonePayload(std::shared_ptr<BDV_Payload> payloadPtr)
                std::move(builderPtr), std::vector<uint8_t>{})
          );
       }
+   } catch (const UndecodableRequest& e) {
+      //not a request: drop the client instead of answering it
+      LOGWARN << std::format("dropping client {:x}, request does not decode: {}",
+         payloadPtr->getBdvID(), e.what());
+      WebSocketServer::dropConnection(payloadPtr->getBdvID());
    } catch (const std::exception& e) {
       //capnp exceptions do not derive from std::runtime_error
       LOGWARN << "failed to parse msg with error: " << e.what();
@@ -1647,8 +1688,15 @@ void Clients::messageParserThread()
 
       std::unique_lock<std::mutex> lock(bdvPtr->processPacketMutex_);
       std::unique_ptr<Network::Socket_WritePayload> result;
+      bool dropClient = false;
       try {
          result = processCommand(payloadPtr);
+      } catch (const UndecodableRequest& e) {
+         //not a request: drop the client instead of answering it
+         LOGWARN << std::format(
+            "dropping client {:x}, request does not decode: {}",
+            payloadPtr->getBdvID(), e.what());
+         dropClient = true;
       } catch (const std::exception& e) {
          //a malformed request should fail on its own, not end this thread
          LOGWARN << "failed to process command with error: " << e.what();
@@ -1658,7 +1706,8 @@ void Clients::messageParserThread()
       //check if the map has the next message
       {
          auto iter = bdvPtr->messageMap_.find(bdvPtr->lastValidMessageId_ + 1);
-         if (iter != bdvPtr->messageMap_.end() && iter->second.isReady()) {
+         if (!dropClient &&
+            iter != bdvPtr->messageMap_.end() && iter->second.isReady()) {
             /*
             We have the next message and it is ready, push a packet
             with no data on the queue to assign this bdv a new processing
@@ -1678,6 +1727,12 @@ void Clients::messageParserThread()
       //release the locks
       lock.unlock();
       bdvPtr->packetProcessSpinLock.store(0);
+
+      if (dropClient) {
+         //closing the socket unregisters the bdv
+         WebSocketServer::dropConnection(payloadPtr->getBdvID());
+         continue;
+      }
 
       //write back the reply if any
       if (result != nullptr) {
@@ -1857,9 +1912,8 @@ std::unique_ptr<Network::Socket_WritePayload> Clients::processCommand(
    if (msgReader == nullptr) {
       throw std::runtime_error("invalid reader");
    }
-   auto capnReader = msgReader->getReader();
-
-   auto request = capnReader->getRoot<Codec::BDV::Request>();
+   auto decoded = decodeRequest(*msgReader);
+   auto request = decoded.request;
    switch (request.which())
    {
       case Codec::BDV::Request::Which::STATIC:

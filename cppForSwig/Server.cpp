@@ -524,6 +524,22 @@ void WebSocketServer::write(const uint64_t& id,
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+void WebSocketServer::dropConnection(const uint64_t& id)
+{
+   auto instance = getInstance();
+   if (instance == nullptr) {
+      return;
+   }
+
+   auto stateMap = instance->getConnectionStateMap();
+   auto iter = stateMap->find(id);
+   if (iter == stateMap->end()) {
+      return;
+   }
+   iter->second.closeConnection(instance);
+}
+
+///////////////////////////////////////////////////////////////////////////////
 void WebSocketServer::prepareWriteThread()
 {
    while (true) {
@@ -929,7 +945,7 @@ void ClientConnection::processAEADHandshake(
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-void ClientConnection::closeConnection(WebSocketServer* instance)
+void ClientConnection::closeConnection(WebSocketServer* instance) const
 {
    run_->store(-1, std::memory_order_relaxed);
 
