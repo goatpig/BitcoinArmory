@@ -27,12 +27,18 @@
 #include <Utils/FileUtils.h>
 #include <Utils/UniversalTimer.h>
 #include <Utils/JSON_codec.cpp>
-#include <Ledgers/LedgerEntry.h>
-#include <Wallets/KDF.h>
-#include <hkdf.h>
-#include <Wallets/AuthorizedPeers.h>
 #include <Utils/BCTX.h>
 #include <Utils/TxOutScrRef.h>
+#include <Utils/BIP15x_Handshake.h>
+
+#include <Wallets/KDF.h>
+#include <Wallets/AuthorizedPeers.h>
+#include <hkdf.h>
+#include "Server.h"
+
+#include <capnp/message.h>
+#include <capnp/serialize.h>
+#include "capnp/BDV.capnp.h"
 
 using namespace std;
 using namespace Armory;
@@ -4990,6 +4996,394 @@ TEST(FileCopyTests, XorPartialChunk)
    }
 
    FileUtils::removeDirectory(dir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+class WebSocketMessageTests : public ::testing::Test
+{
+protected:
+   void SetUp() override
+   {
+      startupBIP151CTX();
+      startupBIP150CTX(4);
+   }
+
+   //serialized packets start with LWS_PRE bytes of room for lws, which
+   //are not sent over the wire
+   static BinaryData toWire(const BinaryData& packet)
+   {
+      return packet.getSliceCopy(LWS_PRE, packet.getSize() - LWS_PRE);
+   }
+
+   /*
+   packet header for fragments and segments:
+     uint32_t size, uint32_t msg id, uint32_t packet id or count,
+     uint8_t type, 3 bytes of padding
+   */
+   static BinaryData makePacket(uint32_t msgId, uint32_t idOrCount,
+      ArmoryAEAD::BIP151_PayloadType type, const BinaryDataRef& body)
+   {
+      BinaryWriter bw;
+      bw.put_uint32_t(body.getSize() + 12);
+      bw.put_uint32_t(msgId);
+      bw.put_uint32_t(idOrCount);
+      bw.put_uint8_t((uint8_t)type);
+      bw.put_uint8_t(0);
+      bw.put_uint16_t(0);
+      bw.put_BinaryDataRef(body);
+      return bw.getData();
+   }
+};
+
+////
+TEST_F(WebSocketMessageTests, ReadPacketType_ShortPacket)
+{
+   //a packet needs 4 bytes of size and 1 byte of type to carry a type
+   for (unsigned size=0; size<5; size++) {
+      BinaryData packet(std::vector<uint8_t>(size, 0x65));
+      EXPECT_EQ(Network::WebSocketMessagePartial::readPacketType(packet.getRef()),
+         ArmoryAEAD::BIP151_PayloadType::Undefined) << "size: " << size;
+   }
+
+   //an aead packet without an id
+   auto packet = TestUtils::zeroedBytes(5);
+   packet.getPtr()[4] = (uint8_t)ArmoryAEAD::BIP151_PayloadType::Start;
+   EXPECT_EQ(Network::WebSocketMessagePartial::readPacketType(packet.getRef()),
+      ArmoryAEAD::BIP151_PayloadType::Start);
+}
+
+////
+TEST_F(WebSocketMessageTests, ParsePacket_ShortPacket)
+{
+   for (unsigned size=0; size<5; size++) {
+      //zeroed packets: a 4 bytes packet carries a valid size field
+      auto packet = TestUtils::zeroedBytes(size);
+
+      Network::WebSocketMessagePartial msg;
+      EXPECT_FALSE(msg.parsePacket(packet)) << "size: " << size;
+      EXPECT_FALSE(msg.isReady());
+   }
+
+   //an aead packet without an id still parses
+   auto packet = TestUtils::zeroedBytes(5);
+   uint32_t packetSize = 1;
+   memcpy(packet.getPtr(), &packetSize, 4);
+   packet.getPtr()[4] = (uint8_t)ArmoryAEAD::BIP151_PayloadType::Start;
+
+   Network::WebSocketMessagePartial msg;
+   EXPECT_TRUE(msg.parsePacket(packet));
+   EXPECT_TRUE(msg.isReady());
+   EXPECT_EQ(msg.getType(), ArmoryAEAD::BIP151_PayloadType::Start);
+}
+
+////
+TEST_F(WebSocketMessageTests, ParsePacket_TypeMismatch)
+{
+   //an aead packet then a single packet on the same message
+   auto aeadPacket = toWire(Network::WebSocketMessageCodec::serialize(
+      TestUtils::zeroedBytes(32).getRef(), nullptr,
+      ArmoryAEAD::BIP151_PayloadType::EncInit, 0)[0]);
+   auto singlePacket = toWire(Network::WebSocketMessageCodec::serialize(
+      TestUtils::zeroedBytes(32).getRef(), nullptr,
+      ArmoryAEAD::BIP151_PayloadType::SinglePacket, 1)[0]);
+
+   Network::WebSocketMessagePartial msg;
+   ASSERT_TRUE(msg.parsePacket(aeadPacket));
+   EXPECT_FALSE(msg.parsePacket(singlePacket));
+}
+
+////
+TEST_F(WebSocketMessageTests, SegmentedMessage)
+{
+   //a capnp message spread over several segments
+   std::string errStr(1000, 'a');
+   capnp::MallocMessageBuilder message(16, capnp::AllocationStrategy::FIXED_SIZE);
+   auto reply = message.initRoot<Codec::BDV::Reply>();
+   reply.setError(errStr);
+   auto segments = message.getSegmentsForOutput();
+   ASSERT_GT(segments.size(), 1U);
+
+   std::vector<BinaryData> packets;
+   for (uint32_t i=0; i<segments.size(); i++) {
+      BinaryDataRef body(
+         (const uint8_t*)segments[i].begin(),
+         segments[i].size() * sizeof(capnp::word));
+      if (i == 0) {
+         packets.emplace_back(makePacket(10, segments.size(),
+            ArmoryAEAD::BIP151_PayloadType::FirstSegment, body));
+      } else {
+         packets.emplace_back(makePacket(10, i,
+            ArmoryAEAD::BIP151_PayloadType::Segment, body));
+      }
+   }
+
+   //segments can come in any order
+   Network::WebSocketMessagePartial msg;
+   for (auto iter = packets.rbegin(); iter != packets.rend(); ++iter) {
+      EXPECT_FALSE(msg.isReady());
+      ASSERT_TRUE(msg.parsePacket(*iter));
+   }
+   ASSERT_TRUE(msg.isReady());
+
+   auto msgReader = msg.getReader();
+   ASSERT_NE(msgReader, nullptr);
+   auto capnReader = msgReader->getReader();
+   auto readReply = capnReader->getRoot<Codec::BDV::Reply>();
+   EXPECT_EQ(std::string(readReply.getError()), errStr);
+}
+
+////
+TEST_F(WebSocketMessageTests, SegmentedMessage_IdOutOfRange)
+{
+   /*
+   A message announcing 2 segments, carrying segment ids 0 and 5: the
+   segment count matches the announced count, but the segmented reader
+   would write segment 5 past the end of its 2 entries
+   */
+   auto body = TestUtils::zeroedBytes(8);
+   Network::WebSocketMessagePartial msg;
+   auto packet1 = makePacket(10, 2,
+      ArmoryAEAD::BIP151_PayloadType::FirstSegment, body.getRef());
+   auto packet2 = makePacket(10, 5,
+      ArmoryAEAD::BIP151_PayloadType::Segment, body.getRef());
+   ASSERT_TRUE(msg.parsePacket(packet1));
+   ASSERT_TRUE(msg.parsePacket(packet2));
+
+   ASSERT_FALSE(msg.isReady());
+   EXPECT_EQ(msg.getReader(), nullptr);
+}
+
+////
+TEST_F(WebSocketMessageTests, FragmentedMessage_IdOutOfRange)
+{
+   //same with fragments: 2 announced, ids 0 and 3
+   auto body = TestUtils::zeroedBytes(8);
+   Network::WebSocketMessagePartial msg;
+   auto packet1 = makePacket(10, 2,
+      ArmoryAEAD::BIP151_PayloadType::FragmentHeader, body.getRef());
+   auto packet2 = makePacket(10, 3,
+      ArmoryAEAD::BIP151_PayloadType::FragmentPacket, body.getRef());
+   ASSERT_TRUE(msg.parsePacket(packet1));
+   ASSERT_TRUE(msg.parsePacket(packet2));
+
+   ASSERT_FALSE(msg.isReady());
+   EXPECT_EQ(msg.getReader(), nullptr);
+}
+
+////
+TEST_F(WebSocketMessageTests, ClientConnection_ShortPacket)
+{
+   /*
+   Before the AEAD handshake, packets reach processReadQueue straight off
+   the socket. One too short to carry a type closes the connection.
+   */
+   auto peers = std::make_shared<NetworkPeers::ServerStore>();
+   for (unsigned size=1; size<5; size++) {
+      ClientConnection conn(nullptr, size, peers->getView(), true);
+      conn.readQueue_->push_back(TestUtils::zeroedBytes(size));
+
+      EXPECT_NO_THROW(conn.processReadQueue(nullptr, nullptr)) <<
+         "size: " << size;
+      EXPECT_EQ(conn.run_->load(), -1) << "size: " << size;
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+class ScrAddrFilterTests : public ::testing::Test
+{
+protected:
+   void SetUp() override
+   {
+      FileUtils::removeDirectory(homedir_);
+      FileUtils::removeDirectory(ldbdir_);
+      FileUtils::createDirectory(homedir_);
+      FileUtils::createDirectory(ldbdir_);
+
+      Config::reset();
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs({
+         "--datadir=./fakehomedir",
+         "--dbdir=./ldbtestdir",
+         "--db-type=DB_BARE"
+         }, Config::ProcessType::DB);
+      iface_ = new LMDBBlockDatabase{ldbdir_};
+      iface_->openDatabases();
+   }
+
+   void TearDown() override
+   {
+      iface_->closeDatabases();
+      delete iface_;
+      iface_ = nullptr;
+
+      FileUtils::removeDirectory(homedir_);
+      FileUtils::removeDirectory(ldbdir_);
+      Config::reset();
+      CLEANUP_ALL_TIMERS();
+   }
+
+   /////////////////////////////////////////////////////////////////////////////
+   //scrAddr filter running against a bdm state of our choosing
+   class ScrAddrFilter_ControlledBDM : public ScrAddrFilter
+   {
+   private:
+      const std::shared_ptr<Blockchain> blockchain_;
+
+   public:
+      std::atomic<BDMState> state{BDMState::Initializing};
+
+      ScrAddrFilter_ControlledBDM(LMDBBlockDatabase* db, uint16_t sdbiId,
+         std::shared_ptr<Blockchain> bc) :
+         ScrAddrFilter(db, sdbiId), blockchain_(bc)
+      {}
+
+      ~ScrAddrFilter_ControlledBDM() override
+      {
+         //the filter thread calls our overrides, stop it while they exist
+         shutdown();
+      }
+
+   protected:
+      bool bdmIsRunning() const override
+      {
+         return true;
+      }
+
+      BDMState waitOnBDMReady(std::chrono::milliseconds) const override
+      {
+         auto current = state.load();
+         if (current == BDMState::Uninitialized ||
+            current == BDMState::Initializing) {
+            std::this_thread::sleep_for(10ms);
+         }
+         return current;
+      }
+
+      Hash32 applyBlockRangeToDB(
+         uint32_t, const std::vector<std::string>&, bool) override
+      {
+         return Hash32{};
+      }
+
+      std::shared_ptr<Blockchain> blockchain() const override
+      {
+         return blockchain_;
+      }
+
+      std::shared_ptr<ScrAddrFilter> getNew(unsigned) override
+      {
+         return nullptr;
+      }
+   };
+
+   //counts the calls to a registration batch callback
+   class BatchCallbackTracker
+   {
+   private:
+      std::promise<bool> firstCall_;
+
+   public:
+      std::atomic<unsigned> calls{0};
+      std::future<bool> firstCall = firstCall_.get_future();
+
+      RegistrationBatch::Callback get()
+      {
+         return [this](bool success) {
+            if (calls.fetch_add(1) == 0) {
+               firstCall_.set_value(success);
+            }
+         };
+      }
+
+      //empty address set: the batch completes as soon as the bdm is ready
+      std::shared_ptr<RegistrationBatch> makeBatch(const std::string& id)
+      {
+         return std::make_shared<RegistrationBatch>(
+            std::vector<std::string>{id}, std::vector<Types::ScrAddr>{},
+            true, get());
+      }
+   };
+
+   /////////////////////////////////////////////////////////////////////////////
+   LMDBBlockDatabase* iface_;
+   std::filesystem::path homedir_{"./fakehomedir"sv};
+   std::filesystem::path ldbdir_{"./ldbtestdir"sv};
+};
+
+////
+TEST_F(ScrAddrFilterTests, BatchHaltedWhileWaitingOnBDM)
+{
+   /*
+   A client disconnecting while its registration batch waits on the bdm
+   halts the batch: the filter should drop it and keep processing the
+   batches that come after it, and the halted batch callback should fire
+   only once
+   */
+   BatchCallbackTracker haltedTracker, nextTracker;
+   auto haltedBatch = haltedTracker.makeBatch("halted");
+   auto nextBatch = nextTracker.makeBatch("next");
+   {
+      ScrAddrFilter_ControlledBDM saf{iface_, 0x42, nullptr};
+      saf.start();
+
+      //let the filter pick up the batch and wait on the bdm, then halt it
+      saf.pushAddressBatch(haltedBatch);
+      std::this_thread::sleep_for(200ms);
+      haltedBatch->halt();
+
+      saf.pushAddressBatch(nextBatch);
+      saf.state.store(BDMState::Ready);
+
+      ASSERT_EQ(nextTracker.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_TRUE(nextTracker.firstCall.get());
+   }
+
+   //the filter thread is gone, all calls are in
+   EXPECT_EQ(haltedTracker.calls.load(), 1U);
+   EXPECT_EQ(nextTracker.calls.load(), 1U);
+}
+
+////
+TEST_F(ScrAddrFilterTests, BDMInitFailed)
+{
+   /*
+   Batches waiting on a bdm that failed to initialize fail, once each,
+   and the filter moves on to the next batch
+   */
+   BatchCallbackTracker tracker1, tracker2;
+   auto batch1 = tracker1.makeBatch("batch1");
+   auto batch2 = tracker2.makeBatch("batch2");
+   {
+      ScrAddrFilter_ControlledBDM saf{iface_, 0x42, nullptr};
+
+      //halt the batches before the filter goes away, a filter thread
+      //looping on a batch only exits once it is halted
+      auto haltBatches = [&batch1, &batch2](void*) {
+         batch1->halt();
+         batch2->halt();
+      };
+      std::unique_ptr<void, decltype(haltBatches)> haltOnExit(
+         &saf, haltBatches);
+
+      saf.state.store(BDMState::InitializationFailed);
+      saf.start();
+      saf.pushAddressBatch(batch1);
+      saf.pushAddressBatch(batch2);
+
+      ASSERT_EQ(tracker1.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_FALSE(tracker1.firstCall.get());
+      ASSERT_EQ(tracker2.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_FALSE(tracker2.firstCall.get());
+
+      //give a looping filter thread time to show
+      std::this_thread::sleep_for(200ms);
+      EXPECT_EQ(tracker1.calls.load(), 1U);
+      EXPECT_EQ(tracker2.calls.load(), 1U);
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

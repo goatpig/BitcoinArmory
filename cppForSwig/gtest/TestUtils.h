@@ -101,6 +101,7 @@ namespace TestUtils
    std::shared_ptr<Armory::Assets::AssetEntry> getMainAccountAssetForIndex(
       std::shared_ptr<Armory::Wallets::AssetWallet>, Armory::Wallets::AssetKeyType);
    size_t getMainAccountAssetCount(std::shared_ptr<Armory::Wallets::AssetWallet>);
+   BinaryData zeroedBytes(size_t);
 }
 
 namespace DBTestUtils

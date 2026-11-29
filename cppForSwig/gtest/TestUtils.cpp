@@ -269,7 +269,7 @@ namespace TestUtils
       return iter->second.dataCopy;
    }
 
-   ////////////////////////////////////////////////////////////////////////////////
+   /////////////////////////////////////////////////////////////////////////////
    std::shared_ptr<AssetEntry> getMainAccountAssetForIndex(
       std::shared_ptr<AssetWallet> wlt, Armory::Wallets::AssetKeyType index)
    {
@@ -283,6 +283,12 @@ namespace TestUtils
       auto mainAcc = wlt->getAccountForID(wlt->getMainAccountID());
       auto outerAcc = mainAcc->getOuterAccount();
       return outerAcc->getAssetCount();
+   }
+
+   /////////////////////////////////////////////////////////////////////////////
+   BinaryData zeroedBytes(size_t size)
+   {
+      return BinaryData(std::vector<uint8_t>(size, 0));
    }
 }
 
