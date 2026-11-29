@@ -5170,6 +5170,54 @@ TEST_F(WebSocketMessageTests, FragmentedMessage_IdOutOfRange)
 
    ASSERT_FALSE(msg.isReady());
    EXPECT_EQ(msg.getReader(), nullptr);
+   EXPECT_TRUE(msg.cannotComplete());
+}
+
+////
+TEST_F(WebSocketMessageTests, CannotComplete)
+{
+   auto body = TestUtils::zeroedBytes(8);
+   using PT = ArmoryAEAD::BIP151_PayloadType;
+   auto parse = [](Network::WebSocketMessagePartial& msg, BinaryData packet) {
+      return msg.parsePacket(packet);
+   };
+
+   //a well formed message can always complete
+   {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, 2, PT::FragmentHeader, body.getRef())));
+      EXPECT_FALSE(msg.cannotComplete());
+      ASSERT_TRUE(parse(msg, makePacket(10, 1, PT::FragmentPacket, body.getRef())));
+      EXPECT_TRUE(msg.isReady());
+      EXPECT_FALSE(msg.cannotComplete());
+   }
+
+   //a count of 0, and counts past what 16 bit ids can reach
+   for (uint32_t count : {0U, (uint32_t)UINT16_MAX + 2, UINT32_MAX}) {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, count, PT::FirstSegment, body.getRef())));
+      EXPECT_TRUE(msg.cannotComplete()) << "count: " << count;
+   }
+
+   //a segment past the count, sent before the first segment: it can't be
+   //told until the count is known
+   {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, 5, PT::Segment, body.getRef())));
+      EXPECT_FALSE(msg.cannotComplete());
+      ASSERT_TRUE(parse(msg, makePacket(10, 2, PT::FirstSegment, body.getRef())));
+      EXPECT_TRUE(msg.cannotComplete());
+   }
+
+   //a packet id can only come once, first packets included
+   for (auto types : {std::make_pair(PT::FragmentHeader, PT::FragmentPacket),
+      std::make_pair(PT::FirstSegment, PT::Segment)}) {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, 3, types.first, body.getRef())));
+      EXPECT_FALSE(parse(msg, makePacket(10, 3, types.first, body.getRef())));
+      ASSERT_TRUE(parse(msg, makePacket(10, 1, types.second, body.getRef())));
+      EXPECT_FALSE(parse(msg, makePacket(10, 1, types.second, body.getRef())));
+   }
 }
 
 ////

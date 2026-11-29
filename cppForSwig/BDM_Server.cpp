@@ -1229,13 +1229,16 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
 
       //try to reconstruct the message
       auto payloadData = payload->moveData();
-      auto parsed = msgRef.parsePacket(payloadData);
-      if (!parsed) {
-         //failed to reconstruct from this packet, this
-         //shouldn't happen anymore
-         LOGWARN << "failed to parse payload, reinjecting. " <<
-            "!This shouldn't happen anymore!";
-         return {};
+      /*
+      A message that can never get ready would sit in the map and hold
+      back every later message of this client: treat it as a request
+      that does not decode, which drops the client.
+      */
+      if (!msgRef.parsePacket(payloadData)) {
+         throw UndecodableRequest("packet does not parse");
+      }
+      if (msgRef.cannotComplete()) {
+         throw UndecodableRequest("message can never be complete");
       }
 
       //some verbose, this can be removed later
