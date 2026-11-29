@@ -679,6 +679,11 @@ BDV_Payload::BDV_Payload(BinaryData packet, BdvPtr bdv,
    bdvPtr_(bdv), bdvID_(id), pubkey_(key)
 {}
 
+BDV_Payload::BDV_Payload(uint32_t msgId, BdvPtr bdv,
+   Types::BdvId id, const BinaryDataRef& key) :
+   messageId_{msgId}, bdvPtr_(bdv), bdvID_(id), pubkey_(key)
+{}
+
 uint32_t BDV_Payload::getMessageID() const
 {
    return messageId_;
@@ -1217,7 +1222,7 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
    }
 
    auto msgId = payload->getMessageID();
-   if (msgId != UINT32_MAX) {
+   if (msgId != UINT32_MAX && !payload->getData().empty()) {
       //get the PartialMessage object for this id
       auto msgIter = messageMap_.find(msgId);
       if (msgIter == messageMap_.end()) {
@@ -1263,10 +1268,18 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
 
    //clean up from message map
    messageMap_.erase(msgIter);
-
-   //track last valid id and return
-   lastValidMessageId_ = msgId;
    return msgObj;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+uint32_t BdvClient::nextReadyMessageId() const
+{
+   //preparePayload only hands out the first message in the map
+   auto msgIter = messageMap_.begin();
+   if (msgIter == messageMap_.end() || !msgIter->second.isReady()) {
+      return UINT32_MAX;
+   }
+   return msgIter->first;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1708,9 +1721,8 @@ void Clients::messageParserThread()
 
       //check if the map has the next message
       {
-         auto iter = bdvPtr->messageMap_.find(bdvPtr->lastValidMessageId_ + 1);
-         if (!dropClient &&
-            iter != bdvPtr->messageMap_.end() && iter->second.isReady()) {
+         auto nextId = bdvPtr->nextReadyMessageId();
+         if (!dropClient && nextId != UINT32_MAX) {
             /*
             We have the next message and it is ready, push a packet
             with no data on the queue to assign this bdv a new processing
@@ -1722,7 +1734,7 @@ void Clients::messageParserThread()
             of its message queue depth.
             */
             auto flagPacket = std::make_shared<BDV_Payload>(
-               BinaryData{}, bdvPtr, payloadPtr->getBdvID(),
+               nextId, bdvPtr, payloadPtr->getBdvID(),
                payloadPtr->getPubkey());
             payloadQueue_.push_back(std::move(flagPacket));
          }
