@@ -181,7 +181,7 @@ struct lws_context* WebSocketClient::init()
    //1 min ping/pong
    //info.ws_ping_pong_interval = 60;
 
-   auto contextptr = lws_create_context(&info);
+   auto contextptr = createLwsContext(info, logCx_);
    if (contextptr == nullptr) {
       throw LWS_Error(std::format(
          "failed to create LWS context for {}", name_));
@@ -250,7 +250,7 @@ void WebSocketClient::service(lws_context* contextPtr)
    }
 
    contextPtr_.store(nullptr, std::memory_order_release);
-   lws_context_destroy(contextPtr);
+   destroyLwsContext(contextPtr);
 }
 
 ////////

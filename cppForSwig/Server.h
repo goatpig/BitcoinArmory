@@ -150,6 +150,7 @@ private:
    std::shared_ptr<Armory::NetworkPeers::ServerStore> peerStore_;
    std::map<struct lws*, std::list<std::list<BinaryData>>> writeMap_;
    lws_context* contextPtr_ = nullptr;
+   lws_log_cx_t logCx_{};
    Armory::Threading::Queue<std::pair<struct lws*, std::list<BinaryData>>> writeQueue_;
 
    std::set<struct lws*> pendingWrites_;

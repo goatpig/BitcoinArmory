@@ -3012,6 +3012,7 @@ namespace {
    {
    private:
       struct lws_context* context_ = nullptr;
+      lws_log_cx_t logCx_{};
       std::thread serviceThr_;
       std::atomic<bool> run_{true};
 
@@ -3091,27 +3092,7 @@ namespace {
          if (serviceThr_.joinable()) {
             serviceThr_.join();
          }
-         if (context_ != nullptr) {
-            lws_context_destroy(context_);
-         }
-      }
-
-      static lws_log_cx_t* logContext()
-      {
-         /*
-         lws counts the contexts and connections bound to a logging
-         context, without a lock unless it is built with LWS_MAX_SMP > 1.
-         The server uses the default one from its own thread: give the raw
-         clients theirs, so the two threads never update the same count.
-         The raw clients run one at a time.
-         */
-         static lws_log_cx_t cx = []() {
-            lws_log_cx_t result{};
-            result.u.emit = lwsl_emit_stderr;
-            result.lll_flags = LLL_ERR | LLL_WARN | LLL_NOTICE;
-            return result;
-         }();
-         return &cx;
+         Network::destroyLwsContext(context_);
       }
 
       bool write(uint16_t port, std::chrono::milliseconds timeout)
@@ -3128,8 +3109,7 @@ namespace {
          info.protocols = protocols;
          info.gid = -1;
          info.uid = -1;
-         info.log_cx = logContext();
-         context_ = lws_create_context(&info);
+         context_ = Network::createLwsContext(info, logCx_);
          if (context_ == nullptr) {
             return false;
          }

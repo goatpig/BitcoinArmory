@@ -366,7 +366,7 @@ void WebSocketServer::start(std::shared_ptr<Clients> clients)
    cleaned up one.
    */
    std::unique_lock<std::mutex> lock(mu_);
-   lws_context_destroy(instance->contextPtr_);
+   Network::destroyLwsContext(instance->contextPtr_);
    delete instance;
    masterPubkey_.clear();
    LOGWARN << "WS server shutdown sequence has completed";
@@ -423,7 +423,7 @@ void WebSocketServer::webSocketService(int port)
    //info.ip_limit_ah = 24; /* for testing */
    //info.ip_limit_wsi = 105; /* for testing */
 
-   contextPtr_ = lws_create_context(&info);
+   contextPtr_ = Network::createLwsContext(info, logCx_);
    if (contextPtr_ == nullptr) {
       throw LWS_Error("failed to create LWS context");
    }
