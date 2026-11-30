@@ -28,6 +28,7 @@
 #include <Wallets/AuthorizedPeers.h>
 #include <Signer/ScriptSpender.h>
 #include <Network/WebSocketClient.h>
+#include <Network/SocketWritePayload.h>
 #include <Network/WebSocketMessage.h>
 #include <Utils/BIP15x_Handshake.h>
 #include <Network/SocketWritePayload.h>
@@ -172,6 +173,30 @@ namespace {
 
       bdvPtr.reset();
    }
+
+   ////////
+   //collects error notifications so tests can wait on them with a timeout
+   class ErrorCatcher : public DBTestUtils::UTCallback
+   {
+   private:
+      mutable Threading::TimedQueue<std::shared_ptr<BdvError>> errors_;
+
+   public:
+      void pushError(const BdvError& error) const override
+      {
+         errors_.push_back(std::make_shared<BdvError>(error));
+         DBTestUtils::UTCallback::pushError(error);
+      }
+
+      std::shared_ptr<BdvError> nextError(std::chrono::milliseconds timeout)
+      {
+         try {
+            return errors_.pop_front(timeout);
+         } catch (const Threading::StackTimedOutException&) {
+            return nullptr;
+         }
+      }
+   };
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2998,6 +3023,52 @@ TEST_F(BlockUtilsBareWithServer, WSClientCleanup_AnsweredRequest)
    cv.notify_all();
 }
 
+////
+TEST_F(BlockUtilsBareWithServer, ZcError_BdvGone)
+{
+   /*
+   A zc error for a bdv that is gone should not stop the zc notification
+   thread: errors for other bdvs still go through
+   */
+   WebSocketServer::initPeerStore({
+      homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+   auto clients = std::make_shared<Clients>(theBDMt_->bdm());
+   startWSServer(clients);
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+
+   auto pCallback = std::make_shared<ErrorCatcher>();
+   auto bdvObj = AsyncClient::BlockDataViewer::getNewBDV(
+      "127.0.0.1", Config::NetworkSettings::dbPort(),
+      std::make_shared<NetworkPeers::ClientStore>(Wallets::IO::ReadOnlyFileParams{
+         homedir_ / CLIENT_AUTH_PEER_FILENAME, authPeersPassLbd_}),
+      true, //public server
+      pCallback);
+   bdvObj->connectToRemote();
+   bdvObj->registerWithDB(Config::BitcoinSettings::getMagicBytes().toHexStr());
+   bdvObj->goOnline();
+   pCallback->waitOnNotification(DBTestUtils::UTCallback::BDMAction_Ready);
+
+   auto bdvIds = clients->getBdvIds();
+   ASSERT_EQ(bdvIds.size(), 1U);
+   auto bdvId = *bdvIds.begin();
+
+   auto goneHash = READHEX("0000000000000000000000000000000000000000000000000000000000000001");
+   auto ourHash = READHEX("0000000000000000000000000000000000000000000000000000000000000002");
+   {
+      ZeroConf::ZeroConfCallbacks_BDV zcCallbacks(clients.get());
+      zcCallbacks.pushZcError(bdvId + 1, goneHash,
+         ArmoryErrorCodes::ZcBroadcast_Error, "bdv is gone");
+      zcCallbacks.pushZcError(bdvId, ourHash,
+         ArmoryErrorCodes::ZcBroadcast_Error, "bdv is here");
+
+      auto error = pCallback->nextError(5s);
+      ASSERT_NE(error, nullptr);
+      EXPECT_EQ(error->errorData, ourHash);
+      EXPECT_EQ(error->errorCode, (int)ArmoryErrorCodes::ZcBroadcast_Error);
+   }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
@@ -3179,29 +3250,6 @@ namespace {
          return true;
       }
    };
-
-   //collects error notifications so tests can wait on them with a timeout
-   class ErrorCatcher : public DBTestUtils::UTCallback
-   {
-   private:
-      mutable Threading::TimedQueue<std::shared_ptr<BdvError>> errors_;
-
-   public:
-      void pushError(const BdvError& error) const override
-      {
-         errors_.push_back(std::make_shared<BdvError>(error));
-         DBTestUtils::UTCallback::pushError(error);
-      }
-
-      std::shared_ptr<BdvError> nextError(std::chrono::milliseconds timeout)
-      {
-         try {
-            return errors_.pop_front(timeout);
-         } catch (const Threading::StackTimedOutException&) {
-            return nullptr;
-         }
-      }
-   };
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3358,7 +3406,7 @@ protected:
       std::vector<uint8_t> tx{1, 2, 3};
       capnp::MallocMessageBuilder message;
       auto request = message.initRoot<Codec::BDV::Request>();
-      auto txList = request.initStatic().initBroadcast(1);
+      auto txList = request.initChain().initBroadcast(1);
       txList.set(0, capnp::Data::Reader(tx.data(), tx.size()));
       auto data = toBytes(message);
 
@@ -3633,7 +3681,7 @@ TEST_F(BlockUtilsBareWithServerDeathTest, FailingRequest_RegisteredBdv)
       std::vector<uint8_t> invalidTx{1, 2, 3};
       capnp::MallocMessageBuilder message;
       auto request = message.initRoot<Codec::BDV::Request>();
-      auto txList = request.initStatic().initBroadcast(1);
+      auto txList = request.initChain().initBroadcast(1);
       txList.set(0, capnp::Data::Reader(invalidTx.data(), invalidTx.size()));
 
       auto fut = sendRawRequest(*bdvObj, toBytes(message));
@@ -3673,8 +3721,8 @@ TEST_F(BlockUtilsBareWithServerDeathTest, RpcBroadcast_InvalidTx)
          std::vector<uint8_t> invalidTx{1, 2, 3};
          capnp::MallocMessageBuilder message;
          auto request = message.initRoot<Codec::BDV::Request>();
-         auto staticRequest = request.initStatic();
-         staticRequest.setRpcBroadcast(
+         auto chainRequest = request.initChain();
+         chainRequest.setRpcBroadcast(
             capnp::Data::Reader(invalidTx.data(), invalidTx.size()));
 
          auto fut = sendRawRequest(*bdvObj, toBytes(message));
@@ -3688,50 +3736,200 @@ TEST_F(BlockUtilsBareWithServerDeathTest, RpcBroadcast_InvalidTx)
    }), ::testing::ExitedWithCode(0), "");
 }
 
+
 ////
-TEST_F(BlockUtilsBareWithServer, ZcError_BdvGone)
+TEST_F(BlockUtilsBareWithServerDeathTest, ChainRequests_BDMNotReady)
 {
    /*
-   A zc error for a bdv that is gone should not stop the zc notification
-   thread: errors for other bdvs still go through
+   Requests that need a ready bdm are rejected until it is ready, the
+   others are served all along
    */
-   WebSocketServer::initPeerStore({
-      homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
-   auto clients = std::make_shared<Clients>(theBDMt_->bdm());
-   startWSServer(clients);
-   theBDMt_->start(Config::DBSettings::initMode());
-   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   EXPECT_EXIT(runScenario([this]{
+      WebSocketServer::initPeerStore({
+         homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+      startWSServer(nullptr);
 
-   auto pCallback = std::make_shared<ErrorCatcher>();
-   auto bdvObj = AsyncClient::BlockDataViewer::getNewBDV(
-      "127.0.0.1", Config::NetworkSettings::dbPort(),
-      std::make_shared<NetworkPeers::ClientStore>(Wallets::IO::ReadOnlyFileParams{
-         homedir_ / CLIENT_AUTH_PEER_FILENAME, authPeersPassLbd_}),
-      true, //public server
-      pCallback);
-   bdvObj->connectToRemote();
-   bdvObj->registerWithDB(Config::BitcoinSettings::getMagicBytes().toHexStr());
-   bdvObj->goOnline();
-   pCallback->waitOnNotification(DBTestUtils::UTCallback::BDMAction_Ready);
+      auto pCallback = std::make_shared<DBTestUtils::UTCallback>();
+      auto bdvObj = connectClient(pCallback);
+      bdvObj->registerWithDB(
+         Config::BitcoinSettings::getMagicBytes().toHexStr());
 
-   auto bdvIds = clients->getBdvIds();
-   ASSERT_EQ(bdvIds.size(), 1U);
-   auto bdvId = *bdvIds.begin();
+      auto topBlockHeight = [this, &bdvObj]()->RawReply
+      {
+         capnp::MallocMessageBuilder message;
+         auto request = message.initRoot<Codec::BDV::Request>();
+         request.initChain().setGetTopBlockHeight();
 
-   auto goneHash = READHEX("0000000000000000000000000000000000000000000000000000000000000001");
-   auto ourHash = READHEX("0000000000000000000000000000000000000000000000000000000000000002");
-   {
-      ZeroConf::ZeroConfCallbacks_BDV zcCallbacks(clients.get());
-      zcCallbacks.pushZcError(bdvId + 1, goneHash,
-         ArmoryErrorCodes::ZcBroadcast_Error, "bdv is gone");
-      zcCallbacks.pushZcError(bdvId, ourHash,
-         ArmoryErrorCodes::ZcBroadcast_Error, "bdv is here");
+         auto fut = sendRawRequest(*bdvObj, toBytes(message),
+            [](Codec::BDV::Reply::Reader reply)->uint32_t {
+               if (!reply.isChain() ||
+                  !reply.getChain().isGetTopBlockHeight()) {
+                  return UINT32_MAX;
+               }
+               return reply.getChain().getGetTopBlockHeight();
+            });
+         if (fut.wait_for(5s) != std::future_status::ready) {
+            return RawReply{false, "no reply", UINT32_MAX};
+         }
+         return fut.get();
+      };
 
-      auto error = pCallback->nextError(5s);
-      ASSERT_NE(error, nullptr);
-      EXPECT_EQ(error->errorData, ourHash);
-      EXPECT_EQ(error->errorCode, (int)ArmoryErrorCodes::ZcBroadcast_Error);
-   }
+      struct HeadersResult
+      {
+         bool success = false;
+         std::string error;
+         AsyncClient::HeaderVec headers;
+      };
+      auto waitOnHeaders = [](std::future<HeadersResult>& fut)->HeadersResult
+      {
+         if (fut.wait_for(5s) != std::future_status::ready) {
+            return HeadersResult{false, "no reply", {}};
+         }
+         return fut.get();
+      };
+      auto headersCallback = [](std::shared_ptr<std::promise<HeadersResult>> prom)
+      {
+         return [prom](ReturnMessage<AsyncClient::HeaderVec> result) {
+            try {
+               prom->set_value(HeadersResult{true, {}, result.get()});
+            } catch (const std::exception& e) {
+               prom->set_value(HeadersResult{false, e.what(), {}});
+            }
+         };
+      };
+      auto headersByHeight = [&](const std::set<unsigned>& heights)
+      {
+         auto prom = std::make_shared<std::promise<HeadersResult>>();
+         auto fut = prom->get_future();
+         bdvObj->blockchain().getHeadersByHeight(heights, headersCallback(prom));
+         return waitOnHeaders(fut);
+      };
+      auto headersById = [&](const std::set<Types::BlockId>& ids)
+      {
+         auto prom = std::make_shared<std::promise<HeadersResult>>();
+         auto fut = prom->get_future();
+         bdvObj->blockchain().getHeadersById(ids, headersCallback(prom));
+         return waitOnHeaders(fut);
+      };
+
+      //the bdm isn't started, the chain is empty: chain requests get
+      //rejected, a missing reply does not count as a rejection
+      EXPECT_TRUE(nodeStatusReplies(*bdvObj));
+      auto topReply = topBlockHeight();
+      EXPECT_FALSE(topReply.success);
+      EXPECT_EQ(topReply.error, "bdm is not ready");
+
+      auto byIdReply = headersById({0, 1, 2});
+      EXPECT_FALSE(byIdReply.success);
+      EXPECT_EQ(byIdReply.error, "bdm is not ready");
+
+      auto byHeightReply = headersByHeight({0});
+      EXPECT_FALSE(byHeightReply.success);
+      EXPECT_EQ(byHeightReply.error, "bdm is not ready");
+
+      //start the bdm
+      theBDMt_->start(Config::DBSettings::initMode());
+      ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+
+      EXPECT_TRUE(nodeStatusReplies(*bdvObj));
+      auto top = topBlockHeight();
+      EXPECT_TRUE(top.success) << top.error;
+      EXPECT_EQ(top.value, 5U);
+
+      auto byHeight = headersByHeight({5});
+      ASSERT_TRUE(byHeight.success) << byHeight.error;
+      ASSERT_EQ(byHeight.headers.size(), 1U);
+      EXPECT_EQ(byHeight.headers[0]->blockHeight, 5U);
+      EXPECT_EQ(byHeight.headers[0]->thisHash, TestChain::blkHash5);
+
+      auto byId = headersById({byHeight.headers[0]->blockId});
+      ASSERT_TRUE(byId.success) << byId.error;
+      ASSERT_EQ(byId.headers.size(), 1U);
+      EXPECT_EQ(byId.headers[0]->thisHash, byHeight.headers[0]->thisHash);
+   }), ::testing::ExitedWithCode(0), "");
+}
+
+////
+TEST_F(BlockUtilsBareWithServerDeathTest, BdvDataRequests_BDMNotReady)
+{
+   /*
+   The bdv requests that read the db are rejected until the bdm is ready.
+   Wallet registration and goOnline are taken before it is ready and
+   served once it is
+   */
+   EXPECT_EXIT(runScenario([this]{
+      WebSocketServer::initPeerStore({
+         homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+      startWSServer(nullptr);
+
+      auto pCallback = std::make_shared<DBTestUtils::UTCallback>();
+      auto bdvObj = connectClient(pCallback);
+      bdvObj->registerWithDB(
+         Config::BitcoinSettings::getMagicBytes().toHexStr());
+
+      auto bdvRequest = [this, &bdvObj](
+         const std::function<void(Codec::BDV::BdvRequest::Builder)>& fill)
+         ->RawReply
+      {
+         capnp::MallocMessageBuilder message;
+         auto request = message.initRoot<Codec::BDV::Request>();
+         fill(request.initBdv());
+         auto fut = sendRawRequest(*bdvObj, toBytes(message));
+         if (fut.wait_for(5s) != std::future_status::ready) {
+            return RawReply{false, "no reply", UINT32_MAX};
+         }
+         return fut.get();
+      };
+
+      std::vector<uint8_t> unknownHash(32, 0x5a);
+      auto txsByHash = [&]{
+         return bdvRequest([&unknownHash](Codec::BDV::BdvRequest::Builder req){
+            auto hashes = req.initGetTxsByHash(1);
+            hashes.set(0, capnp::Data::Reader(
+               unknownHash.data(), unknownHash.size()));
+         });
+      };
+      auto txsByKey = [&]{
+         return bdvRequest([](Codec::BDV::BdvRequest::Builder req){
+            req.initGetTxsByKey(0);
+         });
+      };
+      auto txios = [&]{
+         return bdvRequest([](Codec::BDV::BdvRequest::Builder req){
+            req.setGetTxios(0);
+         });
+      };
+
+      //the bdm isn't started: db requests get rejected, a missing reply
+      //does not count as a rejection
+      for (auto& reply : { txsByHash(), txsByKey(), txios() }) {
+         EXPECT_FALSE(reply.success);
+         EXPECT_EQ(reply.error, "bdm is not ready");
+      }
+      EXPECT_TRUE(nodeStatusReplies(*bdvObj));
+
+      //wallet registration is taken
+      auto regReply = bdvRequest([](Codec::BDV::BdvRequest::Builder req){
+         auto regReq = req.initRegisterWallet();
+         regReq.setWalletId("wallet1");
+         regReq.setIsNew(false);
+         auto addresses = regReq.initAddresses(1);
+         addresses[0].setBody(capnp::Data::Reader(
+            TestChain::scrAddrA.getPtr(), TestChain::scrAddrA.getSize()));
+      });
+      EXPECT_TRUE(regReply.success) << regReply.error;
+      bdvObj->goOnline();
+
+      //start the bdm, the bdv that went online before gets the ready
+      //notification
+      theBDMt_->start(Config::DBSettings::initMode());
+      ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+      pCallback->waitOnNotification(DBTestUtils::UTCallback::BDMAction_Ready);
+
+      for (auto& reply : { txsByHash(), txsByKey(), txios() }) {
+         EXPECT_TRUE(reply.success) << reply.error;
+      }
+   }), ::testing::ExitedWithCode(0), "");
 }
 
 ////////////////////////////////////////////////////////////////////////////////
