@@ -277,7 +277,7 @@ Recipient_P2PK::Recipient_P2PK(const BinaryData& pubkey, uint64_t val) :
    ScriptRecipient(SpendScriptType::P2PK, val), pubkey_(pubkey)
 {
    if (pubkey.getSize() != 33 && pubkey.getSize() != 65) {
-      throw ScriptRecipientException("a160 is not 20 bytes long!");
+      throw ScriptRecipientException("invalid pubkey size in p2pk recipient");
    }
 }
 

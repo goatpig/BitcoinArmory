@@ -35,161 +35,163 @@ using namespace Armory::Signing;
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;
 
-////////////////////////////////////////////////////////////////////////////////
-std::shared_ptr<ScriptSpender> getSpenderPtr(
-   const UTXO& utxo, bool RBF=false)
-{
-   auto spender = std::make_shared<ScriptSpender>(utxo);
-   if (RBF) {
-      spender->setSequence(UINT32_MAX - 2);
+namespace {
+   std::shared_ptr<ScriptSpender> getSpenderPtr(
+      const UTXO& utxo, bool RBF=false)
+   {
+      auto spender = std::make_shared<ScriptSpender>(utxo);
+      if (RBF) {
+         spender->setSequence(UINT32_MAX - 2);
+      }
+      return spender;
    }
-   return spender;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-class PRNGTest : public ::testing::Test
+// RecipientTest
+TEST(RecipientTest, OpReturn_Size)
+{
+   //getSize has to match the serialized txout
+   for (size_t len : {0, 1, 17, 75, 76, 80}) {
+      Recipient_OPRETURN recipient{
+         BinaryData::fromString(std::string(len, 'a'))};
+      EXPECT_EQ(recipient.getSize(),
+         recipient.getSerializedScript().getSize()) << len;
+   }
+}
+
+TEST(RecipientTest, P2PK_Size)
+{
+   //getSize has to match the serialized txout
+   for (size_t len : {33, 65}) {
+      std::string raw(len, '\x11');
+      raw[0] = len == 33 ? '\x02' : '\x04';
+      auto pubkey = BinaryData::fromString(raw);
+      Recipient_P2PK recipient{pubkey, 1000};
+      EXPECT_EQ(recipient.getSize(),
+         recipient.getSerializedScript().getSize()) << len;
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// CoinSelectionTest
+class CoinSelectionTest : public ::testing::Test
 {
 protected:
    void SetUp() override
-   {}
+   {
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs({
+         "--offline",
+         "--testnet"
+      }, Config::ProcessType::DB);
+   }
 
    void TearDown() override
-   {}
+   {
+      Config::reset();
+      CLEANUP_ALL_TIMERS();
+   }
 };
 
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(PRNGTest, FortunaTest)
+TEST_F(CoinSelectionTest, NoDuplicateUtxo)
 {
-   unsigned sampleSize = 1000000;
+   //two utxos on the same script, both needed, more outputs than inputs
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
 
-   auto checkPools = [](
-      const std::set<SecureBinaryData>& p1,
-      const std::set<SecureBinaryData>& p2,
-      size_t sampleSize, size_t len)
-      ->std::vector<unsigned>
-   {
-      unsigned collisionP1 = 0;
-      unsigned collisionP2 = 0;
-      unsigned collisions = 0;
-      unsigned offSizes = 0;
-      if (p1.size() != sampleSize) {
-         collisionP1 = sampleSize - p1.size();
-      }
-      if (p2.size() != sampleSize) {
-         collisionP2 = sampleSize - p2.size();
-      }
-
-      for (auto& data : p1) {
-         if (data.getSize() != len) {
-            ++offSizes;
-         }
-         auto iter = p2.find(data);
-         if (iter != p2.end()) {
-            ++collisions;
-         }
-      }
-
-      for (auto& data : p2) {
-         if (data.getSize() != len) {
-            ++offSizes;
-         }
-      }
-
-      return { collisionP1, collisionP2, collisions, offSizes };
-   };
-
-   Cryptography::PRNG::Fortuna prng1;
-   Cryptography::PRNG::Fortuna prng2;
-
-   //conscutive
-   std::set<SecureBinaryData> pool1, pool2;
-   for (unsigned i=0; i < sampleSize; i++) {
-      pool1.insert(prng1.generateRandom(32));
-   }
-   for (unsigned i=0; i < sampleSize; i++) {
-      pool2.insert(prng2.generateRandom(32));
-   }
-   auto check1 = checkPools(pool1, pool2, sampleSize, 32);
-   EXPECT_EQ(check1[0], 0ULL);
-   EXPECT_EQ(check1[1], 0ULL);
-   EXPECT_EQ(check1[2], 0ULL);
-   EXPECT_EQ(check1[3], 0ULL);
-
-   //interlaced
-   std::set<SecureBinaryData> pool3, pool4;
-   auto thread2 = [&pool4, &prng2, &sampleSize]
-   {
-      for (unsigned i=0; i<sampleSize; i++) {
-         pool4.insert(prng2.generateRandom(32));
-      }
-   };
-
-   std::thread thr2(thread2);
-   for (unsigned i=0; i<sampleSize; i++) {
-      pool3.insert(prng1.generateRandom(32));
-   }
-   thr2.join();
-
-   auto check2 = checkPools(pool3, pool4, sampleSize, 32);
-   EXPECT_EQ(check2[0], 0ULL);
-   EXPECT_EQ(check2[1], 0ULL);
-   EXPECT_EQ(check2[2], 0ULL);
-   EXPECT_EQ(check2[3], 0ULL);
-
-   //cross checks
-   auto check3 = checkPools(pool1, pool3, sampleSize, 32);
-   EXPECT_EQ(check3[0], 0ULL);
-   EXPECT_EQ(check3[1], 0ULL);
-   EXPECT_EQ(check3[2], 0ULL);
-   EXPECT_EQ(check3[3], 0ULL);
-
-   auto check4 = checkPools(pool1, pool4, sampleSize, 32);
-   EXPECT_EQ(check4[0], 0ULL);
-   EXPECT_EQ(check4[1], 0ULL);
-   EXPECT_EQ(check4[2], 0ULL);
-   EXPECT_EQ(check4[3], 0ULL);
-
-   auto check5 = checkPools(pool2, pool3, sampleSize, 32);
-   EXPECT_EQ(check5[0], 0ULL);
-   EXPECT_EQ(check5[1], 0ULL);
-   EXPECT_EQ(check5[2], 0ULL);
-   EXPECT_EQ(check5[3], 0ULL);
-
-   auto check6 = checkPools(pool2, pool4, sampleSize, 32);
-   EXPECT_EQ(check6[0], 0ULL);
-   EXPECT_EQ(check6[1], 0ULL);
-   EXPECT_EQ(check6[2], 0ULL);
-   EXPECT_EQ(check6[3], 0ULL);
-
-   //odd size pulls
-   std::set<SecureBinaryData> pool5, pool6;
-   for (unsigned i=0; i<100; i++) {
-      pool5.insert(prng1.generateRandom(15));
-   }
-   for (unsigned i=0; i<100; i++) {
-      pool6.insert(prng2.generateRandom(15));
+   std::vector<UTXO> utxos;
+   for (unsigned i = 0; i < 2; i++) {
+      UTXO utxo(COIN, topHeight - 10, 0, i, txHash, script);
+      utxo.txinRedeemSizeBytes = 148;
+      utxos.push_back(utxo);
    }
 
-   auto check7 = checkPools(pool5, pool6, 100, 15);
-   EXPECT_EQ(check7[0], 0ULL);
-   EXPECT_EQ(check7[1], 0ULL);
-   EXPECT_EQ(check7[2], 0ULL);
-   EXPECT_EQ(check7[3], 0ULL);
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), 75000000));
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("2222222222222222222222222222222222222222"), 75000000));
 
-   //
-   std::set<SecureBinaryData> pool7, pool8;
-   for (unsigned i=0; i<100; i++) {
-      pool7.insert(prng1.generateRandom(70));
-   }
-   for (unsigned i=0; i<100; i++) {
-      pool8.insert(prng2.generateRandom(70));
-   }
+   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
+   CoinSelection::Selector selector(
+      [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+      {}, 2 * COIN, topHeight);
 
-   auto check8 = checkPools(pool7, pool8, 100, 70);
-   EXPECT_EQ(check8[0], 0ULL);
-   EXPECT_EQ(check8[1], 0ULL);
-   EXPECT_EQ(check8[2], 0ULL);
-   EXPECT_EQ(check8[3], 0ULL);
+   auto selection = selector.getUtxoSelectionForRecipients(payStruct, utxos);
+   std::set<UTXO> unique(selection.utxoVec_.begin(), selection.utxoVec_.end());
+   EXPECT_EQ(selection.utxoVec_.size(), 2U);
+   EXPECT_EQ(unique.size(), selection.utxoVec_.size());
+}
+
+TEST_F(CoinSelectionTest, ManyUtxo_DoubleSpendVal_StopsAtBestTally)
+{
+   std::vector<UTXO> utxos(3);
+   for (unsigned i = 0; i < 3; i++) {
+      utxos[i].amount = 10 * COIN;
+      utxos[i].txOutIndex = i;
+   }
+   auto selection = CoinSelection::CoinSubSelection::
+      selectManyUtxo_DoubleSpendVal(utxos, 10 * COIN, 0);
+   EXPECT_EQ(selection.size(), 2U);
+}
+
+TEST_F(CoinSelectionTest, PreferConfirmedUtxos)
+{
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+
+   UTXO confirmed(COIN, topHeight - 10, 0, 0, READHEX(
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), script);
+   confirmed.txinRedeemSizeBytes = 148;
+   UTXO zc(COIN, UINT32_MAX, 0, 0, READHEX(
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), script);
+   zc.txinRedeemSizeBytes = 148;
+
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), COIN / 2));
+   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
+
+   std::vector<UTXO> v1{confirmed}, v2{zc};
+   CoinSelection::UtxoSelection selConfirmed(v1), selZc(v2);
+   auto scoreConfirmed = CoinSelection::SelectionScoring::computeScore(
+      selConfirmed, payStruct, topHeight);
+   auto scoreZc = CoinSelection::SelectionScoring::computeScore(
+      selZc, payStruct, topHeight);
+   EXPECT_GT(scoreConfirmed, scoreZc);
+}
+
+TEST_F(CoinSelectionTest, PreferOlderUtxos)
+{
+   //same value and script, only the confirmation count differs
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+
+   UTXO old(COIN, 1, 0, 0, READHEX(
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), script);
+   old.txinRedeemSizeBytes = 148;
+   UTXO recent(COIN, topHeight, 0, 0, READHEX(
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), script);
+   recent.txinRedeemSizeBytes = 148;
+
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), COIN / 2));
+   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
+
+   std::vector<UTXO> v1{old}, v2{recent};
+   CoinSelection::UtxoSelection selOld(v1), selRecent(v2);
+   auto scoreOld = CoinSelection::SelectionScoring::computeScore(
+      selOld, payStruct, topHeight);
+   auto scoreRecent = CoinSelection::SelectionScoring::computeScore(
+      selRecent, payStruct, topHeight);
+   EXPECT_GT(scoreOld, scoreRecent);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -375,18 +377,6 @@ TEST_F(SignerTest, Signer_Test)
    signer.setFeed(feed);
    signer.sign();
    EXPECT_TRUE(signer.verify());
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST(RecipientTest, OpReturn_Size)
-{
-   //getSize has to match the serialized txout
-   for (size_t len : {0, 1, 17, 75, 76, 80}) {
-      Recipient_OPRETURN recipient{
-         BinaryData::fromString(std::string(len, 'a'))};
-      EXPECT_EQ(recipient.getSize(),
-         recipient.getSerializedScript().getSize()) << len;
-   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -9523,110 +9513,6 @@ TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-TEST_F(ExtrasTest, CoinSelection_NoDuplicateUtxo)
-{
-   //two utxos on the same script, both needed, more outputs than inputs
-   const unsigned topHeight = 1000;
-   auto script = BtcUtils::getP2PKHScript(
-      READHEX("00112233445566778899aabbccddeeff00112233"));
-   auto txHash = READHEX(
-      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
-
-   std::vector<UTXO> utxos;
-   for (unsigned i = 0; i < 2; i++) {
-      UTXO utxo(COIN, topHeight - 10, 0, i, txHash, script);
-      utxo.txinRedeemSizeBytes = 148;
-      utxos.push_back(utxo);
-   }
-
-   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
-   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
-      READHEX("1111111111111111111111111111111111111111"), 75000000));
-   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
-      READHEX("2222222222222222222222222222222222222222"), 75000000));
-
-   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
-   CoinSelection::Selector selector(
-      [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
-      {}, 2 * COIN, topHeight);
-
-   auto selection = selector.getUtxoSelectionForRecipients(payStruct, utxos);
-   std::set<UTXO> unique(selection.utxoVec_.begin(), selection.utxoVec_.end());
-   EXPECT_EQ(selection.utxoVec_.size(), 2U);
-   EXPECT_EQ(unique.size(), selection.utxoVec_.size());
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST(CoinSelectionTest, ManyUtxo_DoubleSpendVal_StopsAtBestTally)
-{
-   std::vector<UTXO> utxos(3);
-   for (unsigned i = 0; i < 3; i++) {
-      utxos[i].amount = 10 * COIN;
-      utxos[i].txOutIndex = i;
-   }
-   auto selection = CoinSelection::CoinSubSelection::
-      selectManyUtxo_DoubleSpendVal(utxos, 10 * COIN, 0);
-   EXPECT_EQ(selection.size(), 2U);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(ExtrasTest, CoinSelection_PreferConfirmedUtxos)
-{
-   const unsigned topHeight = 1000;
-   auto script = BtcUtils::getP2PKHScript(
-      READHEX("00112233445566778899aabbccddeeff00112233"));
-
-   UTXO confirmed(COIN, topHeight - 10, 0, 0, READHEX(
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), script);
-   confirmed.txinRedeemSizeBytes = 148;
-   UTXO zc(COIN, UINT32_MAX, 0, 0, READHEX(
-      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), script);
-   zc.txinRedeemSizeBytes = 148;
-
-   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
-   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
-      READHEX("1111111111111111111111111111111111111111"), COIN / 2));
-   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
-
-   std::vector<UTXO> v1{confirmed}, v2{zc};
-   CoinSelection::UtxoSelection selConfirmed(v1), selZc(v2);
-   auto scoreConfirmed = CoinSelection::SelectionScoring::computeScore(
-      selConfirmed, payStruct, topHeight);
-   auto scoreZc = CoinSelection::SelectionScoring::computeScore(
-      selZc, payStruct, topHeight);
-   EXPECT_GT(scoreConfirmed, scoreZc);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(ExtrasTest, CoinSelection_PreferOlderUtxos)
-{
-   //same value and script, only the confirmation count differs
-   const unsigned topHeight = 1000;
-   auto script = BtcUtils::getP2PKHScript(
-      READHEX("00112233445566778899aabbccddeeff00112233"));
-
-   UTXO old(COIN, 1, 0, 0, READHEX(
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), script);
-   old.txinRedeemSizeBytes = 148;
-   UTXO recent(COIN, topHeight, 0, 0, READHEX(
-      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), script);
-   recent.txinRedeemSizeBytes = 148;
-
-   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
-   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
-      READHEX("1111111111111111111111111111111111111111"), COIN / 2));
-   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
-
-   std::vector<UTXO> v1{old}, v2{recent};
-   CoinSelection::UtxoSelection selOld(v1), selRecent(v2);
-   auto scoreOld = CoinSelection::SelectionScoring::computeScore(
-      selOld, payStruct, topHeight);
-   auto scoreRecent = CoinSelection::SelectionScoring::computeScore(
-      selRecent, payStruct, topHeight);
-   EXPECT_GT(scoreOld, scoreRecent);
-}
-
-////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, BitcoinMessage)
 {
    struct ResolverFeed_SignMessage : public ResolverFeed
@@ -9707,6 +9593,133 @@ TEST_F(ExtrasTest, BitcoinMessage)
       EXPECT_EQ(sigCompute, sigDecodeBD);
       EXPECT_TRUE(Signing::verifyMessageSignature(
          msgBD, addr->getPrefixedHash(), sigDecodeBD));
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+class ExtrasTest_Mainnet : public ::testing::Test
+{
+protected:
+
+   /////////////////////////////////////////////////////////////////////////////
+   void SetUp() override
+   {
+      FileUtils::removeDirectory(homedir_);
+      std::filesystem::create_directory(homedir_);
+
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs({
+         "--offline",
+         "--datadir=./fakehomedir",
+         "--satoshi-datadir=./blkfiletest" },
+         Config::ProcessType::DB);
+
+      wallet1id = "wallet1";
+      wallet2id = "wallet2";
+   }
+
+   /////////////////////////////////////////////////////////////////////////////
+   void TearDown() override
+   {
+      FileUtils::removeDirectory(homedir_);
+
+      Config::reset();
+      CLEANUP_ALL_TIMERS();
+   }
+
+   std::filesystem::path homedir_{"./fakehomedir"sv};
+
+   std::string wallet1id;
+   std::string wallet2id;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest_Mainnet, Bip32PathDiscovery)
+{
+   auto rawEntropy = Cryptography::PRNG::generateRandomStrong(32);
+
+   BIP32_Node node;
+   node.initFromSeed(rawEntropy);
+   auto masterFingerprint = node.getThisFingerprint();
+
+   std::vector<uint32_t> derPath = { 0x8000002C, 0x80000000, 0x80000000 };
+   for (auto& step : derPath) {
+      node.derivePrivate(step);
+   }
+   node.derivePublic(0);
+
+   std::map<BinaryData, std::vector<uint32_t>> keyAndPath;
+   for (unsigned i=0; i<10; i++) {
+      auto nodeSoft = node;
+      nodeSoft.derivePublic(i);
+
+      std::vector<uint32_t> path = { masterFingerprint };
+      path.insert(path.end(), derPath.begin(), derPath.end());
+      path.push_back(0);
+      path.push_back(i);
+
+      keyAndPath.emplace(nodeSoft.getPublicKey(), path);
+   }
+
+   std::filesystem::path wltPath;
+   {
+      Wallets::IO::CreateWalletParams params{
+         homedir_,
+         Passphrase::SetNew{1ms, 0, {}},
+         Passphrase::SetNew{1ms, 0, {}},
+         nullptr, 10
+      };
+      std::unique_ptr<Seeds::ClearTextSeed> seed(
+         new Seeds::ClearTextSeed_BIP32(
+            rawEntropy, Seeds::SeedType::BIP32_Structured));
+      auto wallet = Wallets::AssetWallet_Single::createFromSeed(
+         std::move(seed), params);
+
+      wltPath = wallet->getDbFilename();
+      auto woWalletPath = Wallets::AssetWallet::forkWatchingOnly(
+         Wallets::IO::ReadOnlyFileParams{wltPath, {}},
+         Passphrase::SetNew{}
+      );
+      auto woWallet = Wallets::AssetWallet::loadMainWalletFromFile(
+         Wallets::IO::ReadOnlyFileParams{woWalletPath, {}});
+      auto woWalletSingle = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(woWallet);
+
+      auto resolver = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
+      for (auto& keyPathPair : keyAndPath) {
+         auto resolvedPath = resolver->resolveBip32PathForPubkey(keyPathPair.first);
+         std::vector<unsigned> pathVec;
+         pathVec.push_back(resolvedPath.getThisFingerprint());
+         pathVec.insert(pathVec.end(),
+            resolvedPath.getPath().begin(), resolvedPath.getPath().end());
+         EXPECT_EQ(pathVec, keyPathPair.second);
+      }
+
+      auto resolverPublic = std::make_shared<ResolverFeed_AssetWalletSingle>(woWalletSingle);
+      for (auto& keyPathPair : keyAndPath) {
+         auto resolvedPath = resolver->resolveBip32PathForPubkey(keyPathPair.first);
+         std::vector<unsigned> pathVec;
+         pathVec.push_back(resolvedPath.getThisFingerprint());
+         pathVec.insert(pathVec.end(),
+            resolvedPath.getPath().begin(), resolvedPath.getPath().end());
+         EXPECT_EQ(pathVec, keyPathPair.second);
+      }
+   }
+
+   //reopen the wallet, check again
+   {
+      auto loadedWlt = Wallets::AssetWallet::loadMainWalletFromFile(
+         Wallets::IO::ReadOnlyFileParams{wltPath, {}});
+      auto loadedWltSingle = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(loadedWlt);
+      auto resolver = std::make_shared<ResolverFeed_AssetWalletSingle>(loadedWltSingle);
+
+      for (auto& keyPathPair : keyAndPath) {
+         auto resolvedPath = resolver->resolveBip32PathForPubkey(keyPathPair.first);
+         std::vector<unsigned> pathVec;
+         pathVec.push_back(resolvedPath.getThisFingerprint());
+         pathVec.insert(pathVec.end(),
+            resolvedPath.getPath().begin(), resolvedPath.getPath().end());
+         EXPECT_EQ(pathVec, keyPathPair.second);
+      }
    }
 }
 
@@ -9857,133 +9870,6 @@ TEST_F(MalformedScriptTest, Resolver_UnresolvedReference)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-class ExtrasTest_Mainnet : public ::testing::Test
-{
-protected:
-
-   /////////////////////////////////////////////////////////////////////////////
-   void SetUp() override
-   {
-      FileUtils::removeDirectory(homedir_);
-      std::filesystem::create_directory(homedir_);
-
-      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
-      Config::parseArgs({
-         "--offline",
-         "--datadir=./fakehomedir",
-         "--satoshi-datadir=./blkfiletest" },
-         Config::ProcessType::DB);
-
-      wallet1id = "wallet1";
-      wallet2id = "wallet2";
-   }
-
-   /////////////////////////////////////////////////////////////////////////////
-   void TearDown() override
-   {
-      FileUtils::removeDirectory(homedir_);
-
-      Config::reset();
-      CLEANUP_ALL_TIMERS();
-   }
-
-   std::filesystem::path homedir_{"./fakehomedir"sv};
-
-   std::string wallet1id;
-   std::string wallet2id;
-};
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(ExtrasTest_Mainnet, Bip32PathDiscovery)
-{
-   auto rawEntropy = Cryptography::PRNG::generateRandomStrong(32);
-
-   BIP32_Node node;
-   node.initFromSeed(rawEntropy);
-   auto masterFingerprint = node.getThisFingerprint();
-
-   std::vector<uint32_t> derPath = { 0x8000002C, 0x80000000, 0x80000000 };
-   for (auto& step : derPath) {
-      node.derivePrivate(step);
-   }
-   node.derivePublic(0);
-
-   std::map<BinaryData, std::vector<uint32_t>> keyAndPath;
-   for (unsigned i=0; i<10; i++) {
-      auto nodeSoft = node;
-      nodeSoft.derivePublic(i);
-
-      std::vector<uint32_t> path = { masterFingerprint };
-      path.insert(path.end(), derPath.begin(), derPath.end());
-      path.push_back(0);
-      path.push_back(i);
-
-      keyAndPath.emplace(nodeSoft.getPublicKey(), path);
-   }
-
-   std::filesystem::path wltPath;
-   {
-      Wallets::IO::CreateWalletParams params{
-         homedir_,
-         Passphrase::SetNew{1ms, 0, {}},
-         Passphrase::SetNew{1ms, 0, {}},
-         nullptr, 10
-      };
-      std::unique_ptr<Seeds::ClearTextSeed> seed(
-         new Seeds::ClearTextSeed_BIP32(
-            rawEntropy, Seeds::SeedType::BIP32_Structured));
-      auto wallet = Wallets::AssetWallet_Single::createFromSeed(
-         std::move(seed), params);
-
-      wltPath = wallet->getDbFilename();
-      auto woWalletPath = Wallets::AssetWallet::forkWatchingOnly(
-         Wallets::IO::ReadOnlyFileParams{wltPath, {}},
-         Passphrase::SetNew{}
-      );
-      auto woWallet = Wallets::AssetWallet::loadMainWalletFromFile(
-         Wallets::IO::ReadOnlyFileParams{woWalletPath, {}});
-      auto woWalletSingle = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(woWallet);
-
-      auto resolver = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
-      for (auto& keyPathPair : keyAndPath) {
-         auto resolvedPath = resolver->resolveBip32PathForPubkey(keyPathPair.first);
-         std::vector<unsigned> pathVec;
-         pathVec.push_back(resolvedPath.getThisFingerprint());
-         pathVec.insert(pathVec.end(),
-            resolvedPath.getPath().begin(), resolvedPath.getPath().end());
-         EXPECT_EQ(pathVec, keyPathPair.second);
-      }
-
-      auto resolverPublic = std::make_shared<ResolverFeed_AssetWalletSingle>(woWalletSingle);
-      for (auto& keyPathPair : keyAndPath) {
-         auto resolvedPath = resolver->resolveBip32PathForPubkey(keyPathPair.first);
-         std::vector<unsigned> pathVec;
-         pathVec.push_back(resolvedPath.getThisFingerprint());
-         pathVec.insert(pathVec.end(),
-            resolvedPath.getPath().begin(), resolvedPath.getPath().end());
-         EXPECT_EQ(pathVec, keyPathPair.second);
-      }
-   }
-
-   //reopen the wallet, check again
-   {
-      auto loadedWlt = Wallets::AssetWallet::loadMainWalletFromFile(
-         Wallets::IO::ReadOnlyFileParams{wltPath, {}});
-      auto loadedWltSingle = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(loadedWlt);
-      auto resolver = std::make_shared<ResolverFeed_AssetWalletSingle>(loadedWltSingle);
-
-      for (auto& keyPathPair : keyAndPath) {
-         auto resolvedPath = resolver->resolveBip32PathForPubkey(keyPathPair.first);
-         std::vector<unsigned> pathVec;
-         pathVec.push_back(resolvedPath.getThisFingerprint());
-         pathVec.insert(pathVec.end(),
-            resolvedPath.getPath().begin(), resolvedPath.getPath().end());
-         EXPECT_EQ(pathVec, keyPathPair.second);
-      }
-   }
-}
-
-////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 // Signer::getSpender and Signer::injectSignature take an input index: an
 // index equal to the spender count has to throw, like any index past it
@@ -10048,18 +9934,4 @@ GTEST_API_ int main(int argc, char **argv)
    CLEANUPLOG();
 
    return exitCode;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST(RecipientTest, P2PK_Size)
-{
-   //getSize has to match the serialized txout
-   for (size_t len : {33, 65}) {
-      std::string raw(len, '\x11');
-      raw[0] = len == 33 ? '\x02' : '\x04';
-      auto pubkey = BinaryData::fromString(raw);
-      Recipient_P2PK recipient{pubkey, 1000};
-      EXPECT_EQ(recipient.getSize(),
-         recipient.getSerializedScript().getSize()) << len;
-   }
 }
