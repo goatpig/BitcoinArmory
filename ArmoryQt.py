@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 import glob
+import html
 from struct import pack
 import qtpy
 from qtpy import QtCore, QtGui, QtWidgets
@@ -47,7 +48,8 @@ from armoryengine.ArmoryUtils import HMAC256, \
    LEVELDB_BLKDATA, LOGPPRINT, hex_to_binary, \
    getRandomHexits_NotSecure, coin2strNZS, bytesToHumanSize, hash256, \
    DEFAULT_ADDR_TYPE, hex_switchEndian, BLOCKEXPLORE_NAME, getBridgeArgList, \
-   getLastBytesOfFile, ARMORY_LOG_FILE, ARMCPP_LOG_FILE, ARMDB_LOG_FILE
+   getLastBytesOfFile, ARMORY_LOG_FILE, ARMCPP_LOG_FILE, ARMDB_LOG_FILE, \
+   BIGENDIAN, BLOCKEXPLORE_URL_TX
 from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import base58_to_binary, Hash160ToScrAddr, \
    hash160_to_addrStr, addrStr_to_hash160, scrAddr_to_script, \
@@ -2596,64 +2598,62 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          newTxHash = binary_to_hex(pytx.getHash())
          self.broadcasting[newTxHash] = pytx
 
+         #through the node's RPC when it is available, P2P otherwise
+         viaRPC = self.nodeStatus is not None and self.nodeStatus.rpc == 'online'
          #try:
-         LOGINFO('Sending Tx, %s', newTxHash)
-         TheBridge.service.broadcastTx([rawTxData])
+         LOGINFO('Sending Tx, %s, via %s', newTxHash, 'RPC' if viaRPC else 'P2P')
+         TheBridge.service.broadcastTx([rawTxData], viaRPC=viaRPC)
          #except:
          #   QtWidgets.QMessageBox.warning(self, self.tr('Broadcast failed'), self.tr(
          #         'The broadcast process failed unexpectedly. Report this error to '
          #         'the development team if this issue occurs repeatedly'), QtWidgets.QMessageBox.Ok)
 
    #############################################################################
-   def zcBroadcastError(self, txHash, errorMsg):
-      try:
-         pytx = self.broadcasting[txHash]
-      except:
+   def zcBroadcastError(self, txHash, errCode, errMsg):
+      #ArmoryDB error codes for a broadcast (ArmoryErrors.h)
+      ALREADY_IN_MEMPOOL = 30001
+      TIMED_OUT = 30000
+      reasons = {
+         -27: self.tr('already in the chain'),
+         -26: self.tr('rejected by the node (failed verification)'),
+         -25: self.tr('rejected by the node'),
+         18: self.tr('conflicts with a transaction in the mempool'),
+         66: self.tr('fee too low'),
+         TIMED_OUT: self.tr('timed out'),
+      }
+
+      txHashHex = binary_to_hex(txHash)
+      pytx = self.broadcasting.pop(txHashHex, None)
+      if pytx is None:
+         LOGWARN('Broadcast error %d for a tx this session did not send: %s, %s' %
+            (errCode, txHashHex, errMsg))
          return
 
-      LOGINFO("Failed to broadcast Tx through P2P")
-      isTimeoutError = False
+      if errCode == ALREADY_IN_MEMPOOL:
+         LOGINFO('Tx %s is already in the mempool' % txHashHex)
+         return
 
-      errorMsgFromRPC = None
-      if errorMsg.startswith("tx broadcast timed out"):
-         isTimeoutError = True
-         try:
-            errorMsgFromRPC = TheBDM.bdv().broadcastThroughRPC(pytx.serialize())
-            if errorMsgFromRPC == "success":
-               QtWidgets.QMessageBox.warning(self, self.tr('Transaction Broadcast'), self.tr(
-                  'Your Transaction failed to broadcast through the P2P layer but '
-                  'successfully broadcasted through the RPC. This can be a symptom '
-                  'of bad node connectivity to the Bitcoin network, or that your '
-                  'node is overwhelmed by network traffic. If you consistently get '
-                  'this warning, report to the developers for assistance with node '
-                  'maintenance.'),
-                  QtWidgets.QMessageBox.Ok)
-               return
-         except:
-            LOGERROR("Node RPC is disabled")
-
+      errorMsg = errMsg or reasons.get(errCode, self.tr('error code %d') % errCode)
       LOGERROR('Transaction was not accepted by the Satoshi client')
       LOGERROR('Raw transaction:')
       LOGRAWDATA(pytx.serialize(), logging.ERROR)
       LOGERROR('Transaction details')
       LOGPPRINT(pytx, logging.ERROR)
-      LOGERROR('Failure message: %s' % (errorMsg))
+      LOGERROR('Failure message: %s (code %d)' % (errorMsg, errCode))
       searchstr  = binary_to_hex(txHash, BIGENDIAN)
 
       supportURL       = 'https://github.com/goatpig/BitcoinArmory/issues'
       blkexplURL       = BLOCKEXPLORE_URL_TX % searchstr
       blkexplURL_short = BLOCKEXPLORE_URL_TX % searchstr[:20]
 
-      if not isTimeoutError:
+      if errCode != TIMED_OUT:
          QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
             'The transaction that you just executed failed with '
             'the following error message: <br><br> '
             '<b>%s</b>'
             '<br><br>'
-            '<br><br>On time out errors, the transaction may have actually succeeded '
-            'and this message is displayed prematurely.  To confirm whether the '
-            'the transaction actually succeeded, you can try this direct link '
-            'to %s: '
+            'To confirm whether the transaction actually succeeded, you can try '
+            'this direct link to %s: '
             '<br><br>'
             '<a href="%s">%s...</a>'
             '<br><br>'
@@ -2667,26 +2667,23 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             'is too low. Try again with a higher fee. '
             'If the problem persists, go to "<i>File</i>" -> '
             '"<i>Export Log File</i>" and then attach it to a support '
-            'ticket at <a href="%s">%s</a>' % (errorMsg, BLOCKEXPLORE_NAME, blkexplURL, \
+            'ticket at <a href="%s">%s</a>' % (html.escape(errorMsg), BLOCKEXPLORE_NAME, blkexplURL, \
             blkexplURL_short, supportURL, supportURL)), QtWidgets.QMessageBox.Ok)
       else:
-         if errorMsgFromRPC == None:
-            LOGERROR('Broadcast error: %s' % errorMsg)
-            QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
-               'The transaction that you just attempted to broadcast has timed out. '
-               '<br><br>'
-               'The RPC interface of your node is disabled, therefor Armory cannot '
-               'use it to gather more information about the timeout. It is '
-               'recommended that you enable the RPC and try again.'
-               ), QtWidgets.QMessageBox.Ok)
-         else:
-            LOGERROR('Broadcast error: %s' % errorMsgFromRPC)
-            QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
-               'The transaction that you just attempted to broadcast has failed with '
-               'the following error: '
-               '<br><br><b>%s</b>' % errorMsgFromRPC), QtWidgets.QMessageBox.Ok)
-
-
+         #only P2P broadcasts time out: Armory uses the node's RPC whenever it
+         #is available
+         QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
+            'The transaction that you just attempted to broadcast has timed out: '
+            'your node did not relay it back. It may still have gone through, '
+            'you can check with this direct link to %s: '
+            '<br><br>'
+            '<a href="%s">%s...</a>'
+            '<br><br>'
+            'Armory broadcasts through the RPC interface of your node when it is '
+            'available, which gives the reason a transaction is refused. It is '
+            'recommended that you enable the RPC and try again.'
+            % (BLOCKEXPLORE_NAME, blkexplURL, blkexplURL_short)),
+            QtWidgets.QMessageBox.Ok)
 
    #############################################################################
    def warnNoImportWhileScan(self):
@@ -4471,6 +4468,12 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       elif which == 'updateWalletFilters':
          self.createCombinedLedger(True)
+
+      elif which == 'broadcastError':
+         #a broadcast failed: report it, Armory keeps running
+         bcastError = notifProto.broadcastError
+         self.zcBroadcastError(bytes(bcastError.txHash), bcastError.code,
+            bcastError.message)
 
       elif which == 'error':
          #something went wrong on the C++ side, create a message box to report
