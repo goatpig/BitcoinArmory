@@ -401,6 +401,16 @@ BinaryData Serialization::getErrorPacket(const BdvError& error)
    capnp::MallocMessageBuilder message;
    auto fromBridge = message.initRoot<Codec::Bridge::FromBridge>();
    auto capnNotif = fromBridge.initNotification();
-   capnNotif.setError(error.errorStr);
+   if (error.errorCode != BDM_FATAL_ERROR_CODE) {
+      //every other bdv error is about a broadcast, pass it on with its code
+      //and tx hash so the client can tell what went wrong
+      auto capnError = capnNotif.initBroadcastError();
+      capnError.setTxHash(capnp::Data::Builder(
+         (uint8_t*)error.errorData.getPtr(), error.errorData.getSize()));
+      capnError.setCode(error.errorCode);
+      capnError.setMessage(error.errorStr);
+   } else {
+      capnNotif.setError(error.errorStr);
+   }
    return serializeCapnp(message);
 }
