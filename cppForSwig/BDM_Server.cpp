@@ -1931,9 +1931,14 @@ void Clients::broadcastThroughRPC()
                }
             }
 
-            //fail the batch promise
-            batchPtr->isReadyPromise->set_exception(
-               std::make_exception_ptr(ZeroConf::ZcBatchError{}));
+            //fail the batch promise, unless it was set already (e.g. by
+            //a P2P reject for this tx)
+            try {
+               batchPtr->isReadyPromise->set_exception(
+                  std::make_exception_ptr(ZeroConf::ZcBatchError{}));
+            } catch (const std::future_error&) {
+               LOGWARN << "rpc broadcast promise was already set";
+            }
 
             //notify the bdv of the error
             notifyError(*hashes.begin(), packet.bdvPtr_,

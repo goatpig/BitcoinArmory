@@ -12,6 +12,7 @@
 #include <vector>
 #include <map>
 
+#include <Utils/ArmoryErrors.h>
 #include <Utils/BinaryData.h>
 #include <Node/BitcoinP2P.h>
 #include <Node/RPC.h>
@@ -124,6 +125,9 @@ public:
    void pushZC(const std::vector<std::pair<BinaryData, unsigned>>&, bool);
    void evictZC(const BinaryData&);
    uint64_t getFeeForTx(const Tx&) const;
+
+   //sends a P2P reject for this tx hash, as the node would
+   void pushReject(const BinaryData&, ArmoryErrorCodes);
 
    //set
    void setBDM(std::shared_ptr<BlockDataManager>);

@@ -4400,6 +4400,212 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+namespace {
+   bool waitOnMatcherMapSize(
+      const std::function<unsigned(void)>& getSize, unsigned expected)
+   {
+      for (unsigned i=0; i<1000; i++) {
+         if (getSize() == expected) {
+            return true;
+         }
+         std::this_thread::sleep_for(10ms);
+      }
+      return false;
+   }
+
+   //the node refuses every tx sent over RPC, after running a hook
+   class NodeRPC_Refuse : public NodeRPC_UnitTest
+   {
+   private:
+      const std::function<void(const BinaryData&)> onBroadcast_;
+
+   public:
+      NodeRPC_Refuse(std::shared_ptr<NodeUnitTest> primary,
+         std::shared_ptr<NodeUnitTest> watcher,
+         std::function<void(const BinaryData&)> onBroadcast) :
+         NodeRPC_UnitTest(primary, watcher), onBroadcast_(onBroadcast)
+      {}
+
+      int broadcastTx(const BinaryDataRef& rawTx, std::string& verbose) override
+      {
+         Tx tx(rawTx);
+         onBroadcast_(tx.getThisHash());
+         verbose = "refused by the node";
+         return (int)ArmoryErrorCodes::ZcBroadcast_Error;
+      }
+   };
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST(ZcActionQueueDeathTest, TwoRejectsForOneBatch)
+{
+   /*
+   The node can reject more than one tx of a batch. The first reject sets the
+   batch promise, a second one used to set it again: std::future_error on the
+   matcher thread terminated the process. The first reject decides the batch
+   result, later ones are logged and dropped.
+
+   The new zc callback holds the batch until the end of the test: once it
+   returns, the batch hashes are cleared from the matcher map and later
+   rejects no longer find the batch. Ran as a death test so an abort is
+   reported as a failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = []()
+   {
+      std::promise<void> testEnd;
+      std::shared_future<void> testEndFut = testEnd.get_future();
+      auto preprocessQueue = std::make_shared<PreprocessQueue>();
+      ZcActionQueue actionQueue([testEndFut](ZcActionStruct zas)
+      {
+         if (zas.batch != nullptr) {
+            testEndFut.wait();
+         }
+      }, preprocessQueue, 0);
+
+      std::vector<BinaryData> hashes{
+         READHEX("0101010101010101010101010101010101010101010101010101010101010101"),
+         READHEX("0202020202020202020202020202020202020202020202020202020202020202")
+      };
+      auto batch = actionQueue.initiateZcBatch(hashes, 0, nullptr, false, 0);
+      if (batch == nullptr) {
+         std::_Exit(2);
+      }
+      auto getSize = [&actionQueue]()->unsigned {
+         return actionQueue.getMatcherMapSize(); };
+
+      //first reject: the matcher loads the batch (2 hashes), drops one
+      actionQueue.queueGetDataResponse(std::make_shared<RejectPacket>(
+         hashes[0], (char)ArmoryErrorCodes::P2PReject_InsufficientFee));
+      if (!waitOnMatcherMapSize(getSize, 1)) {
+         std::_Exit(3);
+      }
+
+      //second reject, same batch
+      actionQueue.queueGetDataResponse(std::make_shared<RejectPacket>(
+         hashes[1], (char)ArmoryErrorCodes::P2PReject_Duplicate));
+      if (!waitOnMatcherMapSize(getSize, 0)) {
+         std::_Exit(4);
+      }
+
+      //the first reject decides the batch result
+      if (batch->isReadyFut.wait_for(1s) != std::future_status::ready ||
+         batch->isReadyFut.get() != ArmoryErrorCodes::P2PReject_InsufficientFee) {
+         std::_Exit(5);
+      }
+
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
+class ZeroConfTests_FullNodeDeathTest : public ZeroConfTests_FullNode
+{};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ZeroConfTests_FullNodeDeathTest, RpcBroadcastError_AfterReject)
+{
+   /*
+   A P2P reject for a tx can reach the zc container while that tx is being
+   broadcast over RPC. The reject sets the RPC batch promise, then the RPC
+   error path used to set it again: std::future_error on the RPC broadcast
+   thread terminated the process. The client still gets the RPC error.
+
+   The mocked RPC delivers the reject and waits for the matcher thread to
+   consume it before it fails the broadcast. Ran as a death test so an abort
+   is reported as a failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      auto bdm = theBDMt_->bdm();
+      auto node = std::dynamic_pointer_cast<NodeUnitTest>(bdm->processNode);
+      auto watcher = std::dynamic_pointer_cast<NodeUnitTest>(bdm->watchNode);
+      auto bdmPtr = bdm.get();
+      bdm->nodeRPC = std::make_shared<NodeRPC_Refuse>(node, watcher,
+         [bdmPtr, node](const BinaryData& hash)
+      {
+         auto getSize = [bdmPtr]()->unsigned {
+            return bdmPtr->zeroConfCont()->getMatcherMapSize(); };
+
+         //a reject for a tx the zc container doesn't track: the matcher
+         //loads the pending RPC batch first, so its map now has our tx
+         node->pushReject(
+            READHEX("0303030303030303030303030303030303030303030303030303030303030303"),
+            ArmoryErrorCodes::P2PReject_InsufficientFee);
+         if (!waitOnMatcherMapSize(getSize, 1)) {
+            std::_Exit(4);
+         }
+
+         //the reject for our tx sets the batch promise
+         node->pushReject(hash, ArmoryErrorCodes::P2PReject_InsufficientFee);
+         if (!waitOnMatcherMapSize(getSize, 0)) {
+            std::_Exit(5);
+         }
+      });
+
+      clients_->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients_, Config::BitcoinSettings::getMagicBytes());
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (bdm->waitUntilReady(10s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+      DBTestUtils::goOnline(clients_, bdvID);
+      DBTestUtils::waitOnBDVReady(clients_, bdvID);
+      if (!bdm->isZcEnabled()) {
+         std::_Exit(3);
+      }
+
+      std::filesystem::path zcPath(TestUtils::dataDir / "ZCtx.tx");
+      BinaryData rawZC; rawZC.resize(TestChain::zcTxSize);
+      std::ifstream zcStream(zcPath, std::ios::in | std::ios::binary);
+      zcStream.read(rawZC.getCharPtr(), TestChain::zcTxSize);
+      zcStream.close();
+      auto zcHash = Tx(rawZC).getThisHash();
+
+      RpcBroadcastPacket packet;
+      packet.rawTx_ = std::make_shared<BinaryData>(rawZC);
+      packet.bdvPtr_ = clients_->get(bdvID);
+      clients_->rpcBroadcast(packet);
+
+      //the client gets the RPC error for this tx
+      auto errorFut = std::async(std::launch::async, [this, bdvID]()
+      {
+         return DBTestUtils::waitOnSignal(clients_, bdvID,
+            (int)Codec::BDV::Notification::ERROR);
+      });
+      if (errorFut.wait_for(10s) != std::future_status::ready) {
+         std::_Exit(6);
+      }
+      auto errorReply = errorFut.get();
+      const auto& rawNotifs = std::get<0>(errorReply);
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(rawNotifs.getPtr()),
+         rawNotifs.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      auto notif = reader.getRoot<Codec::BDV::Notifications>()
+         .getNotifs()[std::get<1>(errorReply)].getError();
+      auto errData = notif.getErrData();
+      if (notif.getCode() != (int)ArmoryErrorCodes::ZcBroadcast_Error ||
+         BinaryData(errData.begin(), errData.size()) != zcHash) {
+         std::_Exit(7);
+      }
+
+      //close the db before leaving: on macOS, lmdb locks are named
+      //semaphores that outlive a process ending with the db open
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      Config::reset();
+      delete clients_;
+      delete theBDMt_;
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 //NOTE: have to rework supernode scanner before getting to this
 #if 0
