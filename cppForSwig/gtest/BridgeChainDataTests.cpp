@@ -616,6 +616,93 @@ TEST_F(BridgeChainDataTests, Check5Blocks_BCDE)
    }
 }
 
+TEST_F(BridgeChainDataTests, BroadcastError)
+{
+   /*
+   A broadcast ArmoryDB refuses reaches the client as a broadcast error,
+   with the error code and the tx hash, over P2P and over RPC. The other
+   bdv errors (the fatal one) still come as text.
+   */
+   loadWallets({walletId_BCDE_});
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+   WebSocketServer::initPeerStore({
+      homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+   startWSServer();
+
+   ASSERT_TRUE(connectToIp(bridge_, "127.0.0.1", 9001, serverPubkey_));
+   ASSERT_TRUE(registerWallets(bridge_));
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   ASSERT_EQ(goOnline(bridge_), 5);
+
+   //a tx from block 2, already in the chain
+   auto blockchain = theBDMt_->bdm()->blockchain();
+   auto header = blockchain->getHeaderByHeight(2);
+   auto tx = theBDMt_->bdm()->blockchainData()->getTx(header->getUniqueID(), 1);
+   BinaryData rawTx(tx.getPtr(), tx.getSize());
+   auto txHash = tx.getThisHash();
+
+   struct Result
+   {
+      bool isBroadcastError = false;
+      int code = 0;
+      BinaryData hash;
+   };
+   auto nextNotif = [this]()->Result
+   {
+      auto msg = waitOnReplyFor(10s);
+      if (msg == nullptr) {
+         return {};
+      }
+      Result result;
+      readFromBridge(msg, [&result](Codec::Bridge::FromBridge::Reader fromBridge) {
+         if (fromBridge.which() != Codec::Bridge::FromBridge::NOTIFICATION) {
+            return;
+         }
+         auto notif = fromBridge.getNotification();
+         if (notif.which() != Codec::Bridge::Notification::BROADCAST_ERROR) {
+            return;
+         }
+         auto error = notif.getBroadcastError();
+         result.isBroadcastError = true;
+         result.code = error.getCode();
+         auto hash = error.getTxHash();
+         result.hash = BinaryData(hash.begin(), hash.end());
+      });
+      return result;
+   };
+
+   //P2P: ArmoryDB knows the tx is mined
+   broadcastTx(bridge_, rawTx, false);
+   auto p2p = nextNotif();
+   ASSERT_TRUE(p2p.isBroadcastError);
+   EXPECT_EQ(p2p.code, (int)ArmoryErrorCodes::ZcBroadcast_AlreadyInChain);
+   EXPECT_EQ(p2p.hash, txHash);
+
+   //RPC: the node refuses it (the mocked node answers -25 or -27 for a
+   //mined tx, depending on whether its outputs are spent)
+   broadcastTx(bridge_, rawTx, true);
+   auto rpc = nextNotif();
+   ASSERT_TRUE(rpc.isBroadcastError);
+   EXPECT_TRUE(rpc.code == (int)ArmoryErrorCodes::ZcBroadcast_Error ||
+      rpc.code == (int)ArmoryErrorCodes::ZcBroadcast_AlreadyInChain)
+      << rpc.code;
+   EXPECT_EQ(rpc.hash, txHash);
+
+   //the fatal error stays a text error
+   BdvError fatal{ "", "fatal error while scanning", {}, BDM_FATAL_ERROR_CODE };
+   bool asText = false;
+   auto packet = Bridge::Notifications::Serialization::getErrorPacket(fatal);
+   kj::ArrayPtr<const capnp::word> words(
+      reinterpret_cast<const capnp::word*>(packet.getPtr()),
+      packet.getSize() / sizeof(capnp::word));
+   capnp::FlatArrayMessageReader reader(words);
+   auto notif = reader.getRoot<Codec::Bridge::FromBridge>().getNotification();
+   asText = notif.which() == Codec::Bridge::Notification::ERROR &&
+      std::string(notif.getError()) == "fatal error while scanning";
+   EXPECT_TRUE(asText);
+}
+
 TEST_F(BridgeChainDataTests, GetTxsByHash_DbFallback)
 {
    loadWallets({walletId_BCDE_});
