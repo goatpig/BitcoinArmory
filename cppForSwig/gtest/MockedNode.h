@@ -90,7 +90,12 @@ private:
 
    Armory::Threading::TransactionalMap<BinaryData, BinaryData> rawTxMap_;
 
-   static Armory::Threading::BlockingQueue<BinaryData> watcherInvQueue_;
+   //each watcher has its own inv queue and the primary pushes to the latest
+   //one: a node going away (end of a test) stops only its own queue
+   using InvQueue = Armory::Threading::BlockingQueue<BinaryData>;
+   std::shared_ptr<InvQueue> watcherInvQueue_;
+   static std::shared_ptr<InvQueue> latestInvQueue_;
+   static std::mutex latestInvQueueMutex_;
    std::thread watcherThread_;
 
    std::set<BinaryData> seenHashes_;
