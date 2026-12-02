@@ -23,6 +23,10 @@
 #ifndef _WIN32
 #include <pwd.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <poll.h>
 #endif
 #include "TestUtils.h"
 #include <Utils/ArmoryConfig.h>
@@ -39,6 +43,7 @@
 #include <Wallets/AuthorizedPeers.h>
 #include <hkdf.h>
 #include "Server.h"
+#include <Node/RPC.h>
 
 #include <capnp/message.h>
 #include <capnp/serialize.h>
@@ -4868,6 +4873,302 @@ TEST_F(TestJSONCodec, decode)
    ASSERT_NE(chain, nullptr);
    EXPECT_EQ(chain->val, "main");
 }
+
+TEST_F(TestJSONCodec, isResponseValid)
+{
+   //JSON-RPC 2.0 success: no "error" key
+   auto ok20 = JSON::decode(
+      "{\"jsonrpc\":\"2.0\",\"result\":\"00ff\",\"id\":7}");
+   EXPECT_TRUE(ok20.isResponseValid(7));
+   EXPECT_FALSE(ok20.isResponseValid(8));
+
+   //JSON-RPC 1.0 success: "error": null
+   auto ok10 = JSON::decode("{\"result\":\"00ff\",\"error\":null,\"id\":7}");
+   EXPECT_TRUE(ok10.isResponseValid(7));
+
+   //an error object is a failed request, in 2.0 (no "result" key) and in 1.0
+   auto err20 = JSON::decode("{\"jsonrpc\":\"2.0\",\"error\":"
+      "{\"code\":-26,\"message\":\"min relay fee not met\"},\"id\":7}");
+   EXPECT_FALSE(err20.isResponseValid(7));
+
+   auto err10 = JSON::decode("{\"result\":null,\"error\":"
+      "{\"code\":-26,\"message\":\"min relay fee not met\"},\"id\":7}");
+   EXPECT_FALSE(err10.isResponseValid(7));
+
+   //anything but null in "error" is a failure too
+   auto errStr = JSON::decode("{\"result\":null,\"error\":\"x\",\"id\":7}");
+   EXPECT_FALSE(errStr.isResponseValid(7));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+#ifndef _WIN32 //the fake node below uses POSIX sockets
+/*
+A local HTTP server that answers requests the way Bitcoin Core does, so the
+real RPC::Client can be tested without a node. Each request gets its own
+connection, as RPC::Client opens one per call. The reply body is built from
+the request's method and id.
+*/
+class FakeCoreRpc
+{
+public:
+   using ReplyFn = std::function<std::pair<std::string, std::string>(
+      const std::string&, int)>; //(method, id) -> (http status, body)
+
+private:
+   int listenFd_ = -1;
+   uint16_t port_ = 0;
+   std::atomic<bool> stop_{false};
+   std::thread thr_;
+   mutable std::mutex mu_;
+   std::vector<std::string> methods_;
+
+   void serve(int fd, const ReplyFn& reply)
+   {
+      //read the headers, then Content-Length bytes of body
+      std::string data;
+      char buf[4096];
+      size_t bodyStart = std::string::npos;
+      size_t bodyLen = 0;
+      while (true) {
+         auto n = ::recv(fd, buf, sizeof(buf), 0);
+         if (n <= 0) {
+            break;
+         }
+         data.append(buf, n);
+         if (bodyStart == std::string::npos) {
+            auto pos = data.find("\r\n\r\n");
+            if (pos == std::string::npos) {
+               continue;
+            }
+            bodyStart = pos + 4;
+            auto clPos = data.find("Content-Length: ");
+            if (clPos == std::string::npos || clPos > pos) {
+               break;
+            }
+            bodyLen = std::stoul(data.substr(clPos + 16));
+         }
+         if (data.size() >= bodyStart + bodyLen) {
+            break;
+         }
+      }
+
+      int id = 0;
+      std::string method;
+      if (bodyStart != std::string::npos && data.size() >= bodyStart) {
+         auto reqObj = JSON::decode(data.substr(bodyStart, bodyLen));
+         auto idNum = std::dynamic_pointer_cast<JSON::Number>(
+            reqObj.getValForKey("id"sv));
+         if (idNum != nullptr) {
+            id = (int)idNum->val;
+         }
+         auto methodStr = std::dynamic_pointer_cast<JSON::String>(
+            reqObj.getValForKey("method"sv));
+         if (methodStr != nullptr) {
+            method = methodStr->val;
+         }
+      }
+      {
+         std::unique_lock<std::mutex> lock(mu_);
+         methods_.push_back(method);
+      }
+
+      auto [status, body] = reply(method, id);
+      auto msg = std::format(
+         "HTTP/1.1 {}\r\nContent-Type: application/json\r\n"
+         "Content-Length: {}\r\n\r\n{}",
+         status, body.size(), body);
+      ::send(fd, msg.data(), msg.size(), 0);
+      ::close(fd);
+   }
+
+public:
+   FakeCoreRpc(ReplyFn reply)
+   {
+      listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+      sockaddr_in addr{};
+      addr.sin_family = AF_INET;
+      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      addr.sin_port = 0;
+      if (listenFd_ < 0 ||
+         ::bind(listenFd_, (sockaddr*)&addr, sizeof(addr)) != 0 ||
+         ::listen(listenFd_, 8) != 0) {
+         throw std::runtime_error("fake rpc: can't listen");
+      }
+      socklen_t len = sizeof(addr);
+      ::getsockname(listenFd_, (sockaddr*)&addr, &len);
+      port_ = ntohs(addr.sin_port);
+
+      thr_ = std::thread([this, reply]() {
+         while (!stop_.load()) {
+            pollfd pfd{listenFd_, POLLIN, 0};
+            if (::poll(&pfd, 1, 100) <= 0) {
+               continue;
+            }
+            int fd = ::accept(listenFd_, nullptr, nullptr);
+            if (fd < 0) {
+               continue;
+            }
+            try {
+               serve(fd, reply);
+            } catch (const std::exception& e) {
+               //a malformed request fails the test instead of the binary
+               ADD_FAILURE() << "fake rpc: " << e.what();
+               ::close(fd);
+            }
+         }
+      });
+   }
+
+   ~FakeCoreRpc()
+   {
+      stop_.store(true);
+      if (thr_.joinable()) {
+         thr_.join();
+      }
+      if (listenFd_ >= 0) {
+         ::close(listenFd_);
+      }
+   }
+
+   uint16_t port() const { return port_; }
+   std::vector<std::string> methods() const
+   {
+      std::unique_lock<std::mutex> lock(mu_);
+      return methods_;
+   }
+};
+
+static std::string coreError(int id, int code, const std::string& msg)
+{
+   return std::format("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":{},"
+      "\"message\":\"{}\"}},\"id\":{}}}", code, msg, id);
+}
+
+class RpcClientTests : public ::testing::Test
+{
+protected:
+   std::filesystem::path homedir_{"./fakehomedir"};
+
+   void SetUp() override
+   {
+      FileUtils::removeDirectory(homedir_);
+      std::filesystem::create_directory(homedir_);
+   }
+
+   void TearDown() override
+   {
+      Config::reset();
+      FileUtils::removeDirectory(homedir_);
+   }
+
+   std::unique_ptr<Node::Core::RPC::Client> clientFor(const FakeCoreRpc& core)
+   {
+      Config::reset();
+      Config::parseArgs({
+         "--datadir=./fakehomedir",
+         "--offline",
+         std::format("--satoshirpc-port={}", core.port())},
+         Config::ProcessType::DB);
+      return std::make_unique<Node::Core::RPC::Client>("user", "pass");
+   }
+
+   int broadcastThrough(const FakeCoreRpc& core, std::string& verbose)
+   {
+      auto client = clientFor(core);
+      auto rawTx = READHEX("0100000000000000000000");
+      return client->broadcastTx(rawTx.getRef(), verbose);
+   }
+};
+
+TEST_F(RpcClientTests, BroadcastTx_Rejected)
+{
+   //Bitcoin Core 28+ replying to a JSON-RPC 2.0 request
+   {
+      FakeCoreRpc core{[](const std::string&, int id) {
+         return std::make_pair(std::string{"200 OK"},
+            coreError(id, -26, "min relay fee not met, 100 < 141"));
+      }};
+      std::string verbose;
+      auto result = broadcastThrough(core, verbose);
+      EXPECT_EQ(result, (int)ArmoryErrorCodes::ZcBroadcast_VerifyRejected);
+      EXPECT_EQ(verbose, "min relay fee not met, 100 < 141");
+      EXPECT_EQ(core.methods(), std::vector<std::string>{"sendrawtransaction"});
+   }
+
+   //older nodes reply in the JSON-RPC 1.0 shape, with an HTTP error status
+   {
+      FakeCoreRpc core{[](const std::string&, int id) {
+         return std::make_pair(std::string{"500 Internal Server Error"},
+            std::format("{{\"result\":null,\"error\":{{\"code\":-25,"
+               "\"message\":\"bad-txns-inputs-missingorspent\"}},\"id\":{}}}",
+               id));
+      }};
+      std::string verbose;
+      auto result = broadcastThrough(core, verbose);
+      EXPECT_EQ(result, (int)ArmoryErrorCodes::ZcBroadcast_Error);
+      EXPECT_EQ(verbose, "bad-txns-inputs-missingorspent");
+   }
+}
+
+TEST_F(RpcClientTests, BroadcastTx_Accepted)
+{
+   FakeCoreRpc core{[](const std::string&, int id) {
+      return std::make_pair(std::string{"200 OK"},
+         std::format("{{\"jsonrpc\":\"2.0\",\"result\":\"4a5e1e4baab89f3a"
+            "32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b\",\"id\":{}}}",
+            id));
+   }};
+   std::string verbose;
+   auto result = broadcastThrough(core, verbose);
+   EXPECT_EQ(result, (int)ArmoryErrorCodes::Success);
+   EXPECT_TRUE(verbose.empty());
+}
+
+TEST_F(RpcClientTests, BroadcastTx_ErrorWithoutCodeOrMessage)
+{
+   //an error object missing its fields is reported, not dereferenced
+   FakeCoreRpc core{[](const std::string&, int id) {
+      return std::make_pair(std::string{"200 OK"}, std::format(
+         "{{\"jsonrpc\":\"2.0\",\"error\":{{}},\"id\":{}}}", id));
+   }};
+   std::string verbose;
+   auto result = broadcastThrough(core, verbose);
+   EXPECT_EQ(result, (int)ArmoryErrorCodes::RPCFailure_JSON);
+}
+
+TEST_F(RpcClientTests, WaitOnChainSync_NodeStillLoading)
+{
+   /*
+   While Bitcoin Core loads, every call gets error -28. testConnection has to
+   say so, and waitOnChainSync has to keep waiting rather than give up.
+   */
+   FakeCoreRpc core{[](const std::string&, int id) {
+      return std::make_pair(std::string{"200 OK"},
+         coreError(id, -28, "Loading block index..."));
+   }};
+   auto client = clientFor(core);
+   EXPECT_EQ(client->testConnection(), Node::RpcState::Error_28);
+
+   //stop waiting once the node got a couple of retries
+   auto stopThr = std::thread([&client, &core]() {
+      auto deadline = std::chrono::steady_clock::now() + 30s;
+      while (core.methods().size() < 3 &&
+         std::chrono::steady_clock::now() < deadline) {
+         std::this_thread::sleep_for(50ms);
+      }
+      client->disable();
+   });
+   EXPECT_NO_THROW(client->waitOnChainSync([](){}, true));
+   stopThr.join();
+
+   //only connection tests while the node loads, retried
+   auto methods = core.methods();
+   EXPECT_GE(methods.size(), 3U);
+   for (const auto& method : methods) {
+      EXPECT_EQ(method, "getblockcount");
+   }
+}
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 class TypesTests : public ::testing::Test
