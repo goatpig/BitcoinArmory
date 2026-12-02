@@ -608,6 +608,17 @@ uint64_t NodeUnitTest::getFeeForTx(const Tx& tx) const
 }
 
 ////////
+void NodeUnitTest::pushReject(const BinaryData& txHash, ArmoryErrorCodes code)
+{
+   auto rejectPayload = std::make_unique<P2P::Payload_Reject>();
+   rejectPayload->rejectType_ = P2P::PayloadType::Tx;
+   rejectPayload->code_ = (char)code;
+   rejectPayload->extra_.resize(32);
+   memcpy(&rejectPayload->extra_[0], txHash.getPtr(), 32);
+   processGetTx(std::move(rejectPayload));
+}
+
+////////
 void NodeUnitTest::sendMessage(std::unique_ptr<P2P::Payload> payload)
 {
    //need access to the db to check zc validity
