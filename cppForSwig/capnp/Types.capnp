@@ -13,7 +13,7 @@ using AccountId         = Text;
 using SignerId          = Text;
 using DelegateId        = Text;
 using BdvId             = UInt64;
-using CallbackId        = Text;
+using PromptId          = Text;
 using CoinSelectionId   = Text;
 
 using Height      = UInt32;
@@ -59,6 +59,9 @@ struct Tx {
    key         @1 : TxKey;
    isChainedZc @2 : Bool;
    isRbf       @3 : Bool;
+
+   #when the db's mempool got a zc, UINT32_MAX for the others
+   txTime      @4 : UInt32 = 0xffffffff;
 }
 
 ## bitcoin node & db status ##
@@ -73,7 +76,7 @@ struct ChainStatus
    chainState  @0 : ChainState;
    blockSpeed  @1 : Float32;
    progress    @2 : Float32;
-   eta         @3 : UInt64;
+   eta         @3 : UInt32;
    blocksLeft  @4 : UInt32;
 }
 
@@ -100,11 +103,19 @@ struct NodeStatus {
 }
 
 struct ScanProgress {
-   phase             @0 : UInt32;
-   progress          @1 : Float32;
-   time              @2 : UInt32;
-   numericProgress   @3 : UInt32;
-   ids               @4 : List(Text);
+   enum Phase {
+      loadHeaders       @0;
+      organizeHeaders   @1;
+      parseNewHeaders   @2;
+      parseNewBlocks    @3;
+      scanBlocks        @4;
+      completed         @5;
+   }
+
+   phase                @0 : Phase;
+   progress             @1 : Float32;
+   etaSec               @2 : UInt32;
+   ids                  @3 : List(Text);
 }
 
 struct FeeSchedule {

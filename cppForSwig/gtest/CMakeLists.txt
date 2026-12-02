@@ -87,6 +87,25 @@ target_link_libraries(CppBlockUtilsTests
 #)
 
 ################################################################################
+## NodeTests
+add_executable(NodeTests
+    NodeTests.cpp
+    ${TEST_SOURCES}
+)
+set_target_properties(NodeTests
+    PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+)
+target_include_directories(NodeTests
+    ${LIBARMORYCOMMON_INCLUDE_DIRECTORIES}
+)
+target_link_libraries(NodeTests
+    ArmoryCommon
+    ${LIBWEBSOCKETS_LIB}
+    ${OS_SPECIFIC_LIBS}
+    ${GTEST_LIBS}
+)
+
+################################################################################
 ## SignerTests
 add_executable(SignerTests
     SignerTests.cpp
@@ -186,6 +205,16 @@ target_link_libraries(ZeroConfTests
 ################################################################################
 ## BridgeTests
 add_executable(BridgeTests
+    BridgeTestUtils.cpp
+    BridgeWalletManagerTests.cpp
+    BridgeSocketTests.cpp
+    BridgeWalletTests.cpp
+    BridgeWalletsWithDBTests.cpp
+    BridgeTxIOCacheTests.cpp
+    BridgeChainDataTests.cpp
+    BridgeBlocksAutoDBTests.cpp
+    BridgePeersManagementTests.cpp
+    BridgeDBCacheTests.cpp
     BridgeTests.cpp
     ${TEST_SOURCES}
 )

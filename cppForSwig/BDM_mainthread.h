@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -17,26 +17,15 @@
 #include <string>
 #include <memory>
 #include <thread>
+#include <future>
 #include "bdmenums.h"
 
-struct BlockDataManagerConfig;
-class BinaryData;
 class BlockDataManager;
-
-class BDM_CallBack
-{
-public:
-   virtual ~BDM_CallBack(void);
-   virtual void run(BDMAction, void*, int=0)=0;
-   virtual void progress(
-      BDMPhase,
-      const std::vector<std::string>&,
-      float, unsigned, unsigned)=0;
-};
 
 ////////
 class BlockDataManagerThread
 {
+private:
    struct BlockDataManagerThreadImpl
    {
       std::shared_ptr<BlockDataManager> bdm;
@@ -44,8 +33,13 @@ class BlockDataManagerThread
       volatile bool run = false;
       bool failure = false;
       std::thread tID;
+      std::promise<bool> readyPromise;
    };
    std::unique_ptr<BlockDataManagerThreadImpl> pimpl;
+
+private:
+   BlockDataManagerThread(const BlockDataManagerThread&);
+   void run(void);
 
 public:
    BlockDataManagerThread(void);
@@ -56,13 +50,7 @@ public:
    std::shared_ptr<BlockDataManager> bdm(void);
 
    // return true if the caller should wait on callback notification
-   bool shutdown();
-   void join();
+   bool shutdown(void);
+   void join(void);
 
-private:
-   static void* thrun(void *);
-   void run();
-
-private:
-   BlockDataManagerThread(const BlockDataManagerThread&);
 };

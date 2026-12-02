@@ -78,10 +78,10 @@ CPPBRIDGE_SOURCE_FILES = BridgeAPI/CppBridge.cpp \
 	BridgeAPI/BridgeSocket.cpp \
 	BridgeAPI/ProtoCommandParser.cpp \
 	BridgeAPI/PassphrasePrompt.cpp \
+	BridgeAPI/Notifications.cpp \
 	BridgeAPI/Wallets/Container.cpp \
 	BridgeAPI/Wallets/Loader.cpp \
 	BridgeAPI/Wallets/Manager.cpp \
-	BridgeAPI/Wallets/Notifications.cpp \
 	BridgeAPI/Wallets/TxIOCache.cpp \
 	BridgeAPI/DBSetup.cpp \
 	Ledgers/Context.cpp Ledgers/LedgerEntry.cpp
@@ -173,7 +173,8 @@ ARMORYCLI_SOURCE_FILES = BDM_mainthread.cpp \
 	BDM_Server.cpp \
 	BDV_Notification.cpp \
 	Node/BitcoinP2P.cpp \
-	Node/nodeRPC.cpp \
+	Node/RPC.cpp \
+	Node/Status.cpp \
 	BlockDataViewer.cpp \
 	BtcWallet.cpp \
 	Progress.cpp \

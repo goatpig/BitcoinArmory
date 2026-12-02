@@ -13,7 +13,7 @@ from armoryengine.ArmoryUtils import CLI_OPTIONS, \
    ARMORY_HOME_DIR, ARMORYDB_DEFAULT_PORT, \
    LOGINFO, LOGERROR
 from armoryengine.Settings import TheSettings
-from armoryengine.CppBridge import TheBridge, ServerPush, \
+from armoryengine.CppBridge import TheBridge, BridgePrompt, \
    PeersDbCallback, ServerKeyCallback
 from ui.QtExecuteSignal import TheSignalExecution
 
@@ -158,9 +158,11 @@ class DlgSetupManager(ArmoryDialog):
       if not self.validateAllSettings():
          return
 
-      # Get current scenario
+      # Get current scenario, --offline overrides the (disabled) Database tab
       dbSettings = self.databaseTab.collectSettings()
       scenario = dbSettings['scenario']
+      if CLI_OPTIONS.offline:
+         scenario = SCENARIO_DB_OFFLINE
 
       # Offline mode is always valid - no connection needed
       if scenario == SCENARIO_DB_OFFLINE:
@@ -305,7 +307,7 @@ class DlgSetupManager(ArmoryDialog):
    def _handleCoreTabActivation(self):
       scenario = self.databaseTab.getScenario()
       coreTabIndex = self.tabWidget.indexOf(self.coreTab)
-      if scenario == SCENARIO_DB_AUTOMATED:
+      if scenario == SCENARIO_DB_AUTOMATED and not CLI_OPTIONS.offline:
          #core automation only relevant if db is automated too
          self.tabWidget.setTabEnabled(coreTabIndex, True)
       else:
@@ -386,6 +388,10 @@ class DlgSetupManager(ArmoryDialog):
          if not self.coreTab.validate():
             return False
 
+      if CLI_OPTIONS.offline:
+         #the Database tab is disabled and not used with --offline
+         return True
+
       if not self.databaseTab.validateDbPath():
          return False
       if not self.databaseTab.validate():
@@ -445,7 +451,7 @@ class DlgSetupManager(ArmoryDialog):
          self._setSettingIfChanged(
             'RemoteIpAddr', dbSettings['ipAddr'])
          self._setSettingIfChanged(
-            'RemoteIpPort', dbSettings['ipPort'])
+            'RemoteIpPort', dbSettings['dbPort'])
       elif dbScenario == SCENARIO_REMOTE_PEER:
          self._setSettingIfChanged(
             'RemotePeerKey', dbSettings['peerKey'])
@@ -470,9 +476,9 @@ class DlgSetupManager(ArmoryDialog):
          params['peerKey'] = dbSettings['peerKey']
       elif scenario == SCENARIO_REMOTE_IP:
          params['ipAddr'] = dbSettings['ipAddr']
-         params['ipPort'] = dbSettings['ipPort'] \
-            if dbSettings['ipPort'] \
-            else str(ARMORYDB_DEFAULT_PORT)
+         params['dbPort'] = dbSettings['dbPort'] \
+            if dbSettings['dbPort'] \
+            else ARMORYDB_DEFAULT_PORT
 
       return params
 
@@ -502,11 +508,13 @@ class DlgSetupManager(ArmoryDialog):
       elif scenario == SCENARIO_REMOTE_PEER:
          success, error = self._connectToPeer(params)
          self._handleConnectionAttemptFinality(success, error)
+         return success, error
       elif scenario == SCENARIO_REMOTE_IP:
          success, error = self._connectToIp(params)
          self._handleConnectionAttemptFinality(success, error)
-
-      raise ValueError(f"Unknown scenario: {scenario}")
+         return success, error
+      else:
+         return False, f"Unknown scenario: {scenario}"
 
    def _handleAutomationReply(self, reply):
       TheSignalExecution.executeMethod(
@@ -516,7 +524,6 @@ class DlgSetupManager(ArmoryDialog):
 
    def _connectLocalDb(self, params):
       """Initiate local (automated) database connection."""
-      print (f"params: {params}")
       satoshiDir = params.get('satoshiPath', '')
       satoshiBin = params.get('satoshiBin', '')
       dbDir = params.get('dbPath', '')
@@ -533,7 +540,7 @@ class DlgSetupManager(ArmoryDialog):
 
       dlgAutomations = DlgAutomations(self, self.main, automateNode)
       TheBridge.dbSetup.runAutomationContext(
-         dlgAutomations.callbackId,
+         dlgAutomations.promptId,
          self._handleAutomationReply)
       dlgAutomations.exec_()
 
@@ -568,17 +575,17 @@ class DlgSetupManager(ArmoryDialog):
       4. C++ finishes connecting (or fails)
       5. Result callback fires with actual success/failure
       """
-      ipAddr = params.get('ipAddr', '')
-      ipPort = params.get(
-         'ipPort', str(ARMORYDB_DEFAULT_PORT))
+      dbAddr = params.get('ipAddr', '')
+      dbPort = int(params.get(
+         'dbPort', ARMORYDB_DEFAULT_PORT))
 
-      if not ipAddr:
+      if not dbAddr:
          raise ValueError(
             "ipAddr missing from params")
 
-      LOGINFO(f"Calling connectToIp: {ipAddr}:{ipPort}")
+      LOGINFO(f"Calling connectToIp: {dbAddr}:{dbPort}")
 
-      callbackId = f"connectToIp_{ipAddr}_{ipPort}"
+      promptId = f"connectToIp_{dbAddr}_{dbPort}"
       self.pendingConnectionResult = None
 
       def onConnectResult(reply):
@@ -591,12 +598,12 @@ class DlgSetupManager(ArmoryDialog):
          self._ipConnectDone.emit()
 
       self.serverKeyCallback = ServerKeyCallback(
-         callbackId=callbackId,
+         promptId=promptId,
          onPresentPubkey=self._onServerKeyPresented)
 
       TheBridge.dbSetup.connectToIp(
-         ip=ipAddr, port=ipPort,
-         callbackId=callbackId,
+         ip=dbAddr, port=dbPort,
+         promptId=promptId,
          resultCallback=onConnectResult)
 
       LOGINFO("connectToIp initiated, waiting for key")
@@ -663,10 +670,10 @@ class DlgSetupManager(ArmoryDialog):
          return True
 
       LOGINFO("Loading peers database...")
-      callbackId = "loadPeersDb_setup"
+      promptId = "loadPeersDb_setup"
 
       self.peersDbCallback = PeersDbCallback(
-         callbackId=callbackId,
+         promptId=promptId,
          onUnlockRequest=\
             self._onPeersDbUnlockRequest,
          onSetPassphrase=\
@@ -689,7 +696,7 @@ class DlgSetupManager(ArmoryDialog):
                   .setCurrentIndex, 0)
 
       TheBridge.dbSetup.loadPeersDb(
-         callbackId,
+         promptId,
          resultCallback=onLoadResult)
       return True
 
@@ -785,14 +792,14 @@ class DlgSetupManager(ArmoryDialog):
          promptOnQtThread)
 
 ################################################################################
-class DlgAutomations(ArmoryDialog, ServerPush):
+class DlgAutomations(ArmoryDialog, BridgePrompt):
    """
    Modal to render automation notifications.
    See runAutomationContext and cleanup in class DbSetupService
    """
    def __init__(self, parent, main, withNode: bool):
       ArmoryDialog.__init__(self, parent, main)
-      ServerPush.__init__(self)
+      BridgePrompt.__init__(self)
 
       #setup modal
       layout = QtWidgets.QVBoxLayout()
@@ -811,12 +818,12 @@ class DlgAutomations(ArmoryDialog, ServerPush):
       self.progressLabel.setText(self.progressDesc)
       self.setVisible(True)
 
-   def parseProtoPacket(self, protoPacket):
-      """override of ServerPush method"""
-      which = protoPacket.which()
+   def parseProtoPacket(self, prompt):
+      """override of BridgePrompt method"""
+      which = prompt.which()
       if which == "cleanup":
          TheSignalExecution.executeMethod(self.reject)
 
       elif which == "automation":
          TheSignalExecution.executeMethod(
-            self.updateLabel, protoPacket.automation.which())
+            self.updateLabel, prompt.automation)

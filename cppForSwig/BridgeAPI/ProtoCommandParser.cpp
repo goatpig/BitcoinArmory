@@ -17,6 +17,8 @@
 #include <Wallets/Seeds/Backups.h>
 #include <Wallets/Seeds/Seeds.h>
 #include <Signer/Signer.h>
+#include <Signer/ScriptSpender.h>
+#include <Signer/PSBT.h>
 #include <Signer/CoinSelection.h>
 #include <AsyncClient.h>
 
@@ -87,27 +89,14 @@ namespace
          case DbSetupRequest::CONNECT_TO_IP:
          {
             auto connectReq = request.getConnectToIp();
-            std::string ip = connectReq.getIp();
-            std::string port = connectReq.getPort();
-            std::string callbackId = connectReq.getCallbackId();
-
-            std::thread thr([bridge, ip, port, callbackId, referenceId]{
-               bridge->connectToIp(ip, port, callbackId, referenceId);});
-            if (thr.joinable()) {
-               thr.detach();
-            }
+            bridge->connectToIp(connectReq.getIp(), connectReq.getPort(),
+               connectReq.getPromptId(), referenceId);
             return true;
          }
 
          case DbSetupRequest::CONNECT_TO_PEER:
          {
-            std::string key = request.getConnectToPeer();
-
-            std::thread thr([bridge, key=std::move(key), referenceId]{
-               bridge->connectToPeer(key, referenceId);});
-            if (thr.joinable()) {
-               thr.detach();
-            }
+            bridge->connectToPeer(request.getConnectToPeer(), referenceId);
             return true;
          }
 
@@ -124,9 +113,9 @@ namespace
             {
                case DbSetupRequest::PeersRequest::LOAD_PEERS_DB:
                {
-                  std::string callbackId(peersRequest.getLoadPeersDb());
-                  std::thread thr([bridge, callbackId, referenceId]() {
-                     bridge->loadPeersDb(callbackId, referenceId);
+                  std::string promptId(peersRequest.getLoadPeersDb());
+                  std::thread thr([bridge, promptId, referenceId]() {
+                     bridge->loadPeersDb(promptId, referenceId);
                   });
                   if (thr.joinable()) {
                      thr.detach();
@@ -166,6 +155,15 @@ namespace
                      labelReq.getKey(), labelReq.getLabel(), referenceId);
                   return true;
                }
+
+               default:
+                  capnp::MallocMessageBuilder message;
+                  auto fromBridge = message.initRoot<FromBridge>();
+                  auto reply = fromBridge.initReply();
+                  reply.setSuccess(false);
+                  reply.setReferenceId(referenceId);
+                  reply.setError("invalid peers helper request");
+                  response = serializeCapnp(message);
             }
             break;
          }
@@ -223,10 +221,10 @@ namespace
                   auto fromBridge = message.initRoot<FromBridge>();
                   auto reply = fromBridge.initReply();
                   reply.setReferenceId(referenceId);
-      
+
                   try {
-                     auto datadir = std::filesystem::path(
-                        satoshiRequest.getValidateDir());
+                     auto datadir = std::filesystem::path{
+                        std::string{satoshiRequest.getValidateDir()}};
                      auto validationResult =
                         Node::Core::validateDatadir(datadir);
 
@@ -254,8 +252,8 @@ namespace
                   reply.setReferenceId(referenceId);
       
                   try {
-                     auto binPath = std::filesystem::path(
-                        satoshiRequest.getValidateBin());
+                     auto binPath = std::filesystem::path{
+                        std::string{satoshiRequest.getValidateBin()}};
                      auto validationResult = Node::Core::validateBinary(binPath);
 
                      auto setupReply = reply.initSetup();
@@ -271,6 +269,15 @@ namespace
                   response = serializeCapnp(message);
                   break;
                }
+
+               default:
+                  capnp::MallocMessageBuilder message;
+                  auto fromBridge = message.initRoot<FromBridge>();
+                  auto reply = fromBridge.initReply();
+                  reply.setSuccess(false);
+                  reply.setReferenceId(referenceId);
+                  reply.setError("invalid satoshi helper request");
+                  response = serializeCapnp(message);
             }
             break;
          }
@@ -280,15 +287,15 @@ namespace
             auto ctxReq = request.getInitAutomationContext();
             std::filesystem::path dbDir;
             if (ctxReq.hasDbDir()) {
-               dbDir = std::filesystem::path{ctxReq.getDbDir()};
+               dbDir = std::filesystem::path{std::string{ctxReq.getDbDir()}};
             }
             std::filesystem::path satoshiDir;
             if (ctxReq.hasSatoshiDir()) {
-               satoshiDir = std::filesystem::path{ctxReq.getSatoshiDir()};
+               satoshiDir = std::filesystem::path{std::string{ctxReq.getSatoshiDir()}};
             }
             std::filesystem::path satoshiBin;
             if (ctxReq.hasSatoshiBin()) {
-               satoshiBin = std::filesystem::path{ctxReq.getSatoshiBin()};
+               satoshiBin = std::filesystem::path{std::string{ctxReq.getSatoshiBin()}};
             }
 
             bool automateDb = false;
@@ -391,21 +398,9 @@ namespace
             break;
          }
 
-         case BlockchainServiceRequest::GET_TXS_BY_HASH:
-         {
-            std::set<Types::TxHash> hashes;
-            auto capnHashes = request.getGetTxsByHash();
-            for (auto hash : capnHashes) {
-               hashes.emplace(BinaryData{hash.begin(), hash.end()});
-            }
-            bridge->getTxsByHash(hashes, referenceId);
-            break;
-         }
-
          case BlockchainServiceRequest::BROADCAST_TX:
          {
             auto broadcastObj = request.getBroadcastTx();
-
             auto capnTxs = broadcastObj.getRawTxs();
             std::vector<BinaryData> rawTxs;
             rawTxs.reserve(capnTxs.size());
@@ -416,15 +411,7 @@ namespace
             bool isRPC = broadcastObj.which() ==
                BlockchainServiceRequest::BroadcastRequest::VIA_RPC ?
                true : false;
-
             bridge->broadcastTxs(rawTxs, isRPC);
-            break;
-         }
-
-         case BlockchainServiceRequest::GET_BLOCK_TIME_BY_HEIGHT:
-         {
-            auto height = request.getGetBlockTimeByHeight();
-            bridge->getBlockTimeByHeight(height, referenceId);
             break;
          }
 
@@ -458,8 +445,8 @@ namespace
          {
             auto unlockReq = request.getUnlockControlHeader();
             std::string path = unlockReq.getWalletPath();
-            std::string callbackId = unlockReq.getCallbackId();
-            bridge->unlockControlHeader(path, callbackId, referenceId);
+            std::string promptId = unlockReq.getPromptId();
+            bridge->unlockControlHeader(path, promptId, referenceId);
             break;
          }
 
@@ -489,9 +476,9 @@ namespace
          case WalletManagerRequest::MIGRATE_WALLET:
          {
             auto migrateReq = request.getMigrateWallet();
-            const std::filesystem::path walletPath(std::string{migrateReq.getWalletPath()});
-            const std::string callbackId(migrateReq.getCallbackId());
-            bridge->migrateWallet(walletPath, callbackId, referenceId);
+            const std::filesystem::path walletPath{std::string{migrateReq.getWalletPath()}};
+            const std::string promptId(migrateReq.getPromptId());
+            bridge->migrateWallet(walletPath, promptId, referenceId);
             break;
          }
 
@@ -558,6 +545,24 @@ namespace
             break;
          }
 
+         case WalletManagerRequest::GET_TXS_BY_HASH:
+         {
+            std::set<Types::TxHash> hashes;
+            auto capnHashes = request.getGetTxsByHash();
+            for (auto hash : capnHashes) {
+               hashes.emplace(BinaryData{hash.begin(), hash.end()});
+            }
+            bridge->getTxsByHash(hashes, referenceId);
+            break;
+         }
+
+         case WalletManagerRequest::GET_BLOCK_TIME_BY_HEIGHT:
+         {
+            auto height = request.getGetBlockTimeByHeight();
+            bridge->getBlockTimeByHeight(height, referenceId);
+            break;
+         }
+
          default:
             capnp::MallocMessageBuilder message;
             auto fromBridge = message.initRoot<FromBridge>();
@@ -565,6 +570,7 @@ namespace
             reply.setSuccess(false);
             reply.setReferenceId(referenceId);
             reply.setError("invalid WalletManager request");
+            response = serializeCapnp(message);
       }
 
       if (!response.empty()) {
@@ -608,28 +614,28 @@ namespace
       {
          case WalletRequest::CREATE_BACKUP_STRING:
          {
-            std::string callbackId;
+            std::string promptId;
             bool isPriv = false;
             auto backupStruct = request.getCreateBackupString();
             if (backupStruct.which() == WalletRequest::BackupStringStruct::PRIVATE) {
-               callbackId = backupStruct.getPrivate();
+               promptId = backupStruct.getPrivate();
                isPriv = true;
             }
 
             bridge->createBackupStringForWallet(walletId, isPriv,
-               callbackId, referenceId);
+               promptId, referenceId);
             break;
          }
 
          case WalletRequest::CHANGE_PASSPHRASE:
          {
             auto passStruct = request.getChangePassphrase();
-            std::string callbackId = passStruct.getCallbackId();
+            std::string promptId = passStruct.getPromptId();
             bool isPriv =
                passStruct.which() == WalletRequest::ChangePassphraseRequest::PRIVATE ?
                true : false;
 
-            bridge->changeWalletPassphrase(walletId, callbackId, isPriv, referenceId);
+            bridge->changeWalletPassphrase(walletId, promptId, isPriv, referenceId);
             break;
          }
 
@@ -710,7 +716,7 @@ namespace
          {
             auto args = request.getExtendAddressPool();
             bridge->extendAddressPool(walletId, accountId,
-               args.getCount(), args.getIsNew(), args.getCallbackId(),
+               args.getCount(), args.getIsNew(), args.getPromptId(),
                referenceId);
             break;
          }
@@ -798,8 +804,8 @@ namespace
 
          case WalletRequest::FORK_WATCHING_ONLY:
          {
-            std::string callbackId{request.getForkWatchingOnly()};
-            bridge->forkWatchingOnly(walletId, callbackId, referenceId);
+            std::string promptId{request.getForkWatchingOnly()};
+            bridge->forkWatchingOnly(walletId, promptId, referenceId);
             break;
          }
 
@@ -829,12 +835,12 @@ namespace
             auto exportRequest = request.getExportKeys();
             const bool includePrivateKeys = exportRequest.which() ==
                WalletRequest::ExportKeyRequest::WITH_PRIVATE_KEYS;
-            std::string callbackId;
+            std::string promptId;
             if (includePrivateKeys) {
-               callbackId = exportRequest.getWithPrivateKeys();
+               promptId = exportRequest.getWithPrivateKeys();
             }
             bridge->exportKeys(walletId, accountId, includePrivateKeys,
-               callbackId, referenceId);
+               promptId, referenceId);
             break;
          }
 
@@ -1070,35 +1076,45 @@ namespace
 
          case CoinSelectionRequest::GET_FEE_FOR_MAX_VAL:
          {
-            auto args = request.getGetFeeForMaxVal();
-            auto capnUtxos = args.getUtxos();
-            float flatFee = 0;
-            if (capnUtxos.size() == 0) {
-               flatFee = cs->getFeeForMaxVal(args.getFeeByte());
-            } else {
-               std::vector<BinaryData> serUtxos;
-               serUtxos.reserve(capnUtxos.size());
-               for (auto capnUtxo : capnUtxos) {
-                  auto capnHash = capnUtxo.getTxHash();
-                  auto hash = BinaryDataRef(capnHash.begin(), capnHash.end());
-
-                  auto capnScript = capnUtxo.getScript();
-                  auto script = BinaryDataRef(capnScript.begin(), capnScript.end());
-
-                  ::UTXO utxo(capnUtxo.getValue(), capnUtxo.getTxHeight(),
-                     capnUtxo.getTxIndex(), capnUtxo.getTxOutIndex(),
-                     hash, script);
-                  serUtxos.emplace_back(utxo.serialize());
-               }
-
-               flatFee = cs->getFeeForMaxValUtxoVector(
-                  serUtxos, args.getFeeByte());
-            }
-
             capnp::MallocMessageBuilder message;
             auto fromBridge = message.initRoot<FromBridge>();
             auto reply = fromBridge.initReply();
             reply.setReferenceId(referenceId);
+
+            auto args = request.getGetFeeForMaxVal();
+            auto capnUtxos = args.getUtxos();
+            float flatFee = 0;
+            try {
+               if (capnUtxos.size() == 0) {
+                  flatFee = cs->getFeeForMaxVal(args.getFeeByte());
+               } else {
+                  std::vector<BinaryData> serUtxos;
+                  serUtxos.reserve(capnUtxos.size());
+                  for (auto capnUtxo : capnUtxos) {
+                     auto capnHash = capnUtxo.getTxHash();
+                     auto hash = BinaryDataRef(capnHash.begin(), capnHash.end());
+
+                     auto capnScript = capnUtxo.getScript();
+                     auto script = BinaryDataRef(capnScript.begin(), capnScript.end());
+
+                     ::UTXO utxo(capnUtxo.getValue(), capnUtxo.getTxHeight(),
+                        capnUtxo.getTxIndex(), capnUtxo.getTxOutIndex(),
+                        hash, script);
+                     serUtxos.emplace_back(utxo.serialize());
+                  }
+
+                  flatFee = cs->getFeeForMaxValUtxoVector(
+                     serUtxos, args.getFeeByte());
+               }
+            } catch (const std::exception& e) {
+               //a selection set up before the bdv dropped asks the purged
+               //cache for utxos to cover its old balance, a utxo the client
+               //gives may be to an address the wallet doesn't have
+               reply.setError(e.what());
+               response = serializeCapnp(message);
+               break;
+            }
+
             reply.setSuccess(true);
 
             auto csReply = reply.initCoinSelection();
@@ -1123,13 +1139,16 @@ namespace
       std::shared_ptr<CppBridge> bridge, MessageId referenceId,
       SignerRequest::Reader& request)
    {
-      auto replySuccess = [referenceId, bridge](bool success)->void
+      auto replySuccess = [referenceId, bridge]
+      (bool success, const std::string& error={})
       {
          capnp::MallocMessageBuilder message;
          auto fromBridge = message.initRoot<FromBridge>();
          auto reply = fromBridge.initReply();
          reply.setSuccess(success);
-         reply.setError("generic signer error message");
+         if (!success) {
+            reply.setError(error);
+         }
          reply.setReferenceId(referenceId);
 
          //serialize & push reply
@@ -1209,6 +1228,7 @@ namespace
             auto capnTx = request.getAddSupportingTx();
             BinaryDataRef txRef(capnTx.begin(), capnTx.end());
             signer->signer->addSupportingTx(txRef);
+            bridge->addUnpooledTxs({BinaryData{txRef}});
 
             replySuccess(true);
             break;
@@ -1252,11 +1272,40 @@ namespace
 
          case SignerRequest::FROM_TX_SIG_COLLECT:
          {
-            auto signerObj = Signing::Signer::fromString(
-               request.getFromTxSigCollect());
-            signer->signer = std::make_unique<Signing::Signer>(std::move(signerObj));
+            //user input, malformed strings get an error reply
+            std::string ustx = request.getFromTxSigCollect();
+            capnp::MallocMessageBuilder message;
+            auto fromBridge = message.initRoot<FromBridge>();
+            auto reply = fromBridge.initReply();
+            reply.setReferenceId(referenceId);
 
-            replySuccess(true);
+            try {
+               auto signerObj = Signing::Signer::fromString(ustx);
+               signer->signer = std::make_unique<Signing::Signer>(
+                  std::move(signerObj));
+               reply.setSuccess(true);
+            } catch (const Signing::PSBT::DeserError&) {
+               //private runtime_error base, see #820
+               reply.setError("invalid PSBT");
+               reply.setSuccess(false);
+            } catch (const std::exception& e) {
+               reply.setError(e.what());
+               reply.setSuccess(false);
+            }
+
+            //the payload's supporting txs go in the cache
+            if (reply.getSuccess()) {
+               std::vector<BinaryData> rawTxs;
+               for (unsigned i=0; i<signer->signer->getTxInCount(); i++) {
+                  auto spender = signer->signer->getSpender(i);
+                  if (spender->haveSupportingTx()) {
+                     rawTxs.emplace_back(spender->getSupportingTx().serialize());
+                  }
+               }
+               bridge->addUnpooledTxs(rawTxs);
+            }
+
+            response = serializeCapnp(message);
             break;
          }
 
@@ -1265,7 +1314,7 @@ namespace
             auto args = request.getSignTx();
             auto capnId = args.getWalletId();
             const Wallets::WalletId wltId{capnId.begin(), capnId.size()};
-            signer->signTx(wltId, args.getCallbackId(),
+            signer->signTx(wltId, args.getPromptId(),
                referenceId);
             break;
          }
@@ -1381,7 +1430,7 @@ namespace
          case UtilsRequest::CREATE_WALLET:
          {
             auto args = request.getCreateWallet();
-            std::string callbackId = args.getCallbackId();
+            std::string promptId = args.getPromptId();
 
             auto capnEntropy = args.getExtraEntropy();
             SecureBinaryData sbdEntropy{
@@ -1413,7 +1462,7 @@ namespace
                   nullptr,
                   args.getLookup(),
                   args.getLabel(), args.getDescription()},
-               callbackId, referenceId
+               promptId, referenceId
             );
             break;
          }
@@ -1447,17 +1496,17 @@ namespace
             auto spPassCapnp = walletRequest.getSpPass();
             std::string_view spPass{spPassCapnp.begin(), spPassCapnp.size()};
 
-            auto cbIdCapnp = walletRequest.getCallbackId();
-            std::string callbackId{cbIdCapnp.begin(), cbIdCapnp.size()};
+            auto cbIdCapnp = walletRequest.getPromptId();
+            std::string promptId{cbIdCapnp.begin(), cbIdCapnp.size()};
 
             bridge->restoreWallet(lines, spPass,
-               callbackId, referenceId);
+               promptId, referenceId);
             break;
          }
 
          case UtilsRequest::IMPORT_WALLET:
          {
-            std::filesystem::path importPath(std::string{request.getImportWallet()});
+            std::filesystem::path importPath{std::string{request.getImportWallet()}};
             bridge->importWallet(importPath, referenceId);
             break;
          }
@@ -1617,51 +1666,51 @@ namespace
       return true;
    }
 
-   bool processNotificationReply(
+   bool processPromptReply(
       std::shared_ptr<CppBridge> bridge,
-      NotificationReply::Reader& notif)
+      PromptReply::Reader& notif)
    {
       try {
-         auto handler = bridge->getCallbackHandler(notif.getCounter());
+         auto handler = bridge->getPromptReplyHandler(notif.getReplyId());
          switch (notif.which())
          {
-            case NotificationReply::SET_PASSPHRASE:
+            case PromptReply::SET_PASSPHRASE:
             {
                auto capnpPassStruct = notif.getSetPassphrase();
                auto pass = SecureBinaryData::fromString(
                   capnpPassStruct.getPassphrase());
 
                if (notif.getSuccess() == false) {
-                  return handler(Seeds::PromptReply{
-                     false, false, Passphrase::Params{}
+                  return handler(Passphrase::PromptReply{
+                     false, false, Passphrase::PassAndParams{}
                   });
                }
 
                switch (capnpPassStruct.which())
                {
-                  case NotificationReply::SetPassphraseReply::KDF_TARGET_MS:
+                  case PromptReply::SetPassphraseReply::KDF_TARGET_MS:
                   {
                      auto kdfMs = std::chrono::milliseconds{
                         capnpPassStruct.getKdfTargetMs()};
-                     return handler(Seeds::PromptReply{
-                        true, false, Passphrase::Params{
+                     return handler(Passphrase::PromptReply{
+                        true, false, Passphrase::PassAndParams{
                            kdfMs, 1, std::move(pass) }
                      });
                   }
 
-                  case NotificationReply::SetPassphraseReply::KDF_TARGET_M_B:
+                  case PromptReply::SetPassphraseReply::KDF_TARGET_M_B:
                   {
                      uint32_t kdfMB = capnpPassStruct.getKdfTargetMB();
-                     return handler(Seeds::PromptReply{
-                        true, false, Passphrase::Params{
+                     return handler(Passphrase::PromptReply{
+                        true, false, Passphrase::PassAndParams{
                            1ms, kdfMB, std::move(pass) }
                      });
                   }
 
-                  case NotificationReply::SetPassphraseReply::REUSE_KDF:
+                  case PromptReply::SetPassphraseReply::REUSE_KDF:
                   {
-                     return handler(Seeds::PromptReply{
-                        true, false, Passphrase::Params{
+                     return handler(Passphrase::PromptReply{
+                        true, false, Passphrase::PassAndParams{
                            std::move(pass), true }
                      });
                   }
@@ -1669,42 +1718,42 @@ namespace
                break;
             }
 
-            case NotificationReply::RESTORE:
+            case PromptReply::RESTORE:
             {
                bool restore = notif.getRestore() ==
-                  NotificationReply::RestoreMode::MERGE ? true : false;
-               return handler(Seeds::PromptReply{
+                  PromptReply::RestoreMode::MERGE ? true : false;
+               return handler(Passphrase::PromptReply{
                   notif.getSuccess(), restore, {}
                });
             }
 
-            case NotificationReply::UNLOCK_REQUEST:
+            case PromptReply::UNLOCK_REQUEST:
             {
                auto pass = SecureBinaryData::fromString(notif.getUnlockRequest());
-               return handler(Seeds::PromptReply{
+               return handler(Passphrase::PromptReply{
                   notif.getSuccess(), false,
-                  Passphrase::Params{std::move(pass)}
+                  Passphrase::PassAndParams{std::move(pass)}
                });
             }
 
-            case NotificationReply::PRESENT_PUBKEY:
+            case PromptReply::PRESENT_PUBKEY:
             {
-               return handler(Seeds::PromptReply{notif.getSuccess(), false, {}});
+               return handler(Passphrase::PromptReply{notif.getSuccess(), false, {}});
             }
 
             default:
-               throw std::runtime_error("invalid NotificationReply which");
+               throw std::runtime_error("invalid PromptReply which");
          }
          return false;
       } catch (const std::runtime_error& e) {
-         LOGERR << "failed notif handling with error: " << e.what();
+         LOGERR << "failed prompt reply handling with error: " << e.what();
          return false;
       }
    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-bool ProtoCommandParser::processData(
+static bool processRequest(
    std::shared_ptr<CppBridge> bridge, BinaryDataRef socketData)
 {
    kj::ArrayPtr<const capnp::word> words(
@@ -1779,11 +1828,11 @@ bool ProtoCommandParser::processData(
             bridge, referenceId, delegate);
       }
 
-      case Codec::Bridge::ToBridge::NOTIFICATION:
+      case Codec::Bridge::ToBridge::PROMPT:
       {
-         auto notifReply = toBridge.getNotification();
-         return processNotificationReply(
-            bridge, notifReply);
+         auto promptReply = toBridge.getPrompt();
+         return processPromptReply(
+            bridge, promptReply);
       }
 
       default:
@@ -1800,4 +1849,46 @@ bool ProtoCommandParser::processData(
    }
 
    return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+bool ProtoCommandParser::processData(
+   std::shared_ptr<CppBridge> bridge, BinaryDataRef socketData)
+{
+   //a request that throws gets an error reply instead of ending the bridge
+   try {
+      return processRequest(bridge, socketData);
+   } catch (const std::exception& e) {
+      LOGERR << "bridge request failed with error: " << e.what();
+
+      MessageId referenceId;
+      try {
+         kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(socketData.getPtr()),
+            socketData.getSize() / sizeof(capnp::word));
+         capnp::FlatArrayMessageReader reader(words);
+         auto toBridge = reader.getRoot<Codec::Bridge::ToBridge>();
+
+         //a prompt's handler is gone once its reply is processed, keep
+         //that failure fatal as before
+         if (toBridge.which() == Codec::Bridge::ToBridge::PROMPT) {
+            return false;
+         }
+         referenceId = toBridge.getReferenceId();
+      } catch (const std::exception&) {
+         //no reference id to reply to
+         return true;
+      }
+
+      capnp::MallocMessageBuilder message;
+      auto fromBridge = message.initRoot<FromBridge>();
+      auto reply = fromBridge.initReply();
+      reply.setReferenceId(referenceId);
+      reply.setSuccess(false);
+      reply.setError(e.what());
+
+      auto serialized = serializeCapnp(message);
+      bridge->writeToClient(serialized);
+      return true;
+   }
 }

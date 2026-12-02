@@ -118,12 +118,12 @@ TEST_F(PassphraseTests, InvalidParams)
 {
    using namespace Passphrase;
 
-   Params invalidParams{};
-   ASSERT_EQ(invalidParams.type, Params::Type::Invalid);
+   PassAndParams invalidParams{};
+   ASSERT_EQ(invalidParams.type, PassAndParams::Type::Invalid);
 
    SetNew invalidObj{};
    const auto& params = invalidObj.get();
-   ASSERT_EQ(params.type, Params::Type::Invalid);
+   ASSERT_EQ(params.type, PassAndParams::Type::Invalid);
 
    try {
       auto unlockFunc = invalidObj.getUnlockFunc();
@@ -135,15 +135,15 @@ TEST_F(PassphraseTests, InvalidParams)
 
    IO::CreateWalletParams wltParams{
       {}, {}, {}, nullptr, 0};
-   ASSERT_EQ(wltParams.setPrivPassObj.get().type, Params::Type::Invalid);
-   ASSERT_EQ(wltParams.setCtrlPassObj.get().type, Params::Type::Invalid);
+   ASSERT_EQ(wltParams.setPrivPassObj.get().type, PassAndParams::Type::Invalid);
+   ASSERT_EQ(wltParams.setCtrlPassObj.get().type, PassAndParams::Type::Invalid);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 class AddressTests : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -155,7 +155,7 @@ protected:
          Config::ProcessType::DB);
    }
 
-   virtual void TearDown(void)
+   void TearDown() override
    {
       Config::reset();
       FileUtils::removeDirectory(homedir_);
@@ -253,10 +253,10 @@ TEST_F(AddressTests, OddAddressTypes)
 ////////////////////////////////////////////////////////////////////////////////
 class WalletIdsTests : public ::testing::Test
 {
-   virtual void SetUp()
+   void SetUp() override
    {}
 
-   virtual void TearDown()
+   void TearDown() override
    {}
 };
 
@@ -711,7 +711,7 @@ protected:
    SecureBinaryData seed_ = READHEX("000102030405060708090a0b0c0d0e0f");
 
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -723,7 +723,7 @@ protected:
          Config::ProcessType::DB);
    }
 
-   virtual void TearDown(void)
+   void TearDown() override
    {
       Config::reset();
       FileUtils::removeDirectory(homedir_);
@@ -1462,7 +1462,7 @@ TEST_F(DerivationTests, DerivationTree_FromWalletRoot)
       auto whs = std::make_shared<IO::WalletHeader_Single>(
          Config::BitcoinSettings::getMagicBytes());
       whs->walletID_ = "abc"sv;
-      Passphrase::Params params{1ms, 0, {}};
+      Passphrase::PassAndParams params{1ms, 0, {}};
       auto mks = IO::WalletDBInterface::initWalletHeaderObject(whs, params);
 
       auto rootCipher = mks.cipher_->getCopy(
@@ -1654,7 +1654,7 @@ TEST_F(DerivationTests, DerivationTree_MergePaths)
 class AddressEntryTest : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -1666,7 +1666,7 @@ protected:
          Config::ProcessType::DB);
    }
 
-   virtual void TearDown(void)
+   void TearDown() override
    {
       Config::reset();
       FileUtils::removeDirectory(homedir_);
@@ -1887,7 +1887,7 @@ protected:
    BinaryData allZeroes16_;
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp()
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -1906,7 +1906,7 @@ protected:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       Config::reset();
       FileUtils::removeDirectory(homedir_);
@@ -2658,7 +2658,7 @@ TEST_F(WalletInterfaceTest, EncryptionTest_AmendValues)
       EXPECT_EQ(key2Data.getSize(), 0ULL);
 
       auto key3Data = tx.getDataRef(key3);
-      EXPECT_EQ(key3Data, val4);
+      EXPECT_EQ(key3Data, val4.getRef());
    }
 
    //check file content
@@ -2878,7 +2878,7 @@ TEST_F(WalletInterfaceTest, EncryptionTest_OpenCloseAmend)
       EXPECT_EQ(key2Data.getSize(), 0ULL);
 
       auto key3Data = tx.getDataRef(key3);
-      EXPECT_EQ(key3Data, val4);
+      EXPECT_EQ(key3Data, val4.getRef());
    }
 
    //check file content
@@ -3032,13 +3032,13 @@ TEST_F(WalletInterfaceTest, EncryptionTest_OpenCloseAmend)
       IO::WalletIfaceTransaction tx(nullptr, dbIface.get(), false);
 
       auto key1Data = tx.getDataRef(key1);
-      EXPECT_EQ(key1Data, val1);
+      EXPECT_EQ(key1Data, val1.getRef());
 
       auto key2Data = tx.getDataRef(key2);
       EXPECT_EQ(key2Data.getSize(), 0ULL);
 
       auto key3Data = tx.getDataRef(key3);
-      EXPECT_EQ(key3Data, val4);
+      EXPECT_EQ(key3Data, val4.getRef());
    }
 
    auto key4 = Cryptography::PRNG::generateRandomStrong(30);
@@ -3060,13 +3060,13 @@ TEST_F(WalletInterfaceTest, EncryptionTest_OpenCloseAmend)
       EXPECT_EQ(key1Data.getSize(), 0ULL);
 
       auto key2Data = tx.getDataRef(key2);
-      EXPECT_EQ(key2Data, val5);
+      EXPECT_EQ(key2Data, val5.getRef());
 
       auto key3Data = tx.getDataRef(key3);
-      EXPECT_EQ(key3Data, val6);
+      EXPECT_EQ(key3Data, val6.getRef());
 
       auto key4Data = tx.getDataRef(key4);
-      EXPECT_EQ(key4Data, val3);
+      EXPECT_EQ(key4Data, val3.getRef());
    }
 
    //close dbIface
@@ -3218,9 +3218,9 @@ TEST_F(WalletInterfaceTest, Passphrase_Test)
    {
       return { thePassphrase, true };
    };
-   auto setPassLbd = [&thePassphrase]()->std::unique_ptr<Passphrase::Params>
+   auto setPassLbd = [&thePassphrase]()->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(400ms, 0, thePassphrase);
+      return std::make_unique<Passphrase::PassAndParams>(400ms, 0, thePassphrase);
    };
 
    int count=0;
@@ -3292,9 +3292,9 @@ TEST_F(WalletInterfaceTest, Passphrase_Test)
    auto dbPath2 = homedir_ / "db2_test";
    {
       //create wallet iface with empty passphrase lambda
-      auto setPassLbd2 = []()->std::unique_ptr<Passphrase::Params>
+      auto setPassLbd2 = []()->std::unique_ptr<Passphrase::PassAndParams>
       {
-         return std::make_unique<Passphrase::Params>(600ms, 0, SecureBinaryData{});
+         return std::make_unique<Passphrase::PassAndParams>(600ms, 0, SecureBinaryData{});
       };
    
       IO::WalletDBInterface dbIface;
@@ -3342,9 +3342,9 @@ TEST_F(WalletInterfaceTest, DbCount_Test)
    {
       return { thePassphrase, true };
    };
-   auto setPassLbd = [&thePassphrase]()->std::unique_ptr<Passphrase::Params>
+   auto setPassLbd = [&thePassphrase]()->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(1ms, 0, thePassphrase);
+      return std::make_unique<Passphrase::PassAndParams>(1ms, 0, thePassphrase);
    };
 
    auto checkDbValues = [](IO::WalletDBInterface& iface, std::string dbName,
@@ -3924,7 +3924,7 @@ protected:
    Passphrase::UnlockFunc controlLbd_;
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp()
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -3944,7 +3944,7 @@ protected:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       Config::reset();
       FileUtils::removeDirectory(homedir_);
@@ -4165,13 +4165,13 @@ TEST_F(WalletsTest, RejectCreationAtPassphrase)
       "armory_" + seed->getMasterId() + "_wallet.lmdb"};
 
    bool fileExists = false;
-   auto passFunc = [&fileExists, filename]()->std::unique_ptr<Passphrase::Params>
+   auto passFunc = [&fileExists, filename]()->std::unique_ptr<Passphrase::PassAndParams>
    {
       //check the file exists
       if (FileUtils::pathExists(filename, 0)) {
          fileExists = true;
       }
-      return std::make_unique<Passphrase::Params>();
+      return std::make_unique<Passphrase::PassAndParams>();
    };
 
    IO::CreateWalletParams params{
@@ -5742,9 +5742,9 @@ TEST_F(WalletsTest, ChangePassphrase)
       }
    };
 
-   auto newPassLbd = [&newPassphrase](void)->std::unique_ptr<Passphrase::Params>
+   auto newPassLbd = [&newPassphrase](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(1ms, 0, newPassphrase);
+      return std::make_unique<Passphrase::PassAndParams>(1ms, 0, newPassphrase);
    };
 
    {
@@ -6068,8 +6068,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    auto thirdPass = SecureBinaryData::fromString("thrid passphrase");
    {
       Passphrase::SetNew pass3{
-         [&thirdPass](void)->std::unique_ptr<Passphrase::Params>
-         { return std::make_unique<Passphrase::Params>(thirdPass, true); }
+         [&thirdPass](void)->std::unique_ptr<Passphrase::PassAndParams>
+         { return std::make_unique<Passphrase::PassAndParams>(thirdPass, true); }
       };
       auto start = std::chrono::system_clock::now();
       reloadAssetWlt->addPrivateKeyPassphrase(
@@ -6096,8 +6096,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    auto fourthPass = SecureBinaryData::fromString("4th passphrase");
    {
       Passphrase::SetNew pass4{
-         [&fourthPass](void)->std::unique_ptr<Passphrase::Params>
-         { return std::make_unique<Passphrase::Params>(500ms, 0, fourthPass); }
+         [&fourthPass](void)->std::unique_ptr<Passphrase::PassAndParams>
+         { return std::make_unique<Passphrase::PassAndParams>(500ms, 0, fourthPass); }
       };
       auto start = std::chrono::system_clock::now();
       reloadAssetWlt->addPrivateKeyPassphrase(
@@ -6139,8 +6139,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    auto fifthPass = SecureBinaryData::fromString("passphrase 5");
    {
       Passphrase::SetNew pass5{
-         [&fifthPass](void)->std::unique_ptr<Passphrase::Params>
-         { return std::make_unique<Passphrase::Params>(1500ms, 0, fifthPass); }
+         [&fifthPass](void)->std::unique_ptr<Passphrase::PassAndParams>
+         { return std::make_unique<Passphrase::PassAndParams>(1500ms, 0, fifthPass); }
       };
       auto start = std::chrono::system_clock::now();
       reloadAssetWlt->addPrivateKeyPassphrase(
@@ -6203,8 +6203,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    auto newPass2 = SecureBinaryData::fromString("new pass2");
    {
       Passphrase::SetNew nPass2{
-         [&newPass2](void)->std::unique_ptr<Passphrase::Params>
-         { return std::make_unique<Passphrase::Params>(newPass2, true); }
+         [&newPass2](void)->std::unique_ptr<Passphrase::PassAndParams>
+         { return std::make_unique<Passphrase::PassAndParams>(newPass2, true); }
       };
       auto start = std::chrono::system_clock::now();
       reloadAssetWlt->changePrivateKeyPassphrase(
@@ -6231,8 +6231,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    auto newPass3 = SecureBinaryData::fromString("new pass3");
    {
       Passphrase::SetNew nPass3{
-         [&newPass3](void)->std::unique_ptr<Passphrase::Params>
-         { return std::make_unique<Passphrase::Params>(1500ms, 0, newPass3); }
+         [&newPass3](void)->std::unique_ptr<Passphrase::PassAndParams>
+         { return std::make_unique<Passphrase::PassAndParams>(1500ms, 0, newPass3); }
       };
       auto start = std::chrono::system_clock::now();
       reloadAssetWlt->changePrivateKeyPassphrase(
@@ -6344,9 +6344,9 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
 
    //try to set new passphrase with reused kdf
    //should fail since no encryption is applied yet
-   auto reuseKdfLbd = [&newPass](void)->std::unique_ptr<Passphrase::Params>
+   auto reuseKdfLbd = [&newPass](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(newPass, true);
+      return std::make_unique<Passphrase::PassAndParams>(newPass, true);
    };
 
    try {
@@ -6359,13 +6359,13 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
 
 
    //try to add passhrase to an unencrypted wallet, should fail
-   auto changePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::Params>
+   auto changePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(1200ms, 0, newPass);
+      return std::make_unique<Passphrase::PassAndParams>(1200ms, 0, newPass);
    };
-   auto reusePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::Params>
+   auto reusePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(newPass, true);
+      return std::make_unique<Passphrase::PassAndParams>(newPass, true);
    };
 
    try {
@@ -6461,10 +6461,10 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
 
    //add another passphrase
    auto newPass2 = SecureBinaryData::fromString("another pass");
-   auto changePass2Lbd = [&newPass2](void)->std::unique_ptr<Passphrase::Params>
+   auto changePass2Lbd = [&newPass2](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
       //set to reuse existing kdf
-      return std::make_unique<Passphrase::Params>(newPass2, true);
+      return std::make_unique<Passphrase::PassAndParams>(newPass2, true);
    };
    {
       auto start = std::chrono::system_clock::now();
@@ -6693,9 +6693,9 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
    }
 
    //try to add passhrase to an unencrypted wallet, should fail
-   auto changePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::Params>
+   auto changePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(1200ms, 0, newPass);
+      return std::make_unique<Passphrase::PassAndParams>(1200ms, 0, newPass);
    };
 
    try {
@@ -6973,6 +6973,171 @@ TEST_F(WalletsTest, ChangeControlPassphrase)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletsTest, CompactFile_SwapFolder)
+{
+   //new addresses and control passphrase changes compact the wallet file
+   auto newPass = SecureBinaryData::fromString("newpass");
+   IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{1ms, 0, controlPass_},
+      nullptr, 10,
+   };
+
+   std::filesystem::path filename;
+   std::set<BinaryData> addrHashes;
+   {
+      std::unique_ptr<Seeds::ClearTextSeed> seed(
+         new Seeds::ClearTextSeed_BIP32(
+            Seeds::SeedType::BIP32_Structured));
+      auto wlt = AssetWallet_Single::createFromSeed(
+         std::move(seed), params);
+      filename = wlt->getDbFilename();
+
+      for (unsigned i = 0; i < 5; i++) {
+         addrHashes.insert(wlt->getNewAddress()->getPrefixedHash());
+      }
+      addrHashes.insert(wlt->getNewChangeAddress()->getPrefixedHash());
+
+      Passphrase::SetNew newCtrlPassObj{1ms, 0, newPass};
+      wlt->changeControlPassphrase(newCtrlPassObj, controlLbd_);
+   }
+
+   //wallet file is in place, no swap file or extra link left behind
+   ASSERT_TRUE(std::filesystem::exists(filename));
+   EXPECT_EQ(std::filesystem::hard_link_count(filename), 1U);
+   auto swapFolder = filename.parent_path() / "_delete_me";
+   ASSERT_TRUE(std::filesystem::is_directory(swapFolder));
+   EXPECT_TRUE(std::filesystem::is_empty(swapFolder));
+
+   //reload with the new control passphrase
+   auto newPassLbd = [&newPass](const std::set<EncryptionKeyId>&)
+   ->Passphrase::Result
+   {
+      return { newPass, true };
+   };
+   auto loaded = AssetWallet::loadMainWalletFromFile(
+      IO::ReadOnlyFileParams{filename, newPassLbd});
+
+   std::set<BinaryData> usedAddrHashes;
+   for (auto& addrPair : loaded->getUsedAddressMap()) {
+      usedAddrHashes.insert(addrPair.second->getPrefixedHash());
+   }
+   EXPECT_EQ(addrHashes, usedAddrHashes);
+
+   //private keys still decrypt
+   auto privPassLbd = [](const std::set<EncryptionKeyId>&)
+   ->Passphrase::Result
+   {
+      return { SecureBinaryData::fromString("test"), true };
+   };
+   auto wltSingle = std::dynamic_pointer_cast<AssetWallet_Single>(loaded);
+   ASSERT_NE(wltSingle, nullptr);
+   auto root = std::dynamic_pointer_cast<Assets::AssetEntry_Single>(
+      wltSingle->getRoot());
+   ASSERT_NE(root, nullptr);
+   auto lock = wltSingle->lockDecryptedContainer(privPassLbd);
+   EXPECT_EQ(wltSingle->getDecryptedValue(root->getPrivKey()).getSize(), 32U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletsTest, CompactFile_SwapFailure)
+{
+   /*
+   With the wallet folder read-only (_delete_me stays writable), compactFile
+   can link the old file but cannot rename the copy over it. The wallet file
+   should stay in place and the wallet should remain usable.
+   */
+   auto newPass = SecureBinaryData::fromString("newpass");
+   IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{1ms, 0, controlPass_},
+      nullptr, 10,
+   };
+
+   std::unique_ptr<Seeds::ClearTextSeed> seed(
+      new Seeds::ClearTextSeed_BIP32(
+         Seeds::SeedType::BIP32_Structured));
+   auto wlt = AssetWallet_Single::createFromSeed(
+      std::move(seed), params);
+   auto filename = wlt->getDbFilename();
+   auto wltFolder = filename.parent_path();
+   auto swapFolder = wltFolder / "_delete_me";
+   ASSERT_TRUE(std::filesystem::is_directory(swapFolder));
+
+   std::set<BinaryData> addrHashes;
+   addrHashes.insert(wlt->getNewAddress()->getPrefixedHash());
+
+   auto folderPerms = std::filesystem::status(wltFolder).permissions();
+   std::filesystem::permissions(wltFolder,
+      std::filesystem::perms::owner_write |
+      std::filesystem::perms::group_write |
+      std::filesystem::perms::others_write,
+      std::filesystem::perm_options::remove);
+
+   //restore the folder permissions on every exit path
+   struct PermGuard {
+      std::filesystem::path path;
+      std::filesystem::perms perms;
+      ~PermGuard()
+      {
+         std::error_code ec;
+         std::filesystem::permissions(path, perms, ec);
+      }
+   } permGuard{wltFolder, folderPerms};
+
+   //skip if folder permissions aren't enforced (root, Windows)
+   std::error_code ec;
+   if (std::filesystem::create_directory(wltFolder / "probe", ec)) {
+      std::filesystem::remove(wltFolder / "probe");
+      std::filesystem::permissions(wltFolder, folderPerms);
+      GTEST_SKIP() << "folder permissions are not enforced";
+   }
+
+   //the new passphrase is committed, then compactFile fails
+   bool swapFailed = false;
+   try {
+      Passphrase::SetNew newCtrlPassObj{1ms, 0, newPass};
+      wlt->changeControlPassphrase(newCtrlPassObj, controlLbd_);
+   } catch (const IO::WalletInterfaceException& e) {
+      EXPECT_EQ(e.what(),
+         std::string{"failed to swap file during wipe operation"});
+      swapFailed = true;
+   }
+   std::filesystem::permissions(wltFolder, folderPerms);
+   ASSERT_TRUE(swapFailed);
+
+   //wallet file is in place, only the compacted copy is left behind
+   ASSERT_TRUE(std::filesystem::exists(filename));
+   EXPECT_EQ(std::filesystem::hard_link_count(filename), 1U);
+   unsigned leftovers = 0;
+   for (auto& entry : std::filesystem::directory_iterator(swapFolder)) {
+      EXPECT_EQ(entry.path().filename().string().rfind("compactCopy-", 0), 0U);
+      ++leftovers;
+   }
+   EXPECT_EQ(leftovers, 1U);
+
+   //wallet is still usable
+   addrHashes.insert(wlt->getNewAddress()->getPrefixedHash());
+   wlt.reset();
+
+   //reload with the new control passphrase
+   auto newPassLbd = [&newPass](const std::set<EncryptionKeyId>&)
+   ->Passphrase::Result
+   {
+      return { newPass, true };
+   };
+   auto loaded = AssetWallet::loadMainWalletFromFile(
+      IO::ReadOnlyFileParams{filename, newPassLbd});
+   std::set<BinaryData> usedAddrHashes;
+   for (auto& addrPair : loaded->getUsedAddressMap()) {
+      usedAddrHashes.insert(addrPair.second->getPrefixedHash());
+   }
+   EXPECT_EQ(addrHashes, usedAddrHashes);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(WalletsTest, MultiplePassphrase)
 {
    //create wallet from priv key
@@ -7000,9 +7165,9 @@ TEST_F(WalletsTest, MultiplePassphrase)
       return { SecureBinaryData::fromString("abcdedfg"), true };
    };
 
-   auto newPassLbd = [](void)->std::unique_ptr<Passphrase::Params>
+   auto newPassLbd = [](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(
+      return std::make_unique<Passphrase::PassAndParams>(
          1ms, 0, SecureBinaryData::fromString("abcdedfg"));
    };
 
@@ -7135,6 +7300,8 @@ TEST_F(WalletsTest, WalletDisplayNames)
    auto importAcc = legacyWlt->getAccountForID(importAccId);
    ASSERT_NE(importAcc, nullptr);
    EXPECT_EQ(importAcc->getDerivationSchemeDisplay(), "N/A");
+   //the imports account sets no default address type
+   EXPECT_EQ(importAcc->getDefaultAddressType(), AddressEntryType::Default);
 
    SecureBinaryData bip32Seed = READHEX("000102030405060708090a0b0c0d0e0f");
    auto bip32Dir = homedir_ / "display_bip32";
@@ -8975,7 +9142,7 @@ protected:
    std::filesystem::path homedir_;
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp()
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -8988,7 +9155,7 @@ protected:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       Config::reset();
 
@@ -9002,9 +9169,9 @@ TEST_F(WalletMetaDataTest, PeerStore)
    using namespace NetworkPeers;
 
    auto peersWalletPass = SecureBinaryData::fromString("authpeerpass");
-   auto peerPassLbd = [&peersWalletPass]()->std::unique_ptr<Passphrase::Params>
+   auto peerPassLbd = [&peersWalletPass]()->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(
+      return std::make_unique<Passphrase::PassAndParams>(
          100ms, 0, peersWalletPass);
    };
    IO::CreateFileParams createFileParams{homedir_ / "test.peers", {peerPassLbd}};
@@ -9524,9 +9691,9 @@ TEST_F(WalletMetaDataTest, PeerStoreMasterKey)
 {
    using namespace NetworkPeers;
    auto peersWalletPass = SecureBinaryData::fromString("authpeerpass");
-   auto peerPassLbd = [&peersWalletPass]()->std::unique_ptr<Passphrase::Params>
+   auto peerPassLbd = [&peersWalletPass]()->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::Params>(
+      return std::make_unique<Passphrase::PassAndParams>(
          100ms, 0, peersWalletPass);
    };
    IO::CreateFileParams createFileParams{homedir_ / "test.peers", {peerPassLbd}};
@@ -9880,6 +10047,15 @@ TEST_F(WalletMetaDataTest, AuthPeers_Unlocked)
       ASSERT_NE(peersWlt, nullptr);
    }
 
+   //bootstrapWallet renames the wallet file it created: the lock file of
+   //the old name shouldn't be left behind
+   for (const auto& entry : std::filesystem::directory_iterator(homedir_)) {
+      auto name = entry.path().filename().string();
+      if (name.size() > 5 && name.substr(name.size() - 5) == "-lock") {
+         EXPECT_EQ(name, path.filename().string() + "-lock");
+      }
+   }
+
    //try to load it
    try {
       auto peers = std::make_shared<ClientStore>(
@@ -9990,7 +10166,7 @@ public:
    std::filesystem::path homedir_;
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp()
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -10004,7 +10180,7 @@ public:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       Config::reset();
 
@@ -10396,7 +10572,7 @@ TEST_F(BackupTests, BackupStrings_Legacy)
 
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callback = [&backupData](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)
    {
       capnp::MallocMessageBuilder reply;
       switch (prompt.promptType)
@@ -10411,11 +10587,11 @@ TEST_F(BackupTests, BackupStrings_Legacy)
          {
             EXPECT_EQ(prompt.walletId, backupData->getWalletId());
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory135c);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -10498,7 +10674,7 @@ TEST_F(BackupTests, BackupStrings_Legacy_Armory200a)
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callback = [&backupData](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)
    {
       switch (prompt.promptType)
       {
@@ -10512,11 +10688,11 @@ TEST_F(BackupTests, BackupStrings_Legacy_Armory200a)
          {
             EXPECT_EQ(prompt.walletId, backupData->getWalletId());
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory200a);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -10601,7 +10777,7 @@ TEST_F(BackupTests, BackupStrings_Legacy_SecurePrint)
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callback = [&backupData](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)
    {
       switch (prompt.promptType)
       {
@@ -10614,12 +10790,12 @@ TEST_F(BackupTests, BackupStrings_Legacy_SecurePrint)
          case Seeds::RestorePromptType::Id:
          {
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory135c);
-            return Seeds::PromptReply{
+            return Passphrase::PromptReply{
                prompt.walletId == backupData->getWalletId(), false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, true, {} };
+            return Passphrase::PromptReply{ false, true, {} };
       }
    };
 
@@ -10789,7 +10965,7 @@ TEST_F(BackupTests, Easy16_AutoRepair)
       //attempt to restore wallet from corrupted backup
       try {
          auto userPrompt = [&wltID, &decoded, &succesfulRepairs](
-            const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+            const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
          {
             switch (prompt.promptType)
             {
@@ -10797,7 +10973,7 @@ TEST_F(BackupTests, Easy16_AutoRepair)
                {
                   EXPECT_EQ(prompt.checksumResult.at(0), decoded.checksumIndexes[0]);
                   EXPECT_EQ(prompt.checksumResult.at(1), decoded.checksumIndexes[1]);
-                  return Seeds::PromptReply{ false, false, {} };
+                  return Passphrase::PromptReply{ false, false, {} };
                }
 
                case Seeds::RestorePromptType::Id:
@@ -10806,11 +10982,11 @@ TEST_F(BackupTests, Easy16_AutoRepair)
                   if (prompt.walletId == wltID) {
                      ++succesfulRepairs;
                   }
-                  return Seeds::PromptReply{ false, false, {} };
+                  return Passphrase::PromptReply{ false, false, {} };
                }
 
                default:
-                  return Seeds::PromptReply{ false, false, {} };
+                  return Passphrase::PromptReply{ false, false, {} };
             }
          };
 
@@ -10897,7 +11073,7 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode)
    int corruptionCounter = 0;
 
    auto callback = [&backupData, &corruptions, &corruptionCounter](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -10910,7 +11086,7 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode)
          case Seeds::RestorePromptType::Id:
          {
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory135a);
-            return Seeds::PromptReply{
+            return Passphrase::PromptReply{
                prompt.walletId == backupData->getWalletId(), false, {} };
          }
 
@@ -10926,11 +11102,11 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode)
                   EXPECT_EQ(linePair.second, 0);
                }
             }
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -10948,20 +11124,72 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode)
          std::string{backupEasy16->getChaincode(Seeds::LineIndex::Two, false)},
       };
 
+      /*
+      The restore runs auto repair on the root lines (0-1) and on the
+      chaincode lines (2-3). It can still fix a line changed in 3 places: 2
+      of the changes can land on the same character and undo each other, and
+      a one byte change can match the 2 byte checksum of a line with more
+      errors (that line then decodes to other data). It can also throw. And
+      a changed line can still pass its checksum (the 3 changes undo each
+      other, or it matches another index). Draw the corruption again in
+      those cases: this test is about lines that fail their checksum and
+      that auto repair gives up on.
+      */
+      auto repairs = [](const std::vector<std::string>& lines,
+         unsigned first, const std::set<uint8_t>& corrupted)->bool
+      {
+         std::vector<BinaryDataRef> pair;
+         for (unsigned i=first; i<first+2; i++) {
+            pair.emplace_back(BinaryDataRef{
+               (const uint8_t*)lines[i].data(), lines[i].size()});
+         }
+         auto decoded = Seeds::Easy16Codec::decode(pair);
+         for (unsigned i=0; i<2; i++) {
+            if (corrupted.count(first + i) &&
+               decoded.checksumIndexes[i] != EASY16_INVALID_CHECKSUM_INDEX)
+            {
+               return true;
+            }
+         }
+         try {
+            return Seeds::Easy16Codec::repair(decoded);
+         } catch (const Seeds::Easy16RepairError&) {
+            return true;
+         }
+      };
+
       //attempts with corrupted lines
       for (const auto& corruption : corruptions) {
-         //copy the backup
-         auto backupCopy = backupLines;
+         std::vector<std::string> backupCopy;
+         for (unsigned draw=0; ; draw++) {
+            //auto repair would have to fix nearly everything to get here
+            ASSERT_LT(draw, 100U);
 
-         //corrupt each affected line in 3 places so as to fail auto repair
-         for (const auto& line : corruption) {
-            for (unsigned i=0; i<3; i++) {
-               auto randomSelection = prng.generateRandom(4);
-               auto wordSelect = (uint8_t)(randomSelection.getPtr()[1]) % 8;
-               auto charSelect = (uint8_t)(randomSelection.getPtr()[2]) % 4;
-               auto newVal = (uint8_t)(randomSelection.getPtr()[3]) % 15 + 1;
+            //copy the backup
+            backupCopy = backupLines;
 
-               corruptLine(backupCopy[line], wordSelect, charSelect, newVal);
+            //corrupt each affected line in 3 places so as to fail auto repair
+            for (const auto& line : corruption) {
+               for (unsigned i=0; i<3; i++) {
+                  auto randomSelection = prng.generateRandom(4);
+                  auto wordSelect = (uint8_t)(randomSelection.getPtr()[1]) % 8;
+                  auto charSelect = (uint8_t)(randomSelection.getPtr()[2]) % 4;
+                  auto newVal = (uint8_t)(randomSelection.getPtr()[3]) % 15 + 1;
+
+                  corruptLine(backupCopy[line], wordSelect, charSelect, newVal);
+               }
+            }
+
+            bool repairable = false;
+            for (unsigned first : {0u, 2u}) {
+               if ((corruption.count(first) || corruption.count(first + 1)) &&
+                  repairs(backupCopy, first, corruption))
+               {
+                  repairable = true;
+               }
+            }
+            if (!repairable) {
+               break;
             }
          }
 
@@ -11061,7 +11289,7 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode_SecurePrint)
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callback = [&backupData](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -11074,12 +11302,12 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode_SecurePrint)
          case Seeds::RestorePromptType::Id:
          {
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory135a);
-            return Seeds::PromptReply{
+            return Passphrase::PromptReply{
                prompt.walletId == backupData->getWalletId(), false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -11206,7 +11434,7 @@ TEST_F(BackupTests, BackupString_LegacyWO)
       });
 
       auto callback = [&originalWalletId](
-         const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+         const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
       {
          switch (prompt.promptType)
          {
@@ -11220,11 +11448,11 @@ TEST_F(BackupTests, BackupString_LegacyWO)
             {
                EXPECT_EQ(prompt.walletId, originalWalletId);
                EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory200a);
-               return Seeds::PromptReply{ true, false, {} };
+               return Passphrase::PromptReply{ true, false, {} };
             }
 
             default:
-               return Seeds::PromptReply{ false, false, {} };
+               return Passphrase::PromptReply{ false, false, {} };
          }
       };
 
@@ -11282,7 +11510,7 @@ TEST_F(BackupTests, BackupString_LegacyStatic)
    auto backupWO = Seeds::Backup_Easy16Public::fromLines(woBackup);
 
    auto callback = [&walletId](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -11296,11 +11524,11 @@ TEST_F(BackupTests, BackupString_LegacyStatic)
          {
             EXPECT_EQ(prompt.walletId, walletId);
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory135a);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -11315,14 +11543,21 @@ TEST_F(BackupTests, BackupString_LegacyStatic)
          nullptr, 10
       });
 
-   auto woRestore = Seeds::Helpers::restoreFromBackup(
-      std::move(backupWO), callback, IO::CreateWalletParams{
-         newHomeDir,
-         Passphrase::SetNew{},
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("woctrl")},
-         nullptr, 10
-      });
-   auto filename = woRestore.wltPtr->getDbFilename();
+   std::filesystem::path filename;
+   std::unique_ptr<Seeds::WalletBackup> newBackupWO;
+   {
+      auto woRestore = Seeds::Helpers::restoreFromBackup(
+         std::move(backupWO), callback, IO::CreateWalletParams{
+            newHomeDir,
+            Passphrase::SetNew{},
+            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("woctrl")},
+            nullptr, 10
+         });
+      filename = woRestore.wltPtr->getDbFilename();
+      auto woWltSingle = std::dynamic_pointer_cast<AssetWallet_Single>(
+         woRestore.wltPtr);
+      newBackupWO = Seeds::Helpers::getWalletBackup(woWltSingle, false);
+   }
    auto wltSingle = std::dynamic_pointer_cast<AssetWallet_Single>(
       fullRestore.wltPtr);
 
@@ -11346,9 +11581,6 @@ TEST_F(BackupTests, BackupString_LegacyStatic)
    EXPECT_EQ(newFullBackE16->getChaincode(Seeds::LineIndex::Two, false), fullBackup[3]);
    EXPECT_TRUE(compareWalletWithBackup(wltSingle, filename, {}, "woctrl"));
 
-   auto woWltSingle = std::dynamic_pointer_cast<AssetWallet_Single>(
-      woRestore.wltPtr);
-   auto newBackupWO = Seeds::Helpers::getWalletBackup(woWltSingle, false);
    auto newBackupPublic = dynamic_cast<Seeds::Backup_Easy16Public*>(
       newBackupWO.get());
    ASSERT_NE(newBackupPublic, nullptr);
@@ -11402,7 +11634,7 @@ TEST_F(BackupTests, BackupStrings_BIP32)
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callback = [&backupData](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -11416,11 +11648,11 @@ TEST_F(BackupTests, BackupStrings_BIP32)
          {
             EXPECT_EQ(prompt.walletId, backupData->getWalletId());
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory200b);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -11544,7 +11776,7 @@ TEST_F(BackupTests, BackupStrings_BIP32_Virgin)
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callback = [&backupData](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -11558,11 +11790,11 @@ TEST_F(BackupTests, BackupStrings_BIP32_Virgin)
          {
             EXPECT_EQ(prompt.walletId, backupData->getWalletId());
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory200c);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -11625,7 +11857,7 @@ TEST_F(BackupTests, BackupStrings_BIP32_FromBase58)
 
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
-   auto callback = [](const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+   auto callback = [](const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -11639,11 +11871,11 @@ TEST_F(BackupTests, BackupStrings_BIP32_FromBase58)
          {
             EXPECT_EQ(prompt.walletId, "poUtmfmp");
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Base58);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -11747,7 +11979,7 @@ TEST_F(BackupTests, BackupStrings_BIP39)
    auto newPass = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callback = [&walletId](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -11761,11 +11993,11 @@ TEST_F(BackupTests, BackupStrings_BIP39)
          {
             EXPECT_EQ(prompt.walletId, walletId);
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::Armory200d);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 
@@ -11819,7 +12051,7 @@ TEST_F(BackupTests, BackupStrings_BIP39)
    auto newPass2 = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto newCtrl2 = Cryptography::PRNG::generateRandomStrong(10).toHexStr();
    auto callbackBip39 = [&walletId](
-      const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+      const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
    {
       switch (prompt.promptType)
       {
@@ -11833,11 +12065,11 @@ TEST_F(BackupTests, BackupStrings_BIP39)
          {
             EXPECT_EQ(prompt.walletId, walletId);
             EXPECT_EQ(prompt.backupType, Seeds::BackupType::BIP39);
-            return Seeds::PromptReply{ true, false, {} };
+            return Passphrase::PromptReply{ true, false, {} };
          }
 
          default:
-            return Seeds::PromptReply{ false, false, {} };
+            return Passphrase::PromptReply{ false, false, {} };
       }
    };
 

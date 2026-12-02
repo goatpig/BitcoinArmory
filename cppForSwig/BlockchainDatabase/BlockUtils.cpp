@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -52,24 +52,22 @@ protected:
       return bdm_->isRunning();
    }
 
-   bool bdmIsReady() const override
+   BDMState waitOnBDMReady(std::chrono::milliseconds dur) const override
    {
-      return bdm_->isReady();
+      return bdm_->waitUntilReady(dur);
    }
 
    Hash32 applyBlockRangeToDB(
       uint32_t startBlock, const std::vector<std::string>& wltIDs,
       bool reportProgress) override
    {
-      const auto progress = [&](
-         BDMPhase phase, double prog, unsigned time, unsigned numericProgress)
+      const auto progress = [&](const BDMProgress::Tick& tick)
       {
          if (!reportProgress) {
             return;
          }
-         auto notifPtr = std::make_unique<BDV_Notification_Progress>(
-            phase, prog, time, numericProgress, wltIDs);
-         bdm_->notificationStack.push_back(std::move(notifPtr));
+         auto notifPtr = std::make_unique<BDV_Notification_Progress>(tick, wltIDs);
+         bdm_->notificationQueue->push_back(std::move(notifPtr));
       };
       auto result = bdm_->applyBlockRangeToDB(progress, startBlock, *this);
       if (!result.valid()) {
@@ -80,7 +78,7 @@ protected:
             BDV_NOTIF_BROADCAST, BDM_FATAL_ERROR_CODE, BinaryData{},
             std::string{"fatal error while scanning"}
          );
-         bdm_->notificationStack.push_back(std::move(notifPtr));
+         bdm_->notificationQueue->push_back(std::move(notifPtr));
       }
       return result;
    }
@@ -98,8 +96,7 @@ protected:
 
 ////////////////////////////////////////////////////////////////////////////////
 // BlockDataManager
-BlockDataManager::BlockDataManager(std::function<bool(void)> shutdownLbd) :
-   shutdownLbd_(shutdownLbd)
+BlockDataManager::BlockDataManager()
 {
    BDMstate_.store((int)BDMState::Uninitialized, std::memory_order_relaxed);
    blockchain_ = std::make_shared<Blockchain>(
@@ -107,8 +104,9 @@ BlockDataManager::BlockDataManager(std::function<bool(void)> shutdownLbd) :
    blockchainData_ = std::make_shared<BlockchainData>(blockchain_);
    blockFiles_ = std::make_shared<BlockFiles>(Config::Pathing::blkFilePath());
    iface_ = new LMDBBlockDatabase(Config::Pathing::dbDir());
-   nodeStatusPollMutex_ = std::make_shared<std::mutex>();
-   startPromise_ = std::make_unique<std::promise<bool>>();
+   startFuture_ = startPromise_.get_future();
+   notificationQueue = std::make_shared<
+      Threading::TimedQueue<std::unique_ptr<BDV_Notification>>>();
 
    try {
       processNode = Config::NetworkSettings::bitcoinNodes().first;
@@ -155,7 +153,7 @@ void BlockDataManager::cleanup()
 void BlockDataManager::signalStart(bool success)
 {
    try {
-      startPromise_->set_value(success);
+      startPromise_.set_value(success);
    } catch (const std::future_error&) {
       //promise already set, nothing to do
    }
@@ -163,23 +161,20 @@ void BlockDataManager::signalStart(bool success)
 
 bool BlockDataManager::waitOnStartSignal()
 {
-   auto fut = startPromise_->get_future();
+   auto fut = startFuture_;
    return fut.get();
 }
 
 ////////
 void BlockDataManager::shutdown()
 {
-   try {
-      if (startPromise_ != nullptr) {
-         startPromise_->set_value(false);
-      }
-   } catch (const std::future_error&) {
-      //promise already set, ignore
-   }
+   signalStart(false);
    disableZeroConf();
-   notificationStack.terminate();
+   notificationQueue->terminate();
 
+   if (nodeRPC) {
+      nodeRPC->disable();
+   }
    if (processNode) {
       processNode->shutdown();
    }
@@ -188,13 +183,6 @@ void BlockDataManager::shutdown()
    }
    if (scrAddrData_) {
       scrAddrData_->shutdown();
-   }
-}
-
-void BlockDataManager::triggerShutdown()
-{
-   if (shutdownLbd_ != nullptr) {
-      shutdownLbd_();
    }
 }
 
@@ -244,23 +232,20 @@ void BlockDataManager::resetDatabases(BdmInitMode mode)
 
 ////////
 bool BlockDataManager::doInitialSyncOnLoad(BdmInitMode mode,
-   const ProgressCallback &progress)
+   const BDMProgress::ReportFunc &progress)
 {
    LOGINFO << "Executing: doInitialSyncOnLoad";
    resetDatabases(mode);
    return loadDiskState(progress);
 }
 
-bool BlockDataManager::loadDiskState(const ProgressCallback &progress)
+bool BlockDataManager::loadDiskState(const BDMProgress::ReportFunc& progress)
 {
-   std::promise<bool> readyProm;
-   scrAddrData_->start(readyProm.get_future());
-
+   scrAddrData_->start();
    BDMstate_.store((int)BDMState::Initializing, std::memory_order_relaxed);
    dbBuilder_ = std::make_shared<Database::Builder>(*this, progress);
    if (!dbBuilder_->init()) {
       //fatal error in db startup, terminate bdm
-      readyProm.set_value(false);
       return false;
    }
 
@@ -269,8 +254,7 @@ bool BlockDataManager::loadDiskState(const ProgressCallback &progress)
    }
 
    BDMstate_.store((int)BDMState::Ready, std::memory_order_relaxed);
-   readyProm.set_value(true);
-   LOGINFO << "BDM is ready";
+   LOGINFO << "BDM is ready, top block: " << blockchain_->top()->getBlockHeight();
    return true;
 }
 
@@ -280,13 +264,14 @@ ReorganizationState BlockDataManager::readBlkFileUpdate()
 }
 
 Hash32 BlockDataManager::applyBlockRangeToDB(
-   ProgressCallback prog, uint32_t blk0, ScrAddrFilter& scrAddrData)
+   const BDMProgress::ReportFunc& prog, uint32_t blk0,
+   ScrAddrFilter& scrAddrData)
 {
    // Start scanning and timer
    BlockchainScanner bcs(blockchain_, iface_, &scrAddrData,
       blockFiles_,
       Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
-      prog, Config::DBSettings::reportProgress());
+      Config::DBSettings::reportProgress() ? prog : nullptr);
 
    //no need to setup a context for a side scan, it assumes
    //address history is fresh
@@ -343,37 +328,41 @@ std::shared_ptr<Node::Status> BlockDataManager::getNodeStatus() const
       return nullptr;
    }
 
-   auto nss = std::make_shared<Node::Status>();
-   if (processNode->connected()) {
-      nss->state = Node::NodeState::Online;
+   auto nodeState = processNode->connected() ?
+      Node::NodeState::Online : Node::NodeState::Offline;
+
+   auto rpcState = Node::RpcState::Disabled;
+   if (nodeRPC != nullptr) {
+      rpcState = nodeRPC->testConnection();
    }
 
-   if (processNode->isSegWit()) {
-      nss->segWitEnabled = true;
+   if (rpcState != Node::RpcState::Online) {
+      return std::make_shared<Node::Status>(
+         nodeState, rpcState, Node::ChainStatus{}, processNode->isSegWit());
+   } else {
+      return std::make_shared<Node::Status>(
+         nodeState, rpcState, nodeRPC->getChainStatus(), processNode->isSegWit());
    }
-
-   if (nodeRPC == nullptr) {
-      return nss;
-   }
-
-   nss->rpcState = nodeRPC->testConnection();
-   if (nss->rpcState != Node::RpcState::Online) {
-      return nss;
-   }
-   nss->chainStatus = nodeRPC->getChainStatus();
-   return nss;
 }
 
 ////////
-void BlockDataManager::blockUntilReady() const
+BDMState BlockDataManager::waitUntilReady(std::chrono::milliseconds dur) const
 {
-   while (true) {
-      try {
-         isReadyFuture.wait();
-         return;
-      } catch (const std::future_error&) {
-         std::this_thread::sleep_for(100ms);
+   //for thread safety, shared_future should be copied before use
+   try {
+      auto futCopy = isReadyFuture;
+      if (!futCopy.valid()) {
+         return BDMState::Uninitialized;
       }
+      auto state = futCopy.wait_for(dur);
+      if (state != std::future_status::ready) {
+         return BDMState::Initializing;
+      } else {
+         auto valid = futCopy.get();
+         return valid ? BDMState::Ready : BDMState::InitializationFailed;
+      }
+   } catch (const std::future_error&) {
+      return BDMState::Uninitialized;
    }
 }
 

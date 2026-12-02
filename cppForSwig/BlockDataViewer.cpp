@@ -62,14 +62,6 @@ bool BlockDataViewer::isBDMRunning() const
    return bdm_->isRunning();
 }
 
-void BlockDataViewer::blockUntilBDMisReady() const
-{
-   if (bdm_ == nullptr) {
-      throw std::runtime_error("no bdmPtr_");
-   }
-   bdm_->blockUntilReady();
-}
-
 LMDBBlockDatabase* BlockDataViewer::getDB() const
 {
    return db_;
@@ -216,7 +208,7 @@ std::shared_ptr<BtcWallet> BlockDataViewer::getWallet(
    if (iter != wallets_.end()) {
       return iter->second;
    } else {
-      throw std::runtime_error(std::format("unknown wallet id: {}", wltID));
+      return nullptr;
    }
 }
 
