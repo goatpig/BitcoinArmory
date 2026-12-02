@@ -3719,6 +3719,111 @@ TEST_F(ZeroConfTests_FullNode, ZC_InOut_SameBlock)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+namespace {
+   //counts the txs broadcast over RPC
+   class NodeRPC_Count : public NodeRPC_UnitTest
+   {
+   public:
+      std::atomic<unsigned> count{0};
+
+      NodeRPC_Count(std::shared_ptr<NodeUnitTest> primary,
+         std::shared_ptr<NodeUnitTest> watcher) :
+         NodeRPC_UnitTest(primary, watcher)
+      {}
+
+      int broadcastTx(const BinaryDataRef& rawTx, std::string& verbose) override
+      {
+         count.fetch_add(1);
+         return NodeRPC_UnitTest::broadcastTx(rawTx, verbose);
+      }
+   };
+}
+
+class ZeroConfTests_BroadcastDeathTest : public ZeroConfTests_FullNode
+{};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ZeroConfTests_BroadcastDeathTest, P2PTimeout_NoRpcFallback)
+{
+   /*
+   A P2P broadcast the node doesn't answer times out. The client gets the
+   timeout error for that tx and ArmoryDB doesn't send it over RPC on its
+   own: the client picks the way to broadcast.
+
+   Ran as a death test so that a missing notification ends the child
+   process instead of hanging the binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      TestUtils::setBlocks({ "0", "1" }, blk0dat_);
+      auto bdm = theBDMt_->bdm();
+      auto node = std::dynamic_pointer_cast<NodeUnitTest>(bdm->processNode);
+      auto watcher = std::dynamic_pointer_cast<NodeUnitTest>(bdm->watchNode);
+      auto rpc = std::make_shared<NodeRPC_Count>(node, watcher);
+      bdm->nodeRPC = rpc;
+
+      clients_->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients_, Config::BitcoinSettings::getMagicBytes());
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (bdm->waitUntilReady(10s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+      DBTestUtils::goOnline(clients_, bdvID);
+      DBTestUtils::waitOnBDVReady(clients_, bdvID);
+      if (!bdm->isZcEnabled()) {
+         std::_Exit(3);
+      }
+
+      //the node drops the tx
+      auto rawZC = TestUtils::getTx(2, 1); //block 2, tx 1
+      auto zcHash = BtcUtils::getHash256(rawZC);
+      node->skipZc(1);
+      std::vector<BinaryDataRef> rawZcVec{ rawZC.getRef() };
+      clients_->p2pBroadcast(bdvID, rawZcVec);
+
+      //the batch times out after 5s, the client gets the timeout error
+      auto errorFut = std::async(std::launch::async, [this, bdvID]()
+      {
+         return DBTestUtils::waitOnSignal(clients_, bdvID,
+            (int)Codec::BDV::Notification::ERROR);
+      });
+      if (errorFut.wait_for(20s) != std::future_status::ready) {
+         std::_Exit(4);
+      }
+      auto errorReply = errorFut.get();
+      const auto& rawNotifs = std::get<0>(errorReply);
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(rawNotifs.getPtr()),
+         rawNotifs.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      auto notif = reader.getRoot<Codec::BDV::Notifications>()
+         .getNotifs()[std::get<1>(errorReply)].getError();
+      auto errData = notif.getErrData();
+      if (notif.getCode() != (int)ArmoryErrorCodes::ZcBatch_Timeout ||
+         BinaryData(errData.begin(), errData.size()) != zcHash) {
+         std::_Exit(5);
+      }
+
+      //and nothing went through RPC
+      if (rpc->count.load() != 0) {
+         std::_Exit(6);
+      }
+
+      //close the db before leaving: on macOS, lmdb locks are named
+      //semaphores that outlive a process ending with the db open
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      Config::reset();
+      delete clients_;
+      delete theBDMt_;
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 //add a txhint for a zc that resolves to a valid tx
 TEST_F(ZeroConfTests_FullNode, PoisonTxHints)
 {
