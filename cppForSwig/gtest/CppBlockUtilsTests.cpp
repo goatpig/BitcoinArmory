@@ -4550,6 +4550,227 @@ TODO:
 
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
+namespace {
+   BinaryData filledBytes(size_t size, uint8_t val)
+   {
+      BinaryData result;
+      result.resize(size);
+      std::memset(result.getPtr(), val, size);
+      return result;
+   }
+
+   //a client and a server connection that went through the channel setup,
+   //with two way authentication (all of it, or all but the server's last step)
+   struct ChannelPair
+   {
+      std::shared_ptr<NetworkPeers::ServerStore> serverStore;
+      std::shared_ptr<NetworkPeers::ClientStore> clientStore;
+      std::shared_ptr<BIP151Connection> cli;
+      std::shared_ptr<BIP151Connection> srv;
+
+      //the client's last authentication message, when the server is left
+      //to process it
+      BinaryData lastReply;
+   };
+
+   //serverLastStep: false leaves the client's last message to the server
+   ChannelPair setupChannel(bool serverLastStep = true)
+   {
+      startupBIP151CTX();
+      startupBIP150CTX(4);
+
+      auto privServ = Cryptography::PRNG::generateRandomStrong(32);
+      auto privCli = Cryptography::PRNG::generateRandomStrong(32);
+      auto pubServ = Cryptography::ECDSA::computePublicKey(privServ, true);
+      auto pubCli = Cryptography::ECDSA::computePublicKey(privCli, true);
+
+      ChannelPair pair;
+      pair.serverStore = std::make_shared<NetworkPeers::ServerStore>(privServ);
+      pair.serverStore->addPeer(NetworkPeers::PeerKey{
+         pubCli, NetworkPeers::PeerType::Client}, {"101.101.101.101:10101"}, {});
+      pair.clientStore = std::make_shared<NetworkPeers::ClientStore>(privCli);
+      pair.clientStore->addPeer(NetworkPeers::PeerKey{
+         pubServ, NetworkPeers::PeerType::ServerTwoWay}, {"1.2.3.4:8333"}, {});
+
+      pair.cli = std::make_shared<BIP151Connection>(
+         pair.clientStore->getView(NetworkPeers::PeerType::ServerTwoWay), false);
+      pair.srv = std::make_shared<BIP151Connection>(
+         pair.serverStore->getView(), false);
+      auto& cli = *pair.cli;
+      auto& srv = *pair.srv;
+
+      auto check = [](bool ok, const char* step) {
+         if (!ok) {
+            throw std::runtime_error(std::string("channel setup step: ") + step);
+         }
+      };
+
+      auto encinit1 = filledBytes(ENCINITMSGSIZE, 0);
+      auto encack1 = filledBytes(BIP151PUBKEYSIZE, 0);
+      auto encinit2 = filledBytes(ENCINITMSGSIZE, 0);
+      auto encack2 = filledBytes(BIP151PUBKEYSIZE, 0);
+      check(srv.getEncinitData(encinit1,
+         BIP151SymCiphers::CHACHA20POLY1305_OPENSSH) == 0, "1");
+      check(cli.processEncinit(encinit1.getRef(), false) == 0, "2");
+      check(cli.getEncackData(encack1) == 0, "3");
+      check(srv.processEncack(encack1.getRef(), true) == 0, "4");
+      check(cli.getEncinitData(encinit2,
+         BIP151SymCiphers::CHACHA20POLY1305_OPENSSH) == 0, "5");
+      check(srv.processEncinit(encinit2.getRef(), false) == 0, "6");
+      check(srv.getEncackData(encack2) == 0, "7");
+      check(cli.processEncack(encack2.getRef(), true) == 0, "8");
+      check(cli.connectionComplete() && srv.connectionComplete(), "9");
+
+      auto challenge = filledBytes(BIP151PRVKEYSIZE, 0);
+      auto reply = filledBytes(BIP151PRVKEYSIZE*2, 0);
+      auto propose = filledBytes(BIP151PRVKEYSIZE, 0);
+      check(cli.getAuthchallengeData(challenge, "1.2.3.4:8333", true) == 0, "10");
+      check(srv.processAuthchallenge(challenge, true) == 0, "11");
+      check(srv.getAuthreplyData(reply, true) == 0, "12");
+      check(cli.processAuthreply(reply, true) == 0, "13");
+      check(cli.getAuthproposeData(propose) == 0, "14");
+      check(srv.processAuthpropose(propose) == 0, "15");
+      check(srv.getAuthchallengeData(challenge, "", false) == 0, "16");
+      check(cli.processAuthchallenge(challenge, false) == 0, "17");
+      check(cli.getAuthreplyData(reply, false) == 0, "18");
+      if (!serverLastStep) {
+         //the client sends it before its own rekey
+         pair.lastReply = reply;
+         return pair;
+      }
+      cli.bip150HandshakeRekey();
+      check(srv.processAuthreply(reply, false) == 0, "19");
+      srv.bip150HandshakeRekey();
+      check(cli.getBIP150State() == BIP150State::SUCCESS &&
+         srv.getBIP150State() == BIP150State::SUCCESS, "20");
+      return pair;
+   }
+
+   //what the client puts on the wire for one small message
+   BinaryData clientPacket(BIP151Connection* cli,
+      const BinaryData& msg = BinaryData::fromString(
+         "a small client request, one websocket packet"sv),
+      ArmoryAEAD::BIP151_PayloadType type =
+         ArmoryAEAD::BIP151_PayloadType::SinglePacket)
+   {
+      auto packets = Network::WebSocketMessageCodec::serialize(msg.getRef(),
+         cli, type, 7);
+      if (packets.size() != 1) {
+         throw std::runtime_error("expected a single packet");
+      }
+      auto& pkt = packets[0];
+      return pkt.getSliceCopy(LWS_PRE, pkt.getSize() - LWS_PRE);
+   }
+}
+
+TEST(ClientConnectionTests, SplitPacket_MapChangesInBetween)
+{
+   /*
+   The server keeps its connections in a TransactionalMap, which stores
+   copies: every insert or erase makes a new map out of copies of the
+   ClientConnection objects. A packet that arrives in pieces is rebuilt
+   from the data left over from the first piece. That data was a plain
+   member, so when another client connected or left while the first piece
+   was being processed, it was written to a copy the map no longer had:
+   the next piece came alone, failed to decrypt, and the connection was
+   closed.
+
+   A first piece of 10 bytes is too short for the packet size, one of 30
+   bytes is long enough to read the size of a packet that isn't complete
+   yet: both are kept as leftover data.
+   */
+   auto clients = std::make_shared<Clients>(nullptr);
+   auto feed = [&clients](
+      std::shared_ptr<const std::map<uint64_t, ClientConnection>> snapshot,
+      const BinaryData& data)
+   {
+      //what the read thread does with the map it got
+      auto iter = snapshot->find(1);
+      auto cc = const_cast<ClientConnection*>(&iter->second);
+      cc->readQueue_->push_back(BinaryData(data));
+      cc->processReadQueue(clients, nullptr);
+      return cc->run_->load();
+   };
+
+   for (size_t split : {10, 30}) {
+      //another client connects after the first piece was processed
+      {
+         auto channel = setupChannel();
+         Threading::TransactionalMap<uint64_t, ClientConnection> map;
+         ClientConnection cc(nullptr, 1, channel.serverStore->getView(), false);
+         cc.bip151Connection_ = channel.srv;
+         map.insert(std::make_pair(uint64_t(1), std::move(cc)));
+
+         auto cipher = clientPacket(channel.cli.get());
+         auto part1 = cipher.getSliceCopy(0, split);
+         auto part2 = cipher.getSliceCopy(split, cipher.getSize() - split);
+
+         EXPECT_EQ(feed(map.get(), part1), 0) << split;
+         map.insert(std::make_pair(uint64_t(2), ClientConnection(
+            nullptr, 2, channel.serverStore->getView(), false)));
+         EXPECT_EQ(feed(map.get(), part2), 0) << split;
+      }
+
+      //another client connects while the first piece is processed
+      {
+         auto channel = setupChannel();
+         Threading::TransactionalMap<uint64_t, ClientConnection> map;
+         ClientConnection cc(nullptr, 1, channel.serverStore->getView(), false);
+         cc.bip151Connection_ = channel.srv;
+         map.insert(std::make_pair(uint64_t(1), std::move(cc)));
+
+         auto cipher = clientPacket(channel.cli.get());
+         auto part1 = cipher.getSliceCopy(0, split);
+         auto part2 = cipher.getSliceCopy(split, cipher.getSize() - split);
+
+         auto oldMap = map.get();
+         map.insert(std::make_pair(uint64_t(2), ClientConnection(
+            nullptr, 2, channel.serverStore->getView(), false)));
+         EXPECT_EQ(feed(oldMap, part1), 0) << split;
+         EXPECT_EQ(feed(map.get(), part2), 0) << split;
+      }
+   }
+}
+
+TEST(ClientConnectionTests, KeyTimePoint_MapChangesInBetween)
+{
+   /*
+   The time of the last key change on the way out is set when the channel
+   setup completes, then by the write thread at each key change. It was a
+   plain member too: set on a copy the map no longer had, the map kept the
+   default (epoch) value, and the next write changed keys right away.
+
+   The client's last setup message is processed on the map the read thread
+   got before another client connected.
+   */
+   auto clients = std::make_shared<Clients>(nullptr);
+   auto channel = setupChannel(false);
+   Threading::TransactionalMap<uint64_t, ClientConnection> map;
+   ClientConnection cc(nullptr, 1, channel.serverStore->getView(), false);
+   cc.bip151Connection_ = channel.srv;
+   map.insert(std::make_pair(uint64_t(1), std::move(cc)));
+
+   auto oldMap = map.get();
+   map.insert(std::make_pair(uint64_t(2), ClientConnection(
+      nullptr, 2, channel.serverStore->getView(), false)));
+
+   auto packet = clientPacket(channel.cli.get(), channel.lastReply,
+      ArmoryAEAD::BIP151_PayloadType::Reply);
+   channel.cli->bip150HandshakeRekey();
+   auto iter = oldMap->find(1);
+   auto oldCopy = const_cast<ClientConnection*>(&iter->second);
+   oldCopy->readQueue_->push_back(std::move(packet));
+   oldCopy->processReadQueue(clients, nullptr);
+   ASSERT_EQ(oldCopy->run_->load(), 0);
+   ASSERT_EQ(channel.srv->getBIP150State(), BIP150State::SUCCESS);
+
+   //the map has the time of the setup
+   auto current = map.get();
+   EXPECT_NE(*current->find(1)->second.outKeyTimePoint_,
+      std::chrono::time_point<std::chrono::system_clock>{});
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // Now actually execute all the tests
 ////////////////////////////////////////////////////////////////////////////////
 GTEST_API_ int main(int argc, char **argv)
