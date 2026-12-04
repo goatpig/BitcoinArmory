@@ -62,6 +62,9 @@ private:
 
 public:
    BDV_Payload(BinaryData, BdvPtr, Armory::Types::BdvId, const BinaryDataRef&);
+   //no data: process message msgId, already complete in the bdv's map
+   BDV_Payload(uint32_t msgId, BdvPtr, Armory::Types::BdvId,
+      const BinaryDataRef&);
 
    uint32_t getMessageID(void) const;
    uint64_t getBdvID(void) const;
@@ -142,7 +145,6 @@ private:
    std::atomic<unsigned> notificationProcessSpinLock_;
 
    std::map<unsigned, Armory::Network::WebSocketMessagePartial> messageMap_;
-   unsigned lastValidMessageId_ = 0;
    std::vector<uint8_t> scratchPad_;
 
 public:
@@ -172,6 +174,7 @@ public:
    void flagRefresh(BDV_refresh, const std::string&);
    Armory::Network::WebSocketMessagePartial preparePayload(
       std::shared_ptr<BDV_Payload>);
+   uint32_t nextReadyMessageId(void) const;
 };
 
 ///////////////////////////////////////////////////////////////////////////////

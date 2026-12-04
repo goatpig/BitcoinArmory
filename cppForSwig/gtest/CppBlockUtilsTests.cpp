@@ -3886,6 +3886,141 @@ TEST_F(BlockUtilsBareWithServerDeathTest, FailingRequest_RegisteredBdv)
 }
 
 ////
+TEST_F(BlockUtilsBareWithServerDeathTest, PreparePayload_NeverReady)
+{
+   /*
+   A message that can never get ready (a packet past the announced count,
+   a count of 0, a packet that doesn't parse or comes twice) throws out of
+   preparePayload, so the client gets dropped like for a request that
+   does not decode, instead of the message sitting in front of the
+   client's later ones
+   */
+   EXPECT_EXIT(runScenario([this]{
+      using PT = ArmoryAEAD::BIP151_PayloadType;
+      auto queue = std::make_shared<Threading::BlockingQueue<
+         std::shared_ptr<BDV_Notification>>>();
+      auto bdm = theBDMt_->bdm();
+      BinaryData body(std::vector<uint8_t>(8, 0));
+
+      auto packet = [&body](uint32_t msgId, uint32_t idOrCount, PT type) {
+         BinaryWriter bw;
+         bw.put_uint32_t(body.getSize() + 12);
+         bw.put_uint32_t(msgId);
+         bw.put_uint32_t(idOrCount);
+         bw.put_uint8_t((uint8_t)type);
+         bw.put_uint8_t(0);
+         bw.put_uint16_t(0);
+         bw.put_BinaryData(body);
+         return bw.getData();
+      };
+      auto prepare = [](BdvPtr bdv, BinaryData data) {
+         auto payload = std::make_shared<BDV_Payload>(
+            std::move(data), bdv, bdv->getID(), BinaryDataRef());
+         return bdv->preparePayload(payload);
+      };
+      //the drop comes from UndecodableRequest, which carries one of these
+      auto dropped = [&prepare](BdvPtr bdv, BinaryData data) {
+         try {
+            prepare(bdv, std::move(data));
+         } catch (const std::runtime_error& e) {
+            std::string what(e.what());
+            return what == "packet does not parse" ||
+               what == "message can never be complete";
+         }
+         return false;
+      };
+
+      //control: a well formed fragmented message gets ready
+      {
+         auto bdv = std::make_shared<BdvClient>(1, bdm, queue);
+         EXPECT_FALSE(prepare(bdv, packet(0, 2, PT::FragmentHeader)).isReady());
+         EXPECT_TRUE(prepare(bdv, packet(0, 1, PT::FragmentPacket)).isReady());
+      }
+
+      //a fragment past the announced count
+      {
+         auto bdv = std::make_shared<BdvClient>(2, bdm, queue);
+         EXPECT_FALSE(prepare(bdv, packet(0, 2, PT::FragmentHeader)).isReady());
+         EXPECT_TRUE(dropped(bdv, packet(0, 3, PT::FragmentPacket)));
+      }
+
+      //a header announcing 0 packets, fragmented and segmented
+      for (auto type : {PT::FragmentHeader, PT::FirstSegment}) {
+         auto bdv = std::make_shared<BdvClient>(3, bdm, queue);
+         EXPECT_TRUE(dropped(bdv, packet(0, 0, type)));
+      }
+
+      //a packet that does not parse (its size field is off by one)
+      {
+         auto bdv = std::make_shared<BdvClient>(4, bdm, queue);
+         auto data = packet(0, 2, PT::FragmentHeader);
+         data.append((uint8_t)0);
+         EXPECT_TRUE(dropped(bdv, std::move(data)));
+      }
+
+      //all the packets arrive, but one of them twice
+      {
+         auto bdv = std::make_shared<BdvClient>(5, bdm, queue);
+         EXPECT_FALSE(prepare(bdv, packet(0, 3, PT::FragmentHeader)).isReady());
+         EXPECT_FALSE(prepare(bdv, packet(0, 1, PT::FragmentPacket)).isReady());
+         EXPECT_TRUE(dropped(bdv, packet(0, 1, PT::FragmentPacket)));
+      }
+   }), ::testing::ExitedWithCode(0), "");
+}
+
+////
+TEST_F(BlockUtilsBareWithServerDeathTest, PreparePayload_ReadyOutOfOrder)
+{
+   /*
+   Message 12 gets ready while message 10 still waits for a fragment,
+   and there is no message 11. Once message 10 is done, the parser
+   thread queues a packet with no data for this bdv to process message
+   12: that packet has to get message 12 out, with its id for the reply
+   */
+   EXPECT_EXIT(runScenario([this]{
+      using PT = ArmoryAEAD::BIP151_PayloadType;
+      auto queue = std::make_shared<Threading::BlockingQueue<
+         std::shared_ptr<BDV_Notification>>>();
+      auto bdm = theBDMt_->bdm();
+      BinaryData body(std::vector<uint8_t>(8, 0));
+
+      auto packet = [&body](uint32_t msgId, uint32_t idOrCount, PT type) {
+         BinaryWriter bw;
+         bw.put_uint32_t(body.getSize() + 12);
+         bw.put_uint32_t(msgId);
+         bw.put_uint32_t(idOrCount);
+         bw.put_uint8_t((uint8_t)type);
+         bw.put_uint8_t(0);
+         bw.put_uint16_t(0);
+         bw.put_BinaryData(body);
+         return bw.getData();
+      };
+      auto prepare = [](BdvPtr bdv, BinaryData data) {
+         auto payload = std::make_shared<BDV_Payload>(
+            std::move(data), bdv, bdv->getID(), BinaryDataRef());
+         return bdv->preparePayload(payload);
+      };
+
+      //message ids come from a counter shared by the whole client process,
+      //a connection does not get them all
+      auto bdv = std::make_shared<BdvClient>(1, bdm, queue);
+      EXPECT_FALSE(prepare(bdv, packet(10, 2, PT::FragmentHeader)).isReady());
+      EXPECT_FALSE(prepare(bdv, packet(12, 0, PT::SinglePacket)).isReady());
+      EXPECT_EQ(bdv->nextReadyMessageId(), UINT32_MAX);
+      EXPECT_TRUE(prepare(bdv, packet(10, 1, PT::FragmentPacket)).isReady());
+
+      //the packet messageParserThread queues for the next message
+      ASSERT_EQ(bdv->nextReadyMessageId(), 12U);
+      auto next = std::make_shared<BDV_Payload>(
+         12U, bdv, bdv->getID(), BinaryDataRef());
+      auto msg = bdv->preparePayload(next);
+      ASSERT_TRUE(msg.isReady());
+      EXPECT_EQ(msg.getId(), 12U);
+      EXPECT_EQ(bdv->nextReadyMessageId(), UINT32_MAX);
+   }), ::testing::ExitedWithCode(0), "");
+}
+
+////
 TEST_F(BlockUtilsBareWithServerDeathTest, RpcBroadcast_InvalidTx)
 {
    /*
