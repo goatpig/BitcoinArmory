@@ -4299,7 +4299,7 @@ TEST_F(BlockUtilsFull, TxHints)
          DB_SELECT::TXHINTS, hashTableIndex, LMDB::Mode::ReadWrite);
 
       //2.1, 2.4 (an non existant tx, to cover deser throws)
-      uint64_t blockID2 = 3ul << 32;
+      uint64_t blockID2 = 3ull << 32;
       uint64_t txHintKey2;
       std::memcpy(&txHintKey2, TestChain::hash35.getPtr(), 8);
       txHintKey2 = (txHintKey2 & blockIDMask) | blockID2;
@@ -4314,7 +4314,7 @@ TEST_F(BlockUtilsFull, TxHints)
       );
 
       //4.2, 4.4
-      uint64_t blockID4 = 5ul << 32;
+      uint64_t blockID4 = 5ull << 32;
       uint64_t txHintKey4;
       std::memcpy(&txHintKey4, TestChain::hash35.getPtr(), 8);
       txHintKey4 = (txHintKey4 & blockIDMask) | blockID4;
@@ -4329,7 +4329,7 @@ TEST_F(BlockUtilsFull, TxHints)
       );
 
       //7.3 (inexistant block, to cover throws)
-      uint64_t blockID7 = 8ul << 32;
+      uint64_t blockID7 = 8ull << 32;
       uint64_t txHintKey7;
       std::memcpy(&txHintKey7, TestChain::hash35.getPtr(), 8);
       txHintKey7 = (txHintKey7 & blockIDMask) | blockID7;
