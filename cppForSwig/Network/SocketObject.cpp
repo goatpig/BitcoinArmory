@@ -520,8 +520,19 @@ void PersistentSocket::socketService_win()
          index = ev - WSA_WAIT_EVENT_0;
       }
 
+      //reset before reading run_: a signalService(1) after the reset sets
+      //the event again, one before it is seen in run_
       if (index == 1) {
          WSAResetEvent(events_[1]);
+      }
+
+      //signalService(1) clears run_: exit the loop before servicing the
+      //socket, so incoming data can't hold it back
+      if (!run_.load(std::memory_order_relaxed)) {
+         break;
+      }
+
+      if (index == 1) {
          serviceSocketWrite();
          continue;
       }
