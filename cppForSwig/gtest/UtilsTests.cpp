@@ -5268,7 +5268,8 @@ protected:
       Config::parseArgs({
          "--datadir=./fakehomedir",
          "--dbdir=./ldbtestdir",
-         "--db-type=DB_BARE"
+         "--db-type=DB_BARE",
+         "--offline"
          }, Config::ProcessType::DB);
       iface_ = new LMDBBlockDatabase{ldbdir_};
       iface_->openDatabases();
