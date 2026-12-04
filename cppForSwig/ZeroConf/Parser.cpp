@@ -900,11 +900,7 @@ void ZeroConfContainer::updateZCinDB(ZcUpdateBatch batch)
    auto tx = db_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
 
    for (auto& zcPair : batch.zcToWrite) {
-      /*TODO: speed this up*/
-      StoredTx zcTx;
-      auto txObj = zcPair.second->getTxObj();
-      zcTx.createFromTx(txObj, true, true);
-      db_->putStoredZC(zcTx, zcPair.first);
+      db_->storeZeroConfTx(zcPair.first, zcPair.second->getTxObj());
    }
 
    for (const auto& txhash : batch.txHashes) {
@@ -950,10 +946,11 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
    unsigned topId = 0;
    std::map<Types::TxKey, std::shared_ptr<ParsedTx>> zcMap;
 
-   {
+   if (!clearMempool) {
       auto tx = db_->beginTransaction(
          DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
       auto dbIter = tx->getIterator();
+      //TODO: drop the zcdata prefix, this isn't useful with a dedicated zc db
       if (!dbIter.seekToStartsWith(DbPrefix::ZCDATA)) {
          return topId;
       }
@@ -967,45 +964,33 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
                //TxOut, ignore it
                continue;
             }
-            //Tx, grab it from DB
-            StoredTx zcStx;
-            if (!db_->getStoredZC(zcStx, zckey)) {
-               LOGDEBUG << std::format("failed to grab zc {:x}", zckey);
+            try {
+               auto parsedTx = std::make_shared<ParsedTx>(zckey);
+               parsedTx->setFromRawDbValue(dbIter.getValueRef());
+               zcMap.emplace(parsedTx->getKey(), std::move(parsedTx));
+            } catch (const std::exception& e) {
+               LOGWARN << std::format("failed to load zc {:x} with error: {}",
+                  zckey, e.what());
                continue;
             }
-            if (!zcStx.isInitialized()) {
-               LOGDEBUG << std::format("zc {:x} is invalid", zckey);
-               continue;
-            }
-
-            //add to newZCMap_
-            auto parsedTx = std::make_shared<ParsedTx>(zckey);
-            auto serializedTxData = zcStx.getSerializedTx();
-            if (serializedTxData.empty()) {
-               LOGWARN << std::format("mangled zc in db: {:x}", zckey);
-               continue;
-            }
-            parsedTx->setTx(serializedTxData, zcStx.unixTime);
-            zcMap.emplace(parsedTx->getKey(), std::move(parsedTx));
          } else if (keyRef.getSize() == 32) {
             //tx hash
+            //TODO: all tx hashes that begin below the ZCDATA prefix are missed
             allZcTxHashes_.emplace(keyRef);
          } else {
-            //shouldn't hit this
-            LOGERR << "Unknown key found in ZC mempool";
-            break;
+            LOGWARN << std::format(
+               "unknown key found in ZC mempool: {}", keyRef.toHexStr());
+            continue;
          }
       } while (dbIter.advanceAndRead(DbPrefix::ZCDATA));
+   } else {
+      LOGWARN << "mempool was flagged for deletion!";
+      auto tx = db_->beginTransaction(
+         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
+      tx->drop();
    }
 
-   if (clearMempool == true) {
-      LOGWARN << "Mempool was flagged for deletion!";
-      ZcUpdateBatch batch;
-      for (const auto& zcTx : zcMap) {
-         batch.keysToDelete.emplace(zcTx.first);
-      }
-      updateZCinDB(std::move(batch));
-   } else if (!zcMap.empty()) {
+   if (!zcMap.empty()) {
       LOGDEBUG << "parsing " << zcMap.size() << " txns from mempool";
       preprocessZcMap(zcMap, db_, bd_);
 
@@ -1028,6 +1013,8 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
          emptyWatcherMap);
       auto thisSnapshot = snapshot_.load(std::memory_order_acquire);
       thisSnapshot->mergeWithParents();
+   } else {
+      LOGDEBUG << "mempool is empty";
    }
    return topId;
 }

@@ -144,7 +144,7 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 class TxOut
 {
-   friend class BlockDataManager;
+   //friend class BlockDataManager;
 
 private:
    static BinaryDataRef getRawData(const uint8_t*, size_t, size_t);
@@ -227,7 +227,7 @@ public:
 
    /////////////////////////////////////////////////////////////////////////////
    static Tx         createFromStr(const BinaryData&);
-   BinaryData        serialize(void) const;
+   const BinaryData& serialize(void) const;
    BinaryData        serializeNoWitness(void) const;
 
    /////////////////////////////////////////////////////////////////////////////

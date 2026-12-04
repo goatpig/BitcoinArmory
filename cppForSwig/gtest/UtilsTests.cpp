@@ -2121,29 +2121,6 @@ TEST_F(BtcUtilsTest, TxCalcLength_WitnessLengthWrap)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-TEST_F(BtcUtilsTest, StoredTxCalcLength_FraggedTxOutCount)
-{
-   //the txouts of a fragged stored tx aren't in the buffer, their count
-   //sized a vector unchecked
-   auto raw = READHEX("0200000001"
-      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-      "0000000000ffffffff" "ff0010080068686868" "00000000");
-   vector<size_t> offsetsIn, offsetsOut, offsetsWit;
-   EXPECT_THROW(BtcUtils::StoredTxCalcLength(raw.getPtr(), raw.getSize(),
-      true, &offsetsIn, &offsetsOut, &offsetsWit),
-      BtcUtils::BlockDeserializingException);
-
-   //the largest count a txout id allows is fine
-   auto rawMax = READHEX("0200000001"
-      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-      "0000000000ffffffff" "fdffff" "00000000");
-   EXPECT_NO_THROW(BtcUtils::StoredTxCalcLength(
-      rawMax.getPtr(), rawMax.getSize(),
-      true, &offsetsIn, &offsetsOut, &offsetsWit));
-   EXPECT_EQ(offsetsOut.size(), 0x10000U);
-}
-
-////////////////////////////////////////////////////////////////////////////////
 TEST_F(BtcUtilsTest, BitsToDifficulty)
 {
    double a = BtcUtils::convertDiffBitsToDouble(READHEX("ffff001d"));
@@ -2590,8 +2567,6 @@ TEST_F(BlockObjTest, TxCalcLength_TooShort)
    std::vector<size_t> offIn, offOut, offWit;
    EXPECT_EQ(BtcUtils::TxCalcLength(rawTx0_.getPtr(), rawTx0_.getSize(),
       &offIn, &offOut, &offWit), rawTx0_.getSize());
-   EXPECT_EQ(BtcUtils::StoredTxCalcLength(rawTx0_.getPtr(), rawTx0_.getSize(),
-      false, &offIn, &offOut, &offWit), rawTx0_.getSize());
 
    //4 and 5 byte txs. The 2 bytes past the version are a segwit marker, so a
    //read past the size handed to the parser would show up as a different error
@@ -2600,8 +2575,6 @@ TEST_F(BlockObjTest, TxCalcLength_TooShort)
       std::vector<size_t> in, out, wit;
       EXPECT_THROW(BtcUtils::TxCalcLength(data.getPtr(), len,
          &in, &out, &wit), BtcUtils::BlockDeserializingException);
-      EXPECT_THROW(BtcUtils::StoredTxCalcLength(data.getPtr(), len,
-         false, &in, &out, &wit), BtcUtils::BlockDeserializingException);
    }
 }
 
@@ -2615,8 +2588,6 @@ TEST_F(BlockObjTest, TxCalcLength_TxInCountTooLarge)
       std::vector<size_t> in, out, wit;
       EXPECT_THROW(BtcUtils::TxCalcLength(data.getPtr(), data.getSize(),
          &in, &out, &wit), BtcUtils::BlockDeserializingException);
-      EXPECT_THROW(BtcUtils::StoredTxCalcLength(data.getPtr(), data.getSize(),
-         false, &in, &out, &wit), BtcUtils::BlockDeserializingException);
    }
 }
 
@@ -2726,44 +2697,6 @@ protected:
          // Locktime
          "00000000");
 
-      rawTxFragged_ = READHEX(
-         //"01000000020044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe0886779c0"
-         //"ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c08ca"
-         //"19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c05356dc"
-         //"da1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35beac"
-         //"05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b09ef1"
-         //"6a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff45c866b219b17695"
-         //"2508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c493046"
-         //"022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df582596"
-         //"cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e4619377"
-         //"e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff9754"
-         //"cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9801f"
-         //"6b73ab75947ac339e5ffffffff0200000000");
-         // Version
-         "01000000"
-         // NumTxIn
-         "02"
-         // Start TxIn0
-         "0044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe0886779c0"
-         "ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c08ca"
-         "19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c05356dc"
-         "da1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35beac"
-         "05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b09ef1"
-         "6a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff"
-         // Start TxIn1
-         "45c866b219b17695"
-         "2508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c493046"
-         "022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df582596"
-         "cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e4619377"
-         "e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff9754"
-         "cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9801f"
-         "6b73ab75947ac339e5ffffffff"
-         // NumTxOut
-         "02"
-         // ... TxOuts fragged out 
-         // Locktime
-         "00000000");
-
       rawTxOut0_ = READHEX(
          // Value
          "ac4c8bd500000000"
@@ -2799,7 +2732,6 @@ protected:
    BinaryData rawTx1_;
 
    BinaryData rawTxUnfrag_;
-   BinaryData rawTxFragged_;
    BinaryData rawTxOut0_;
    BinaryData rawTxOut1_;
 
@@ -2810,55 +2742,7 @@ protected:
 TEST_F(StoredBlockObjTest, StoredObjNoInit)
 {
    StoredHeader        sbh;
-   StoredTx            stx;
-   StoredTxOut         stxo;
-
    EXPECT_FALSE( sbh.isInitialized() );
-   EXPECT_FALSE( stx.isInitialized() );
-   EXPECT_FALSE( stxo.isInitialized() );
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, LengthUnfrag)
-{
-   StoredTx tx;
-   vector<size_t> offin, offout;
-
-   uint32_t lenUnfrag = BtcUtils::StoredTxCalcLength( rawTxUnfrag_.getPtr(),
-      rawTxUnfrag_.getSize(), false,  &offin, &offout, nullptr);
-
-   ASSERT_EQ(lenUnfrag,  438ULL);
-
-   ASSERT_EQ(offin.size(),    3ULL);
-   EXPECT_EQ(offin[0],        5ULL);
-   EXPECT_EQ(offin[1],      184ULL);
-   EXPECT_EQ(offin[2],      365ULL);
-
-   ASSERT_EQ(offout.size(),   3ULL);
-   EXPECT_EQ(offout[0],     366ULL);
-   EXPECT_EQ(offout[1],     400ULL);
-   EXPECT_EQ(offout[2],     434ULL);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, LengthFragged)
-{
-   vector<size_t> offin, offout;
-
-   uint32_t lenFragged = BtcUtils::StoredTxCalcLength(rawTxFragged_.getPtr(),
-      rawTxFragged_.getSize(), true, &offin, &offout, nullptr);
-
-   ASSERT_EQ(lenFragged, 370ULL);
-
-   ASSERT_EQ(offin.size(),    3ULL);
-   EXPECT_EQ(offin[0],        5ULL);
-   EXPECT_EQ(offin[1],      184ULL);
-   EXPECT_EQ(offin[2],      365ULL);
-   
-   ASSERT_EQ(offout.size(),   3ULL);
-   EXPECT_EQ(offout[0],     366ULL);
-   EXPECT_EQ(offout[1],     366ULL);
-   EXPECT_EQ(offout[2],     366ULL);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2868,7 +2752,7 @@ TEST_F(StoredBlockObjTest, BlkDataKeys)
    const uint8_t  dup = 0x01;
    const uint16_t tix = 0x0102;
    const uint16_t tox = 0x0021;
-   
+
    EXPECT_EQ(DBUtils::getBlkDataKey(hgt, dup),
       READHEX("031a332b01"));
    EXPECT_EQ(DBUtils::getBlkDataKey(hgt, dup, tix),
@@ -3072,7 +2956,7 @@ TEST_F(StoredBlockObjTest, SHeaderUnserialize)
    EXPECT_FALSE(sbh_.haveFullBlock());
    EXPECT_EQ(   sbh_.numTx,       UINT32_MAX);
    EXPECT_EQ(   sbh_.numBytes,    UINT32_MAX);
-   EXPECT_EQ(   sbh_.stxMap.size(), 0ULL);
+   EXPECT_EQ(   sbh_.txs.size(), 0ULL);
 }
 
 TEST_F(StoredBlockObjTest, SHeaderDBSerFull_H)
@@ -3086,280 +2970,6 @@ TEST_F(StoredBlockObjTest, SHeaderDBSerFull_H)
    // numBytes | numTx | offset | fileID | isMerkleValid
    BinaryData last3 = READHEX("efbeadde0f000000" "eeeeffff000000001900" "01");
    EXPECT_EQ(serializeDBValue(sbh_), rawHead_ + last3);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxUnserUnfrag)
-{
-   Tx regTx(rawTx0_);
-
-   StoredTx stx;
-   stx.createFromTx(regTx, false);
-
-   EXPECT_TRUE( stx.isInitialized());
-   EXPECT_TRUE( stx.haveAllTxOut());
-   EXPECT_FALSE(stx.isFragged);
-   EXPECT_EQ(   stx.version, 1ULL);
-   EXPECT_EQ(   stx.txIndex, UINT16_MAX);
-   EXPECT_EQ(   stx.dataCopy.getSize(), 258ULL);
-   EXPECT_EQ(   stx.numBytes, 258ULL);
-   EXPECT_EQ(   stx.fragBytes, 190ULL);
-
-   ASSERT_EQ(   stx.stxoMap.size(), 2ULL);
-   EXPECT_TRUE( stx.stxoMap[0].isInitialized());
-   EXPECT_TRUE( stx.stxoMap[1].isInitialized());
-   EXPECT_EQ(   stx.stxoMap[0].txIndex, UINT16_MAX);
-   EXPECT_EQ(   stx.stxoMap[1].txIndex, UINT16_MAX);
-   EXPECT_EQ(   stx.stxoMap[0].txOutIndex, 0);
-   EXPECT_EQ(   stx.stxoMap[1].txOutIndex, 1);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxUnserFragged)
-{
-   Tx regTx(rawTx0_);
-
-   StoredTx stx;
-   stx.createFromTx(regTx, true);
-
-   EXPECT_TRUE( stx.isInitialized());
-   EXPECT_TRUE( stx.haveAllTxOut());
-   EXPECT_TRUE( stx.isFragged);
-   EXPECT_EQ(   stx.version, 1ULL);
-   EXPECT_EQ(   stx.txIndex, UINT16_MAX);
-   EXPECT_EQ(   stx.dataCopy.getSize(), 190ULL);
-
-   ASSERT_EQ(   stx.stxoMap.size(), 2ULL);
-   EXPECT_TRUE( stx.stxoMap[0].isInitialized());
-   EXPECT_TRUE( stx.stxoMap[1].isInitialized());
-   EXPECT_EQ(   stx.stxoMap[0].txIndex, UINT16_MAX);
-   EXPECT_EQ(   stx.stxoMap[1].txIndex, UINT16_MAX);
-   EXPECT_EQ(   stx.stxoMap[0].txOutIndex, 0);
-   EXPECT_EQ(   stx.stxoMap[1].txOutIndex, 1);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxReconstruct)
-{
-   StoredTx stx;
-
-   // Reconstruct an unfragged tx
-   Tx regTx{rawTx0_};
-   stx.createFromTx(regTx, false);
-
-   auto reconTx = stx.getTxCopy(Types::INVALID_BLOCK_ID);
-   EXPECT_EQ(reconTx.serialize(),   rawTx0_);
-   EXPECT_EQ(stx.getSerializedTx(), rawTx0_);
-
-   // Reconstruct an fragged tx
-   Tx regTx2{rawTx0_};
-   stx.createFromTx(regTx2, true);
-
-   auto reconTx2 = stx.getTxCopy(Types::INVALID_BLOCK_ID);
-   EXPECT_EQ(reconTx2.serialize(),   rawTx0_);
-   EXPECT_EQ(stx.getSerializedTx(), rawTx0_);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxSerUnfragToFrag)
-{
-   StoredTx stx;
-   stx.unserialize(rawTxUnfrag_);
-
-   EXPECT_EQ(stx.getSerializedTx(),        rawTxUnfrag_);
-   EXPECT_EQ(stx.getSerializedTxFragged(), rawTxFragged_);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxSerDBValue_1)
-{
-   Tx origTx(rawTxUnfrag_);
-
-   StoredTx stx;
-   stx.unserialize(rawTxUnfrag_);
-
-   BinaryData  first2  = READHEX("97024800"); // little-endian, of course
-   BinaryData  txHash  = origTx.getThisHash();
-   BinaryData  fragged = stx.getSerializedTxFragged();
-   BinaryData  output  = first2 + txHash + fragged;
-   EXPECT_EQ(serializeDBValue(stx, ARMORY_DB_TYPE::Full), output);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxUnserDBValue_1)
-{
-   Tx origTx(rawTxUnfrag_);
-
-   BinaryData toUnser = READHEX(
-      "97024800e471262336aa67391e57c8c6fe03bae29734079e06ff75c7fa4d0a873c83"
-      "f03c01000000020044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe08867"
-      "79c0ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c"
-      "08ca19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c053"
-      "56dcda1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35"
-      "beac05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b0"
-      "9ef16a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff45c866b219b1"
-      "76952508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c49"
-      "3046022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df58"
-      "2596cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e461"
-      "9377e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff"
-      "9754cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9"
-      "801f6b73ab75947ac339e5ffffffff0200000000");
-
-   BinaryRefReader brr(toUnser);
-
-   StoredTx stx;
-   stx.unserializeDBValue(brr);
-
-   EXPECT_TRUE( stx.isInitialized());
-   EXPECT_EQ(   stx.thisHash,    origTx.getThisHash());
-   EXPECT_EQ(   stx.lockTime,    origTx.getLockTime());
-   EXPECT_EQ(   stx.dataCopy,    rawTxFragged_);
-   EXPECT_TRUE( stx.isFragged);
-   EXPECT_EQ(   stx.version,     1ULL);
-   EXPECT_EQ(   stx.txIndex,     UINT16_MAX);
-   EXPECT_EQ(   stx.numTxOut,    origTx.getNumTxOut());
-   EXPECT_EQ(   stx.numBytes,    UINT32_MAX);
-   EXPECT_EQ(   stx.fragBytes,   370ULL);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxUnserDBValue_2)
-{
-   Tx origTx(rawTxUnfrag_);
-
-   BinaryData toUnser = READHEX(
-      "97024400e471262336aa67391e57c8c6fe03bae29734079e06ff75c7fa4d0a873c83"
-      "f03c01000000020044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe08867"
-      "79c0ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c"
-      "08ca19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c053"
-      "56dcda1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35"
-      "beac05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b0"
-      "9ef16a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff45c866b219b1"
-      "76952508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c49"
-      "3046022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df58"
-      "2596cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e461"
-      "9377e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff"
-      "9754cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9"
-      "801f6b73ab75947ac339e5ffffffff02ac4c8bd5000000001976a9148dce8946"
-      "f1c7763bb60ea5cf16ef514cbed0633b88ac002f6859000000001976a9146a59"
-      "ac0e8f553f292dfe5e9f3aaa1da93499c15e88ac00000000");
-
-   BinaryRefReader brr(toUnser);
-
-   StoredTx stx;
-   stx.unserializeDBValue(brr);
-
-   EXPECT_TRUE( stx.isInitialized());
-   EXPECT_EQ(   stx.thisHash,    origTx.getThisHash());
-   EXPECT_EQ(   stx.lockTime,    origTx.getLockTime());
-   EXPECT_EQ(   stx.dataCopy,    rawTxUnfrag_);
-   EXPECT_FALSE(stx.isFragged);
-   EXPECT_EQ(   stx.version,     1ULL);
-   EXPECT_EQ(   stx.txIndex,     UINT16_MAX);
-   EXPECT_EQ(   stx.numTxOut,    origTx.getNumTxOut());
-   EXPECT_EQ(   stx.numBytes,    origTx.getSize());
-   EXPECT_EQ(   stx.fragBytes,   370ULL);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxUnserDBValue_Truncated)
-{
-   /*
-   Full tx db value (flags, hash, tx) that announces 1 txout but ends
-   right after the txout count. The value is read from a larger buffer:
-   the parser has to stop at the end of the value, not run into the
-   bytes that follow it.
-   */
-   BinaryData dbVal = READHEX(
-      "97024400"
-      "0000000000000000000000000000000000000000000000000000000000000000"
-      "01000000"
-      "01"
-      "1111111111111111111111111111111111111111111111111111111111111111"
-      "00000000"
-      "00"
-      "ffffffff"
-      "01");
-
-   BinaryData buffer = dbVal;
-   buffer.append(READHEX(
-      "0000000000000000000000000000000000000000000000000000000000000000"
-      "0000000000000000000000000000000000000000000000000000000000000000"));
-
-   StoredTx stx;
-   EXPECT_THROW(
-      stx.unserializeDBValue(BinaryDataRef(buffer.getPtr(), dbVal.getSize())),
-      BtcUtils::BlockDeserializingException);
-   EXPECT_FALSE(stx.isInitialized());
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxOutUnserialize)
-{
-   StoredTxOut stxo0, stxo1;
-
-   stxo0.unserialize(rawTxOut0_);
-   stxo1.unserialize(rawTxOut1_);
-   TxOut txo0{rawTxOut0_};
-   TxOut txo1{rawTxOut1_};
-
-   uint64_t val0 = READ_UINT64_HEX_LE("ac4c8bd500000000");
-   uint64_t val1 = READ_UINT64_HEX_LE("002f685900000000");
-
-   EXPECT_EQ(stxo0.getSerializedTxOut(), rawTxOut0_);
-   EXPECT_EQ(stxo0.getSerializedTxOut(), txo0.serialize());
-   EXPECT_EQ(stxo1.getSerializedTxOut(), rawTxOut1_);
-   EXPECT_EQ(stxo1.getSerializedTxOut(), txo1.serialize());
-
-   EXPECT_EQ(stxo0.getValue(), val0);
-   EXPECT_EQ(stxo1.getValue(), val1);
-
-   TxOut txoRecon = stxo0.getTxOutCopy();
-   EXPECT_EQ(txoRecon.serialize(), rawTxOut0_);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxOutSerDBValue_1)
-{
-   StoredTxOut stxo0;
-   stxo0.unserialize(rawTxOut0_);
-   stxo0.txVersion = 1;
-   EXPECT_EQ(serializeDBValue(stxo0),
-      READHEX("97024000") + rawTxOut0_);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxOutUnserDBValue_1)
-{
-   BinaryData input = READHEX( "97024000ac4c8bd5000000001976a9148dce8946f1c7763b"
-      "b60ea5cf16ef514cbed0633b88ac");
-   StoredTxOut stxo;
-   stxo.unserializeDBValue(input);
-
-   EXPECT_TRUE( stxo.isInitialized());
-   EXPECT_EQ(   stxo.txVersion, 1ULL);
-   EXPECT_EQ(   stxo.dataCopy, rawTxOut0_);
-   EXPECT_EQ(   stxo.txIndex, UINT16_MAX);
-   EXPECT_EQ(   stxo.txOutIndex, UINT16_MAX);
-   EXPECT_FALSE(stxo.isCoinbase);
-   EXPECT_EQ(   stxo.unserArmVer, 0x9702);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxOutUnserDBValue_2)
-{
-   BinaryData input = READHEX("9702a000ac4c8bd5000000001976a9148dce8946f1c7763b"
-      "b60ea5cf16ef514cbed0633b88ac01a086017f000f00");
-   StoredTxOut stxo;
-   stxo.unserializeDBValue(input);
-
-   EXPECT_TRUE( stxo.isInitialized());
-   EXPECT_EQ(   stxo.txVersion, 2ULL);
-   EXPECT_EQ(   stxo.dataCopy, rawTxOut0_);
-   EXPECT_EQ(   stxo.txIndex, UINT16_MAX);
-   EXPECT_EQ(   stxo.txOutIndex, UINT16_MAX);
-   EXPECT_TRUE(stxo.isCoinbase);
-   EXPECT_EQ(   stxo.unserArmVer, 0x9702);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3523,32 +3133,6 @@ protected:
          // Locktime
          "00000000");
 
-      rawTxFragged_ = READHEX(
-         // Version
-         "01000000"
-         // NumTxIn
-         "02"
-         // Start TxIn0
-         "0044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe0886779c0"
-         "ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c08ca"
-         "19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c05356dc"
-         "da1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35beac"
-         "05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b09ef1"
-         "6a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff"
-         // Start TxIn1
-         "45c866b219b17695"
-         "2508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c493046"
-         "022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df582596"
-         "cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e4619377"
-         "e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff9754"
-         "cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9801f"
-         "6b73ab75947ac339e5ffffffff"
-         // NumTxOut
-         "02"
-         // ... TxOuts fragged out 
-         // Locktime
-         "00000000");
-
       rawTxOut0_ = READHEX(
          // Value
          "ac4c8bd500000000"
@@ -3684,7 +3268,6 @@ protected:
    BinaryData rawTx1_;
    StoredHeader sbh_;
    BinaryData rawTxUnfrag_;
-   BinaryData rawTxFragged_;
    BinaryData rawTxOut0_;
    BinaryData rawTxOut1_;
 };

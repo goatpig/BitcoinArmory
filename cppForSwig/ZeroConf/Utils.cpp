@@ -592,6 +592,7 @@ ParsedTx::ParsedTx(const Types::TxKey& key) :
    zcKey_{key}
 {}
 
+////////
 void ParsedTx::setTx(BinaryDataRef data, uint32_t txTime)
 {
    if (tx_ != nullptr) {
@@ -599,9 +600,21 @@ void ParsedTx::setTx(BinaryDataRef data, uint32_t txTime)
    }
    tx_ = std::make_shared<Tx>(data);
    tx_->setTxTime(txTime);
-   //tx_->setTxIndex(txIndex_);
 }
 
+void ParsedTx::setFromRawDbValue(BinaryDataRef data)
+{
+   if (tx_ != nullptr) {
+      throw std::runtime_error("tx is already set");
+   }
+   BinaryRefReader dataReader{data};
+   tx_ = std::make_shared<Tx>(dataReader);
+   if (dataReader.getSizeRemaining() == 4) {
+      tx_->setTxTime(dataReader.get_uint32_t());
+   }
+}
+
+////////
 void ParsedTx::setTxHash(const BinaryData& hash)
 {
    txHash_ = hash;

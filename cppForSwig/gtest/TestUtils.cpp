@@ -260,13 +260,8 @@ namespace TestUtils
 
       BinaryRefReader brr((uint8_t*)&vec[0], size);
       StoredHeader sbh;
-      sbh.unserializeFullBlock(brr, false, true);
-
-      auto iter = sbh.stxMap.find(id);
-      if (iter == sbh.stxMap.end()) {
-         throw std::range_error("invalid tx id");
-      }
-      return iter->second.dataCopy;
+      sbh.unserializeFullBlock(brr, true);
+      return sbh.getSerializedTx(id);
    }
 
    /////////////////////////////////////////////////////////////////////////////

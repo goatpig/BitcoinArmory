@@ -196,7 +196,7 @@ bool BlockchainData::getStoredHeader(
       };
 
       if (withTx) {
-         sbh.unserializeFullBlock(brr, false, false);
+         sbh.unserializeFullBlock(brr, false);
       } else {
          sbh.unserializeSimple(brr);
       }

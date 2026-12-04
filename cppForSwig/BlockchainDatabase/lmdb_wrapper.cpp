@@ -158,6 +158,11 @@ void DBTransaction::erase(const LMDB::DataRef& key)
    dbtx_.erase(key);
 }
 
+void DBTransaction::drop()
+{
+   dbtx_.drop();
+}
+
 LMDB::DataRef DBTransaction::get(const LMDB::DataRef& key) const
 {
    return dbtx_.get(key);
@@ -827,108 +832,42 @@ void LMDBBlockDatabase::putBareHeader(const StoredHeader& sbh)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void LMDBBlockDatabase::putStoredZC(StoredTx& stx, const Types::TxKey& zcKey)
+void LMDBBlockDatabase::storeZeroConfTx(
+   const Types::TxKey& zcKey, const Tx& txObj)
 {
    BinaryWriter bwKey{9};
    bwKey.put_uint8_t((uint8_t)DbPrefix::ZCDATA);
    bwKey.put_uint64_t(zcKey);
    LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
 
-   // Now add the base Tx entry in the BLKDATA DB.
    BinaryWriter bwVal;
-   stx.serializeDBValue(bwVal, Config::DBSettings::getDbType());
-   bwVal.put_uint32_t(stx.unixTime);
+   bwVal.put_BinaryData(txObj.serialize());
+   bwVal.put_uint32_t(txObj.getTxTime());
    LMDB::DataRef valRef{bwVal.getSize(), bwVal.getDataRef().getPtr()};
 
    auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
    tx->insert(keyRef, valRef);
-
-   // Make sure all the parameters of the TxOut are set right
-   for (auto& stxoPair : stx.stxoMap) {
-      stxoPair.second.txVersion = READ_UINT32_LE(stx.dataCopy.getPtr());
-      stxoPair.second.txIndex = stx.txIndex;
-      stxoPair.second.txOutIndex = stxoPair.first;
-      auto zcStxoKey = Types::constructTxIOKeyFromTxKey(
-         zcKey, stxoPair.second.txOutIndex);
-      putStoredZcTxOut(stxoPair.second, zcStxoKey);
-   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-bool LMDBBlockDatabase::getStoredZC(StoredTx& stx, const Types::TxKey& zcKey) const
+Tx LMDBBlockDatabase::getZeroConfTx(const Types::TxKey& zcKey) const
 {
-   //only by zcKey
-   BinaryData zcDbKey;
-   zcDbKey.resize(7);
-   uint8_t* ptr = zcDbKey.getPtr();
-   ptr[0] = (uint8_t)DbPrefix::ZCDATA;
-   memcpy(ptr + 1, &zcKey, 6);
+   BinaryWriter bwKey{9};
+   bwKey.put_uint8_t((uint8_t)DbPrefix::ZCDATA);
+   bwKey.put_uint64_t(zcKey);
 
    auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
    auto ldbIter = tx->getIterator();
-   if (!ldbIter.seekToStartsWith(zcDbKey)) {
-      return false;
+   if (!ldbIter.seekToExact(bwKey.getDataRef())) {
+      throw std::out_of_range("no zctx at this key");
    }
 
-   size_t nbytes = 0;
-   do {
-      auto keyRef = ldbIter.getKeyRef();
-      if (keyRef.getSize() != 9) {
-         LOGERR << "Unexpected ZERO_CONF entry while iterating";
-         return false;
-      }
-      Types::TxKey txKey;
-      std::memcpy(&txKey, ldbIter.getKeyRef().getPtr() + 1, sizeof(Types::TxKey));
-
-      // Stop if txio keys mismatch zc key
-      if (Types::getTxKeyFromTxIOKey(txKey) != zcKey) {
-         break;
-      }
-
-      // Now actually process the iter value
-      if (!Types::isThisATxIOKey(txKey)) {
-         // Get everything else from the iter value
-         try {
-            stx.unserializeDBValue(ldbIter.getValueRef());
-         } catch (const VersionMismatchError&) {
-            //don't choke on bad stx deser
-            return false;
-         }
-         nbytes += stx.dataCopy.getSize();
-      } else {
-         auto txOutIdx = Types::getTxIOIndexFromTxIOKey(txKey);
-         auto& stxo = stx.stxoMap[txOutIdx];
-         try {
-            stxo.unserializeDBValue(ldbIter.getValueRef());
-         } catch (const VersionMismatchError&) {
-            //don't choke on bad stxo deser
-            return false;
-         }
-         stxo.parentHash = stx.thisHash;
-         stxo.txVersion  = stx.version;
-         stxo.txOutIndex = txOutIdx;
-         nbytes += stxo.dataCopy.getSize();
-      }
-   } while (ldbIter.advanceAndRead(DbPrefix::ZCDATA));
-
-   stx.numBytes = stx.haveAllTxOut() ? nbytes : UINT32_MAX;
-   return true;
-}
-
-void LMDBBlockDatabase::putStoredZcTxOut(const StoredTxOut& stxo,
-   const Types::TxIOKey& zcKey)
-{
-   BinaryWriter bwKey{sizeof(Types::TxIOKey) + 1};
-   bwKey.put_uint8_t((uint8_t)DbPrefix::ZCDATA);
-   bwKey.put_uint64_t(zcKey);
-   LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
-
-   BinaryWriter bwVal;
-   stxo.serializeDBValue(bwVal);
-   LMDB::DataRef valRef{bwVal.getSize(), bwVal.getDataRef().getPtr()};
-
-   auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
-   tx->insert(keyRef, valRef);
+   auto txRefReader = ldbIter.getValueReader();
+   Tx result{txRefReader}; //will throw if deser fails
+   if (txRefReader.getSizeRemaining() == 4) {
+      result.setTxTime(txRefReader.get_uint32_t());
+   }
+   return result;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

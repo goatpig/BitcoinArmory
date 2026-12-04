@@ -56,7 +56,6 @@ class TxOut;
 class TxRef;
 
 struct StoredHeader;
-struct StoredTx;
 struct StoredTxOut;
 
 enum class DbPrefix : uint8_t;
@@ -139,6 +138,7 @@ public:
 
    void insert(const LMDB::DataRef&, const LMDB::DataRef&);
    void erase(const LMDB::DataRef&);
+   void drop(void);
    LMDB::DataRef get(const LMDB::DataRef&) const;
    DBIterator getIterator(void) const;
 };
@@ -231,10 +231,9 @@ public:
    void putBareHeader(const StoredHeader&);
 
    /////////////////////////////////////////////////////////////////////////////
-   // StoredTx Accessors
-   void putStoredZC(StoredTx&, const Armory::Types::TxKey&);
-   bool getStoredZC(StoredTx&, const Armory::Types::TxKey&) const;
-   void putStoredZcTxOut(const StoredTxOut&, const Armory::Types::TxIOKey&);
+   // stored ZC accessors
+   void storeZeroConfTx(const Armory::Types::TxKey&, const Tx&);
+   Tx getZeroConfTx(const Armory::Types::TxKey&) const;
 
    /////////////////////////////////////////////////////////////////////////////
    // TxOut/In history stuff

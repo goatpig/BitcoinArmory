@@ -2356,26 +2356,27 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
 
    //pull ZC from DB, verify it's carrying the proper data
    std::this_thread::sleep_for(100ms);
-   auto dbtx = iface_->beginTransaction(
-      DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
-   StoredTx zcStx;
-   auto zcKey = Types::constructZCKey(0);
 
-   ASSERT_TRUE(iface_->getStoredZC(zcStx, zcKey));
-   EXPECT_EQ(zcStx.thisHash, ZChash1);
-   EXPECT_EQ(zcStx.numBytes , TestChain::zcTxSize);
-   EXPECT_EQ(zcStx.fragBytes, 190U);
-   EXPECT_EQ(zcStx.numTxOut, 2U);
-   ASSERT_FALSE(zcStx.stxoMap.empty());
-   EXPECT_EQ(zcStx.stxoMap.begin()->second.getValue(), 10 * COIN);
+   auto zcKey = Types::constructZCKey(0);
+   try {
+      auto dbtx = iface_->beginTransaction(
+         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
+
+      auto zcTx = iface_->getZeroConfTx(zcKey);
+      EXPECT_EQ(zcTx.getThisHash(), ZChash1);
+      ASSERT_EQ(zcTx.getSize() , TestChain::zcTxSize);
+      ASSERT_EQ(zcTx.getNumTxOut(), 2U);
+      auto txOut0 = zcTx.getTxOutCopy(0);
+      EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
+   } catch (const std::exception& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
 
    //check ZChash in DB
    {
       auto ss = theBDMt_->bdm()->zeroConfCont()->getSnapshot();
       EXPECT_EQ(ss->getHashForKey(zcKey), ZChash1);
    }
-
-   dbtx.reset();
 
    //restart bdm
    bdvPtr.reset();
@@ -2415,18 +2416,19 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrB, bdm), 20 * COIN);
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 20 * COIN);
 
-   dbtx = move(
-      iface_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly));
-   StoredTx zcStx3;
+   try {
+      auto dbtx = iface_->beginTransaction(
+         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
 
-   EXPECT_EQ(iface_->getStoredZC(zcStx3, zcKey), true);
-   EXPECT_EQ(zcStx3.thisHash, ZChash1);
-   EXPECT_EQ(zcStx3.numBytes, TestChain::zcTxSize);
-   EXPECT_EQ(zcStx3.fragBytes, 190U);
-   EXPECT_EQ(zcStx3.numTxOut, 2U);
-   EXPECT_EQ(zcStx3.stxoMap.begin()->second.getValue(), 10 * COIN);
-
-   dbtx.reset();
+      auto zcTx3 = iface_->getZeroConfTx(zcKey);
+      EXPECT_EQ(zcTx3.getThisHash(), ZChash1);
+      EXPECT_EQ(zcTx3.getSize(), TestChain::zcTxSize);
+      EXPECT_EQ(zcTx3.getNumTxOut(), 2U);
+      auto txOut0 = zcTx3.getTxOutCopy(0);
+      EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
+   } catch (const std::exception& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
 
    //add 6th block
    TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
@@ -2442,12 +2444,10 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 20 * COIN);
 
    //Tx is now in a block, ZC should be gone from DB
-   dbtx = move(
-      iface_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite));
-   StoredTx zcStx4;
-
-   EXPECT_EQ(iface_->getStoredZC(zcStx4, zcKey), false);
-   dbtx.reset();
+   {
+      auto dbtx = iface_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
+      EXPECT_THROW(iface_->getZeroConfTx(zcKey), std::out_of_range);
+   }
 
    EXPECT_GE(theBDMt_->bdm()->zeroConfCont()->getMergeCount(), 1U);
 }

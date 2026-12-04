@@ -2132,7 +2132,7 @@ TEST_F(BlockUtilsBare, DISABLED_PPrintTestChain)
 
       //transactions
       for (unsigned y = 0; y < block.getNumTx(); y++) {
-         auto tx = block.getTxCopy(y);
+         const auto& tx = block.getTx(y);
          std::string txId = hgtx + ":" + std::to_string(y);
          std::cout << "   * Tx [" << txId << "], " <<
             tx.getThisHash().toHexStr() << std::endl;
@@ -2357,9 +2357,7 @@ TEST_F(BlockUtilsBareWithZC, ReloadMempool_ChainedZcIdAbove255)
    */
    auto persistZc = [this](const BinaryData& rawTx, Types::ZcId id)
    {
-      StoredTx stx;
-      stx.createFromTx(Tx{rawTx}, true, true);
-      iface_->putStoredZC(stx, Types::constructZCKey(id));
+      iface_->storeZeroConfTx(Types::constructZCKey(id), Tx{rawTx});
    };
    persistZc(rawParent, 255);
    persistZc(rawChild, 256);
@@ -2628,9 +2626,7 @@ TEST_F(BlockUtilsBareWithZC, ReloadMempool_ZcIdAbove255)
    */
    auto persistZc = [this](const BinaryData& rawTx, Types::ZcId id)
    {
-      StoredTx stx;
-      stx.createFromTx(Tx{rawTx}, true, true);
-      iface_->putStoredZC(stx, Types::constructZCKey(id));
+      iface_->storeZeroConfTx(Types::constructZCKey(id), Tx{rawTx});
    };
    persistZc(rawZc1, 255);
    persistZc(rawZc2, 256);
@@ -2682,9 +2678,12 @@ TEST_F(BlockUtilsBareWithZC, ReloadMempool_ZcIdAbove255)
       auto key3 = bdm->zeroConfCont()->getSnapshot()->getKeyForHash(hash3);
       bool inDb = false;
       for (unsigned i = 0; i < 500 && !inDb; i++) {
-         StoredTx stx;
-         inDb = iface_->getStoredZC(stx, key3) &&
-            stx.getSerializedTx() == rawZc3;
+         try {
+            auto dbzc = iface_->getZeroConfTx(key3);
+            inDb = dbzc.serialize() == rawZc3;
+         } catch (const std::exception&) {
+            //zc isn't in db yet
+         }
          if (!inDb) {
             std::this_thread::sleep_for(10ms);
          }

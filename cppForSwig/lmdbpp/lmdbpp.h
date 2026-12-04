@@ -102,6 +102,7 @@ namespace LMDB
       // straight into tx db operations
       void insert(const DataRef&, const DataRef&);
       void erase(const DataRef&);
+      void drop(void);
       DataRef get(const DataRef&) const;
       Iterator getIterator(void) const;
 

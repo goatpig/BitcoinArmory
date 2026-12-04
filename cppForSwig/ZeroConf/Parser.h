@@ -208,6 +208,7 @@ namespace Armory
       using ParsedTxMap = std::map<Types::TxKey, std::shared_ptr<ParsedTx>>;
       using PreprocessQueue = Threading::BlockingQueue<std::shared_ptr<ZcGetPacket>>;
 
+      //TODO: rename this to UpdateDbBatch
       class ZcUpdateBatch
       {
       private:
@@ -216,7 +217,7 @@ namespace Armory
       public:
          ParsedTxMap zcToWrite;
          std::set<Types::TxHash> txHashes;
-         std::set<Types::TxKey> keysToDelete;
+         std::set<Types::TxKey> keysToDelete; //TODO: check it doesn't bother with stxo keys
          std::set<Types::TxHash> txHashesToDelete;
 
          std::shared_future<bool> getCompletedFuture(void);
