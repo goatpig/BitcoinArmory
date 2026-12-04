@@ -13,6 +13,7 @@
 #include "SocketWritePayload.h"
 #include "libwebsockets.h"
 
+#include <mutex>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
 #include "capnp/BDV.capnp.h"
@@ -24,6 +25,35 @@ using WordArray = kj::ArrayPtr<const capnp::word>;
 
 using namespace Armory;
 using namespace Armory::Network;
+
+///////////////////////////////////////////////////////////////////////////////
+namespace
+{
+   std::mutex lwsContextMutex;
+}
+
+struct lws_context* Armory::Network::createLwsContext(
+   struct lws_context_creation_info& info, struct lws_log_cx& logCx)
+{
+   //log what lws' global log context logs
+   logCx = {};
+   logCx.u.emit = lwsl_emit_stderr;
+   for (int i=0; i<LLL_COUNT; i++) {
+      if (lwsl_visible(1 << i)) {
+         logCx.lll_flags |= 1U << i;
+      }
+   }
+   info.log_cx = &logCx;
+
+   std::unique_lock<std::mutex> lock(lwsContextMutex);
+   return lws_create_context(&info);
+}
+
+void Armory::Network::destroyLwsContext(struct lws_context* context)
+{
+   std::unique_lock<std::mutex> lock(lwsContextMutex);
+   lws_context_destroy(context);
+}
 
 namespace
 {
