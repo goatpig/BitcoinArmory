@@ -522,6 +522,10 @@ void PersistentSocket::socketService_win()
 
       if (index == 1) {
          WSAResetEvent(events_[1]);
+         if (!run_.load(std::memory_order_relaxed)) {
+            //signalService(1), exit the loop
+            break;
+         }
          serviceSocketWrite();
          continue;
       }
