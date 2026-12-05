@@ -33,21 +33,22 @@ target_link_libraries(BIP151Tests
 
 ################################################################################
 ## ContainerTests
-#add_executable(ContainerTests
-#    ContainerTests.cpp
-#    ${TEST_SOURCES}
-#)
-#set_target_properties(ContainerTests
-#    PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
-#)
-#target_include_directories(ContainerTests
-#    ${LIBARMORYCOMMON_INCLUDE_DIRECTORIES}
-#)
-#target_link_libraries(ContainerTests
-#    ${GTEST_LIB}
-#    ArmoryCommon
-#    ${OS_SPECIFIC_LIBS}
-#)
+add_executable(ContainerTests
+    ContainerTests.cpp
+    ${TEST_SOURCES}
+)
+set_target_properties(ContainerTests
+    PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}
+)
+target_include_directories(ContainerTests
+    ${LIBARMORYCOMMON_INCLUDE_DIRECTORIES}
+)
+target_link_libraries(ContainerTests
+    ArmoryCommon
+    ${LIBWEBSOCKETS_LIB}
+    ${OS_SPECIFIC_LIBS}
+    ${GTEST_LIBS}
+)
 
 ################################################################################
 ## CppBlockUtilsTests
