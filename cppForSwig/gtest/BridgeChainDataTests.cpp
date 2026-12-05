@@ -283,11 +283,8 @@ protected:
       //if the notif isn't for that tx: gtest fails the test.
       //throughRpc: the node knows the hash already and the tx goes
       //through RPC, so it takes a single zc id wherever the test runs. A P2P
-      //push takes one for its batch and another for the RPC fallback when
-      //the mock watcher misses the tx (its inv queue is static, a node going
-      //away stops it: after restartDb or an earlier test), and a node that
-      //hasn't seen the hash pushes an inv of its own, another batch with
-      //another id
+      //push takes one for its batch, and a node that hasn't seen the hash
+      //pushes an inv of its own, another batch with another id
       auto txHash = Tx(signedTx).getThisHash();
       if (throughRpc) {
          nodePtr_->presentZcHash(txHash);

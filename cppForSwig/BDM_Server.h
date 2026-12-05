@@ -46,7 +46,6 @@ struct RpcBroadcastPacket
 {
    BdvPtr bdvPtr_;
    std::shared_ptr<BinaryData> rawTx_;
-   std::set<BdvPtr> extraRequestors_;
 };
 
 ///////////////////////////////////////////////////////////////////////////////

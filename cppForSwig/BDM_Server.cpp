@@ -1849,24 +1849,15 @@ void Clients::broadcastThroughRPC()
       }
       auto zcPtr = bdm_->zeroConfCont();
 
-      //feed the watcher map with all relevant bdv ids
-      {
-         //if this is a RPC fallback from a timed out P2P zc push
-         //we may have extra requestors attached to this broadcast
-         std::set<Types::BdvId> extraRequestors;
-         for (const auto& exReq : packet.extraRequestors_) {
-            extraRequestors.emplace(exReq->getID());
-         }
-
-         if (!zcPtr->insertWatcherEntry(
-            *hashes.begin(), packet.rawTx_, //tx
-            packet.bdvPtr_->getID(),
-            extraRequestors, //extra requestor, in case this is a fallback
-            false)) { //do not process watcher node invs for this entry
-            //there is already a watcher entry for this tx, our request has been 
-            //attached to it, skip the RPC broadcast
-            continue;
-         }
+      //feed the watcher map
+      if (!zcPtr->insertWatcherEntry(
+         *hashes.begin(), packet.rawTx_, //tx
+         packet.bdvPtr_->getID(),
+         {}, //no extra requestors
+         false)) { //do not process watcher node invs for this entry
+         //there is already a watcher entry for this tx, our request has been
+         //attached to it, skip the RPC broadcast
+         continue;
       }
 
       auto batchPtr = zcPtr->initiateZcBatch(
@@ -1900,13 +1891,6 @@ void Clients::broadcastThroughRPC()
                LOGWARN << "rpc broadcast promise was already set";
             }
 
-            //signal all extra requestors for an already-in-mempool error
-            for (auto& requestor : packet.extraRequestors_) {
-               notifyError(*hashes.begin(), requestor,
-                  (int)ArmoryErrorCodes::ZcBroadcast_AlreadyInMempool,
-                  "Extra requestor RPC broadcast error: Already in mempool");
-            }
-
             LOGINFO << "rpc broadcast success";
             break;
          }
@@ -1917,6 +1901,7 @@ void Clients::broadcastThroughRPC()
                hashes.begin()->toHexStr(), verbose);
 
             //cleanup watcher map
+            std::set<BdvPtr> extraRequestors;
             auto watcherEntry = zcPtr->eraseWatcherEntry(*hashes.begin());
             if (watcherEntry != nullptr) {
                if (!watcherEntry->extraRequestors.empty()) {
@@ -1926,7 +1911,7 @@ void Clients::broadcastThroughRPC()
                      if (bdvIter == BDVs_.bdvs.end()) {
                         continue;
                      }
-                     packet.extraRequestors_.emplace(bdvIter->second);
+                     extraRequestors.emplace(bdvIter->second);
                   }
                }
             }
@@ -1945,7 +1930,7 @@ void Clients::broadcastThroughRPC()
                result, verbose);
 
             //notify extra requestors of the error as well
-            for (auto& requestor : packet.extraRequestors_) {
+            for (auto& requestor : extraRequestors) {
                notifyError(*hashes.begin(), requestor,
                   result, verbose);
             }
@@ -2121,58 +2106,34 @@ void Clients::p2pBroadcast(Types::BdvId bdvId, std::vector<BinaryDataRef>& rawZC
    auto errorCallback = [this, bdvId](
       std::vector<ZeroConf::ZeroConfBatchFallbackStruct> zcVec)->void
    {
-      std::vector<RpcBroadcastPacket> rpcPackets;
+      //no RPC fallback, a timeout is reported like the other errors: the
+      //client picks the way to broadcast
       auto bdvPtr = BDVs_.get(bdvId);
       for (const auto& fallbackStruct : zcVec) {
-         std::set<std::shared_ptr<BdvClient>> extraRequestors;
+         //signal error to caller
+         auto notifPacket = std::make_shared<BDV_Notification_Packet>();
+         notifPacket->bdvPtr = bdvPtr;
+         notifPacket->notifPtr = std::make_shared<BDV_Notification_Error>(
+            bdvId,
+            (int)fallbackStruct.err, fallbackStruct.txHash, std::string{}
+         );
+         innerBDVNotifStack_.push_back(std::move(notifPacket));
+
+         //then signal extra requestors
          for (const auto& extraBdvId : fallbackStruct.extraRequestors) {
-            auto secondBdv = BDVs_.get(extraBdvId);
-            if (secondBdv == nullptr) {
+            auto extraBDV = BDVs_.get(extraBdvId);
+            if (extraBDV == nullptr) {
                continue;
             }
-            extraRequestors.emplace(secondBdv);
-         }
 
-         if (fallbackStruct.err != ArmoryErrorCodes::ZcBatch_Timeout) {
-            //signal error to caller
             auto notifPacket = std::make_shared<BDV_Notification_Packet>();
-            notifPacket->bdvPtr = bdvPtr;
+            notifPacket->bdvPtr = extraBDV;
             notifPacket->notifPtr = std::make_shared<BDV_Notification_Error>(
-               bdvId,
+               extraBDV->getID(),
                (int)fallbackStruct.err, fallbackStruct.txHash, std::string{}
             );
             innerBDVNotifStack_.push_back(std::move(notifPacket));
-
-            //then signal extra requestors
-            for (const auto& extraBDV : extraRequestors) {
-               auto notifPacket = std::make_shared<BDV_Notification_Packet>();
-               notifPacket->bdvPtr = extraBDV;
-               notifPacket->notifPtr = std::make_shared<BDV_Notification_Error>(
-                  extraBDV->getID(),
-                  (int)fallbackStruct.err, fallbackStruct.txHash, std::string{}
-               );
-               innerBDVNotifStack_.push_back(std::move(notifPacket));
-            }
-
-            //finally, skip RPC fallback
-            continue;
          }
-
-         //tally timed out zc
-         RpcBroadcastPacket packet;
-         packet.rawTx_ = fallbackStruct.rawTxPtr;
-         packet.bdvPtr_ = bdvPtr;
-         packet.extraRequestors_ = std::move(extraRequestors);
-         rpcPackets.emplace_back(std::move(packet));
-      }
-
-      if (rpcPackets.empty()) {
-         return;
-      }
-
-      //push through rpc
-      for (auto& packet : rpcPackets) {
-         rpcBroadcastQueue_.push_back(std::move(packet));
       }
    };
 
