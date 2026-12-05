@@ -124,7 +124,7 @@ void BlockDataManagerThread::run()
       WAIT_ON_START_SIGNAL,
       SYNC_DB,
       ENABLE_ZC,
-      ERROR,
+      BDM_ERROR,
       //the db is ready in the states from here on
       BDM_READY,
       EXIT
@@ -144,7 +144,7 @@ void BlockDataManagerThread::run()
                bdm->openDatabase();
             } catch (const std::exception& e) {
                LOGERR << "error during bdm init: " << e.what();
-               bdmStep = Sequence::ERROR;
+               bdmStep = Sequence::BDM_ERROR;
                break;
             }
 
@@ -191,7 +191,7 @@ void BlockDataManagerThread::run()
                LOGINFO << "waiting on start signal from master";
                if (!bdm->waitOnStartSignal()) {
                   LOGINFO << "master signaled to shutdown";
-                  bdmStep = Sequence::ERROR;
+                  bdmStep = Sequence::BDM_ERROR;
                   break;
                } else {
                   LOGINFO << "master signaled to start operations";
@@ -216,7 +216,7 @@ void BlockDataManagerThread::run()
             if (!bdm->doInitialSyncOnLoad(pimpl->mode, loadProgress)) {
                //db init failed, exit
                LOGERR << "bdm failed to initialize";
-               bdmStep = Sequence::ERROR;
+               bdmStep = Sequence::BDM_ERROR;
             } else {
                bdmStep = Sequence::ENABLE_ZC;
             }
@@ -281,7 +281,7 @@ void BlockDataManagerThread::run()
             break;
          }
 
-         case Sequence::ERROR:
+         case Sequence::BDM_ERROR:
          case Sequence::EXIT:
          {
             pimpl->run = false;
