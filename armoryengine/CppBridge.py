@@ -1,17 +1,16 @@
 ################################################################################
 #                                                                              #
-# Copyright (C) 2019-2024, goatpig.                                            #
+# Copyright (C) 2019-2026, goatpig.                                            #
 #  Distributed under the MIT license                                           #
 #  See LICENSE-MIT or https://opensource.org/licenses/MIT                      #
 #                                                                              #
 ################################################################################
 
-from __future__ import (absolute_import, division, annotations,
-                        print_function, unicode_literals)
 import os
 import errno
 import socket
-from armoryengine.ArmoryUtils import LOGDEBUG, LOGERROR, LOGWARN, hash256, LOGINFO
+from armoryengine.ArmoryUtils import LOGDEBUG, LOGERROR, LOGWARN, LOGINFO, \
+   OS_WINDOWS
 from armoryengine.BinaryPacker import BinaryPacker, \
    UINT32, UINT8, BINARY_CHUNK, VAR_INT
 from struct import unpack
@@ -69,11 +68,12 @@ class BridgeSignerError(Exception):
 ################################################################################
 def findCppBridgeBinary() -> str:
    #search candidate locations in priority order, return the first that exists
+   bridgeBinName = "CppBridge.exe" if OS_WINDOWS else "CppBridge"
    candidates = [
       os.path.normpath(os.path.join(
-         os.path.dirname(os.path.abspath(__file__)), '..', 'CppBridge')),
-      os.path.join(os.getcwd(), 'CppBridge'),
-      os.path.join(os.getcwd(), 'build', 'CppBridge'),
+         os.path.dirname(os.path.abspath(__file__)), '..', bridgeBinName)),
+      os.path.join(os.getcwd(), bridgeBinName),
+      os.path.join(os.getcwd(), 'build', bridgeBinName),
    ]
 
    for candidate in candidates:
@@ -129,21 +129,22 @@ class BridgeSocket(object):
    def __init__(self):
       self.idCounter = 0
       self.responseDict = {}
-      self.callbackDict = {}
+      self.promptDict = {}
       self.bip15xConnection = BIP15xConnection(self.sendToBridgeRaw)
       self.run = False
       self.rwLock = None
+      self._notificationHandler = None
 
       import random
       self.port = random.randint(50000, 60000)
 
    ####
-   def setCallback(self, key, callback):
-      self.callbackDict[key] = callback
+   def setPrompt(self, key, prompt):
+      self.promptDict[key] = prompt
 
-   def unsetCallback(self, key):
-      if key in self.callbackDict:
-         del self.callbackDict[key]
+   def clearPrompt(self, key):
+      if key in self.promptDict:
+         del self.promptDict[key]
 
    #############################################################################
    ## listen socket setup
@@ -228,9 +229,8 @@ class BridgeSocket(object):
       needsReply=True, callback: callable=None, cbArgs: list=[],
       msgType = BRIDGE_CLIENT_HEADER):
 
-      #grab id from msg counter
       if self.run == False:
-         return
+         return None
 
       #serialize payload
       bp = BinaryPacker()
@@ -381,21 +381,28 @@ class BridgeSocket(object):
                else:
                   LOGWARN(f"unexpected callback type: {type(replyHandler)}")
 
-            elif protoPayload.which() == "notification":
-               callbackData = protoPayload.notification
-               callbackId = callbackData.callbackId
+            elif protoPayload.which() == "prompt":
+               promptData = protoPayload.prompt
+               promptId = promptData.id
 
-               #find the callback listener
+               #find the prompt listener
                self.rwLock.acquire(True)
-               if callbackId not in self.callbackDict:
-                  LOGWARN(f"ignoring callback id: {callbackId}")
+               if promptId not in self.promptDict:
+                  LOGWARN(f"ignoring promptId: {promptId}")
                   self.rwLock.release()
                   continue
 
                #call it with the payload
-               callbackFunc = self.callbackDict[callbackId]
+               promptFunc = self.promptDict[promptId]
                self.rwLock.release()
-               callbackFunc.process(callbackData)
+               promptFunc.process(promptData)
+
+            elif protoPayload.which() == "notification":
+               if self._notificationHandler != None:
+                  self._notificationHandler(protoPayload.notification)
+
+   def setNotificationHandler(self, handler):
+      self._notificationHandler = handler 
 
 ################################################################################
 ##
@@ -426,7 +433,7 @@ class DbSetupService(ProtoWrapper):
    #############################################################################
    ## commands ##
    def connectToIp(self,
-      ip: str, port: str, callbackId: str,
+      ip: str, port: int, promptId: str,
       resultCallback: callable = None):
       """
       Connect to remote DB by IP address (1-way auth).
@@ -438,7 +445,7 @@ class DbSetupService(ProtoWrapper):
       Args:
          ip: Remote DB IP address
          port: Remote DB port
-         callbackId: Callback ID for receiving server key
+         promptId: Callback ID for receiving server key
          resultCallback: Called with the reply when connection
             completes or fails (after key ack/nack)
       """
@@ -446,7 +453,7 @@ class DbSetupService(ProtoWrapper):
       request = packet.init("setup").init("connectToIp")
       request.ip = ip
       request.port = port
-      request.callbackId = callbackId
+      request.promptId = promptId
       self.send(packet, needsReply=False, callback=resultCallback)
 
    ####
@@ -467,7 +474,7 @@ class DbSetupService(ProtoWrapper):
 
    ####
    def loadPeersDb(self,
-      callbackId: str,
+      promptId: str,
       resultCallback: callable = None):
       """
       Load the peers database.
@@ -477,7 +484,7 @@ class DbSetupService(ProtoWrapper):
       - setPassphrase: If container doesn't exist, needs new passphrase
 
       Args:
-         callbackId: Callback ID for receiving unlock/passphrase
+         promptId: Prompt ID for receiving unlock/passphrase
          resultCallback: If provided, call is non-blocking and the
             callback fires with the reply when the load completes.
             Must be non-blocking when called from the Qt thread,
@@ -485,7 +492,7 @@ class DbSetupService(ProtoWrapper):
             Qt event loop.
       """
       packet = Bridge.ToBridge.new_message()
-      packet.init("setup").init("peersHelper").loadPeersDb = callbackId
+      packet.init("setup").init("peersHelper").loadPeersDb = promptId
       if resultCallback:
          self.send(packet, needsReply=False,
             callback=resultCallback)
@@ -596,16 +603,16 @@ class DbSetupService(ProtoWrapper):
       fut = self.send(packet)
       return fut.getVal(nothrow=True)
 
-   def runAutomationContext(self, callbackId: str, successCb: callable):
+   def runAutomationContext(self, promptId: str, successCb: callable):
       """run the automation context setup via initAutomationContext"""
       packet = Bridge.ToBridge.new_message()
-      request = packet.init("setup").runAutomationContext = callbackId
+      request = packet.init("setup").runAutomationContext = promptId
       self.send(packet, callback=successCb)
 
-   def cleanup(self, callbackId: str, successCb: callable):
+   def cleanup(self, promptId: str, successCb: callable):
       """cleanup automation context."""
       packet = Bridge.ToBridge.new_message()
-      packet.init("setup").cleanupAutomationContext = callbackId
+      packet.init("setup").cleanupAutomationContext = promptId
       if successCb:
          self.send(packet, callback=successCb)
       else:
@@ -659,7 +666,6 @@ class BlockchainService(ProtoWrapper):
    ## setup ##
    def __init__(self, bridgeSocket):
       super().__init__(bridgeSocket)
-      self.blockTimeByHeightCache = {}
 
    ####
    def registerWallets(self):
@@ -697,43 +703,6 @@ class BlockchainService(ProtoWrapper):
       fut = self.send(packet)
       reply = fut.getVal()
       return reply.delegate.getPages
-
-   ####
-   def getTxsByHash(self, hashVals: list[bytes]):
-      packet = Bridge.ToBridge.new_message()
-      serviceReq = packet.init("service")
-      packet.service.init("getTxsByHash", len(hashVals))
-      for i, hashVal in enumerate(hashVals):
-         if not hashVal:
-            LOGWARN("trying to fetch tx by empty hash")
-            continue
-         packet.service.getTxsByHash[i] = hashVal
-
-      fut = self.send(packet)
-      reply = fut.getVal()
-      if reply.success == False:
-         return None
-      txList = reply.service.getTxsByHash
-      txDict = {}
-      for tx in txList:
-         txDict[tx.hash] = tx
-      return txDict
-
-   ####
-   def getBlockTimeByHeight(self, height):
-      if height in self.blockTimeByHeightCache:
-         return self.blockTimeByHeightCache[height]
-
-      packet = Bridge.ToBridge.new_message()
-      packet.init("service").getBlockTimeByHeight = height
-      fut = self.send(packet)
-      reply = fut.getVal()
-      blockTime = reply.service.getBlockTimeByHeight
-
-      if blockTime == 2**32 - 1:
-         raise BridgeError("invalid block time")
-      self.blockTimeByHeightCache[height] = blockTime
-      return blockTime
 
    ####
    def getFeeSchedule(self, strat):
@@ -801,11 +770,11 @@ class BlockchainUtils(ProtoWrapper):
    #############################################################################
    def createWallet(self, addrPoolSize: int,
       shortLabel: str, longLabel: str, extraEntropy: bytes,
-      callbackId: str, successCb: callable):
+      promptId: str, successCb: callable):
       packet = Bridge.ToBridge.new_message()
 
       method = packet.init("utils").init("createWallet")
-      method.callbackId = callbackId
+      method.promptId = promptId
       method.lookup = addrPoolSize
       method.label = shortLabel
       method.description = longLabel
@@ -815,9 +784,9 @@ class BlockchainUtils(ProtoWrapper):
 
    #############################################################################
    def restoreWallet(self, root: list[str], chaincode: list[str], spPass: str,
-      callbackId: str, successCb: callable):
+      promptId: str, successCb: callable):
       restoreStruct = Bridge.UtilsRequest.RestoreWalletStruct.new_message()
-      restoreStruct.callbackId = callbackId
+      restoreStruct.promptId = promptId
 
       #root
       if len(root) > 0:
@@ -856,6 +825,7 @@ class WalletManagerWrapper(ProtoWrapper):
    ## setup ##
    def __init__(self, bridgeSocket):
       super().__init__(bridgeSocket)
+      self.blockTimeByHeightCache = {}
 
    #############################################################################
    ## commands ##
@@ -888,11 +858,11 @@ class WalletManagerWrapper(ProtoWrapper):
       return reply
 
    ####
-   def migrateWallet(self, walletPath: str, callbackId: str, callbackFunc: callable):
+   def migrateWallet(self, walletPath: str, promptId: str, callbackFunc: callable):
       packet = Bridge.ToBridge.new_message()
       request = packet.init("walletManager").init("migrateWallet")
       request.walletPath = walletPath
-      request.callbackId = callbackId
+      request.promptId = promptId
       self.send(packet, callback=callbackFunc)
 
    ####
@@ -907,12 +877,12 @@ class WalletManagerWrapper(ProtoWrapper):
 
    ####
    def unlockControlHeader(self,
-      walletPath: str, callbackId: str, callbackFunc: callable):
+      walletPath: str, promptId: str, callbackFunc: callable):
       """Unlock wallet using proper unlock control header pattern."""
       packet = Bridge.ToBridge.new_message()
       request = packet.init("walletManager").init("unlockControlHeader")
       request.walletPath = walletPath
-      request.callbackId = callbackId
+      request.promptId = promptId
       self.send(packet, callback=callbackFunc)
 
    ####
@@ -934,6 +904,42 @@ class WalletManagerWrapper(ProtoWrapper):
          capnId.walletId = ids[i][0]
          capnId.accountId = ids[i][1]
       self.send(packet, needsReply=False)
+
+   ####
+   def getTxsByHash(self, hashVals: list[bytes]):
+      packet = Bridge.ToBridge.new_message()
+      packet.init("walletManager")
+      packet.walletManager.init("getTxsByHash", len(hashVals))
+      for i, hashVal in enumerate(hashVals):
+         if not hashVal:
+            LOGWARN("trying to fetch tx by empty hash")
+            continue
+         packet.walletManager.getTxsByHash[i] = hashVal
+
+      fut = self.send(packet)
+      reply = fut.getVal(nothrow=True)
+      if reply.success == False:
+         raise BridgeError(f"getTxsByHash failed: {reply.error}")
+
+      #txs not found are left out, Transaction.getTxsByHash keys the
+      #rest by the hash of each raw tx
+      return reply.walletManager.getTxsByHash
+
+   ####
+   def getBlockTimeByHeight(self, height):
+      if height in self.blockTimeByHeightCache:
+         return self.blockTimeByHeightCache[height]
+
+      packet = Bridge.ToBridge.new_message()
+      packet.init("walletManager").getBlockTimeByHeight = height
+      fut = self.send(packet)
+      reply = fut.getVal()
+      blockTime = reply.walletManager.getBlockTimeByHeight
+
+      if blockTime == 2**32 - 1:
+         raise BridgeError("invalid block time")
+      self.blockTimeByHeightCache[height] = blockTime
+      return blockTime
 
 ################################################################################
 class BridgeWalletWrapper(ProtoWrapper):
@@ -981,7 +987,7 @@ class BridgeWalletWrapper(ProtoWrapper):
       method = packet.wallet.init("extendAddressPool")
       method.count = count
       method.isNew = isNew
-      method.callbackId = progressId
+      method.promptId = progressId
       self.send(packet, callback=callback)
 
    ####
@@ -990,7 +996,7 @@ class BridgeWalletWrapper(ProtoWrapper):
       packet = self._getPacket()
       req = packet.wallet.init("createBackupString")
       if serverPushObj:
-         req.private = serverPushObj.callbackId
+         req.private = serverPushObj.promptId
       else:
          req.public = None
       self.send(packet, callback=callbackFunc)
@@ -1117,10 +1123,10 @@ class BridgeWalletWrapper(ProtoWrapper):
 
    ####
    def changePassphrase(self, isPriv: bool,
-      callbackId: str, callback: callable):
+      promptId: str, callback: callable):
       packet = self._getPacket()
       changeRequest = packet.wallet.init('changePassphrase')
-      changeRequest.callbackId = callbackId
+      changeRequest.promptId = promptId
       if isPriv:
          changeRequest.private = None
       else:
@@ -1144,7 +1150,7 @@ class BridgeWalletWrapper(ProtoWrapper):
       if publicOnly:
          exportReq.publicDataOnly = None
       else:
-         exportReq.withPrivateKeys = unlockHandler.callbackId
+         exportReq.withPrivateKeys = unlockHandler.promptId
       self.send(packet, callback=callback)
 
    ####
@@ -1527,7 +1533,7 @@ class BridgeSigner(ProtoWrapper):
       packet.signer.fromTxSigCollect = txSigCollect
 
       fut = self.send(packet)
-      reply = fut.getVal()
+      reply = fut.getVal(nothrow=True)
       if reply.success == False:
          raise BridgeSignerError(
             f"[fromTxSigCollect] failed with error: {reply.error}")
@@ -1547,7 +1553,7 @@ class BridgeSigner(ProtoWrapper):
       packet = self._getPacket()
       method = packet.signer.init("signTx")
       method.walletId = wltId
-      method.callbackId = serverPushObj.callbackId
+      method.promptId = serverPushObj.promptId
       self.send(packet, callback=callbackFunc, cbArgs=callbackArgs)
 
    #############################################################################
@@ -1596,7 +1602,7 @@ class BridgeSigner(ProtoWrapper):
       packet.signer.canLegacySerialize = None
 
       fut = self.send(packet)
-      reply = fut.getVal()
+      reply = fut.getVal(nothrow=True)
       return reply.success
 
 ################################################################################
@@ -1619,7 +1625,7 @@ class ArmoryBridge(object):
    #############################################################################
    def send(self, msg, needsReply=True, callback=None, cbArgs=[],
       msgType=BRIDGE_CLIENT_HEADER):
-      self.bridgeSocket.sendToBridgeProto(msg,
+      return self.bridgeSocket.sendToBridgeProto(msg,
          needsReply, callback, cbArgs, msgType)
 
    #############################################################################
@@ -1649,42 +1655,42 @@ class CallbackWrapper(object):
       callbackThread.start()
 
 ################################################################################
-class ServerPush(ProtoWrapper):
-   def __init__(self, callbackId=None):
+class BridgePrompt(ProtoWrapper):
+   def __init__(self, promptId=None):
       super().__init__(TheBridge.bridgeSocket)
 
-      if not callbackId:
-         self.callbackId = base64.b16encode(os.urandom(10)).decode('utf-8')
+      if not promptId:
+         self.promptId = base64.b16encode(os.urandom(10)).decode('utf-8')
       else:
-         self.callbackId = callbackId
-      self.bridgeSocket.setCallback(self.callbackId, self)
+         self.promptId = promptId
+      self.bridgeSocket.setPrompt(self.promptId, self)
 
-      self.refId = 0
+      self.replyId = 0
       self.packet = None
 
    def __del__(self):
-      self.bridgeSocket.unsetCallback(self.callbackId)
+      self.bridgeSocket.clearPrompt(self.promptId)
 
    def parseProtoPacket(self, protoPacket):
       raise Exception("override me")
 
    def process(self, protoPacket):
-      self.refId = protoPacket.counter
+      self.replyId = protoPacket.replyId
       self.parseProtoPacket(protoPacket)
 
    def getNewPacket(self):
       self.packet = Bridge.ToBridge.new_message()
-      notif = self.packet.init('notification')
-      notif.counter = self.refId
-      self.refId = 0
-      return self.packet.notification
+      promptReply = self.packet.init('prompt')
+      promptReply.replyId = self.replyId
+      self.replyId = 0
+      return self.packet.prompt
 
    def reply(self):
       self.send(self.packet, needsReply=False)
       self.packet = None
 
 ################################################################################
-class PeersDbCallback(ServerPush):
+class PeersDbCallback(BridgePrompt):
    """
    Callback handler for loadPeersDb operations.
 
@@ -1692,9 +1698,9 @@ class PeersDbCallback(ServerPush):
    - unlockRequest: Peers DB is encrypted, needs passphrase
    - setPassphrase: New container being created, needs passphrase setup
    """
-   def __init__(self, callbackId: str, onUnlockRequest: callable,
+   def __init__(self, promptId: str, onUnlockRequest: callable,
       onSetPassphrase: callable, onSuccess: callable):
-      super().__init__(callbackId)
+      super().__init__(promptId)
       self.onUnlockRequest = onUnlockRequest
       self.onSetPassphrase = onSetPassphrase
       self.onSuccess = onSuccess
@@ -1717,18 +1723,18 @@ class PeersDbCallback(ServerPush):
 
    def replyUnlock(self, passphrase: str, success: bool = True):
       """Reply to an unlockRequest with the passphrase."""
-      notif = self.getNewPacket()
-      notif.success = success
-      notif.unlockRequest = passphrase
+      promptReply = self.getNewPacket()
+      promptReply.success = success
+      promptReply.unlockRequest = passphrase
       self.reply()
 
    def replySetPassphrase(self,
       passphrase: str, kdfTargetMs: int = 0,
       kdfTargetMB: int = 0, reuseKdf: bool = False,
       success: bool = True):
-      notif = self.getNewPacket()
-      notif.success = success
-      reply = notif.init("setPassphrase")
+      promptReply = self.getNewPacket()
+      promptReply.success = success
+      reply = promptReply.init("setPassphrase")
       reply.passphrase = passphrase
       if reuseKdf:
          reply.reuseKdf = True
@@ -1739,15 +1745,15 @@ class PeersDbCallback(ServerPush):
       self.reply()
 
 ################################################################################
-class ServerKeyCallback(ServerPush):
+class ServerKeyCallback(BridgePrompt):
    """
    Callback handler for connectToIp server key presentation.
 
    Handles:
    - presentPubkey: Server presenting its public key for user approval
    """
-   def __init__(self, callbackId: str, onPresentPubkey: callable):
-      super().__init__(callbackId)
+   def __init__(self, promptId: str, onPresentPubkey: callable):
+      super().__init__(promptId)
       self.onPresentPubkey = onPresentPubkey
 
    def parseProtoPacket(self, protoPacket):
@@ -1759,9 +1765,9 @@ class ServerKeyCallback(ServerPush):
 
    def replyAck(self, accept: bool = True):
       """Reply to server key presentation (ack/nack)."""
-      notif = self.getNewPacket()
-      notif.success = accept
-      notif.presentPubkey = None
+      promptReply = self.getNewPacket()
+      promptReply.success = accept
+      promptReply.presentPubkey = None
       self.reply()
 
 ####

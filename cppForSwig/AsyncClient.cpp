@@ -14,6 +14,7 @@
 #include <Utils/ArmoryErrors.h>
 #include <BlockchainDatabase/txio.h>
 #include <Network/WebSocketMessage.h>
+#include <Node/Status.h>
 
 #include <capnp/message.h>
 #include <capnp/serialize.h>
@@ -70,45 +71,37 @@ namespace {
    }
 
    // deser helpers
-   std::map<unsigned, DBClientClasses::FeeEstimateStruct> capnToFeeSchedules(
+   Node::FeeSchedule capnToFeeSchedules(
       capnp::List<Codec::Types::FeeSchedule, capnp::Kind::STRUCT>::Reader fees)
    {
-      //      FeeEstimateStruct(float val, bool isSmart, const std::string& error) :
-      std::map<unsigned, DBClientClasses::FeeEstimateStruct> result;
+      Node::FeeSchedule result;
       for (auto fee : fees) {
-         result.emplace(fee.getTarget(), DBClientClasses::FeeEstimateStruct{
-            fee.getFeeByte(), fee.getSmartFee(), {}});
+         result.estimates.emplace(fee.getTarget(), Node::FeeEstimate{
+            fee.getSmartFee(), fee.getFeeByte(), {}});
       }
       return result;
    }
 
-   std::shared_ptr<DBClientClasses::NodeStatus> capnToNodeStatus(
+   Node::Status capnToNodeStatus(
       Codec::Types::NodeStatus::Reader nodeStatus)
    {
       if (nodeStatus.hasChain()) {
          auto chainCapn = nodeStatus.getChain();
-         DBClientClasses::NodeChainStatus ncs(
+         Node::ChainStatus ncs{
             Node::ChainState(chainCapn.getChainState()),
-            chainCapn.getBlockSpeed(), chainCapn.getProgress(),
+            chainCapn.getProgress(), chainCapn.getBlockSpeed(),
             chainCapn.getEta(), chainCapn.getBlocksLeft()
-         );
+         };
 
-         auto result = std::make_shared<DBClientClasses::NodeStatus>(
+         return Node::Status{
             Node::NodeState(nodeStatus.getNode()),
             Node::RpcState(nodeStatus.getRpc()),
-            nodeStatus.getIsSW(), ncs
-         );
-
-         return result;
+            ncs, nodeStatus.getIsSW()};
       } else {
-         DBClientClasses::NodeChainStatus ncs;
-         auto result = std::make_shared<DBClientClasses::NodeStatus>(
+         return Node::Status{
             Node::NodeState(nodeStatus.getNode()),
             Node::RpcState(nodeStatus.getRpc()),
-            nodeStatus.getIsSW(), ncs
-         );
-
-         return result;
+            {}, nodeStatus.getIsSW()};
       }
    }
 
@@ -124,6 +117,7 @@ namespace {
             txObj->setTxKey(capnTx.getKey());
             txObj->setChainedZC(capnTx.getIsChainedZc());
             txObj->setRBF(capnTx.getIsRbf());
+            txObj->setTxTime(capnTx.getTxTime());
             result.emplace(txObj->getThisHash(), std::move(txObj));
          } catch (const BtcUtils::BlockDeserializingException&) {}
       }
@@ -143,6 +137,7 @@ namespace {
             txObj.setTxKey(capnTx.getKey());
             txObj.setChainedZC(capnTx.getIsChainedZc());
             txObj.setRBF(capnTx.getIsRbf());
+            txObj.setTxTime(capnTx.getTxTime());
          } catch (const BtcUtils::BlockDeserializingException&) {}
       }
       return result;
@@ -212,6 +207,14 @@ bool BlockDataViewer::connectToRemote()
    return sock_->connectToRemote();
 }
 
+const std::string& BlockDataViewer::getSocketName() const
+{
+   if (sock_ == nullptr) {
+      throw std::runtime_error("null socket");
+   }
+   return sock_->name();
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 void BlockDataViewer::addPublicKey(const SecureBinaryData& pubkey, bool oneWay)
 {
@@ -227,9 +230,9 @@ void BlockDataViewer::addPublicKey(const SecureBinaryData& pubkey, bool oneWay)
 
 ///////////////////////////////////////////////////////////////////////////////
 std::shared_ptr<BlockDataViewer> BlockDataViewer::getNewBDV(
-   const std::string& addr, const std::string& port,
+   const std::string& addr, port_t port,
    std::shared_ptr<NetworkPeers::ClientStore> peers, bool oneWayAuth,
-   std::shared_ptr<RemoteCallback> callbackPtr)
+   std::shared_ptr<ServerPushHandler> callbackPtr)
 {
    //create socket object
    auto sockptr = std::make_shared<WebSocketClient>(
@@ -241,7 +244,6 @@ std::shared_ptr<BlockDataViewer> BlockDataViewer::getNewBDV(
    //create shared_ptr of bdv object
    std::shared_ptr<BlockDataViewer> bdvSharedPtr;
    bdvSharedPtr.reset(bdvPtr);
-
    return bdvSharedPtr;
 }
 
@@ -292,10 +294,11 @@ void BlockDataViewer::registerWithDB(const std::string& magicWord)
 ///////////////////////////////////////////////////////////////////////////////
 void BlockDataViewer::unregisterFromDB()
 {
-   if (sock_ == nullptr) {
+   auto wsSock = std::dynamic_pointer_cast<WebSocketClient>(sock_);
+   if (wsSock == nullptr) {
       return;
    }
-   sock_.reset();
+   wsSock->shutdown();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -365,8 +368,8 @@ void BlockDataViewer::broadcastZC(const std::vector<BinaryData>& rawTxVec)
    capnp::MallocMessageBuilder message;
    auto payload = message.initRoot<Codec::BDV::Request>();
 
-   auto staticRequest = payload.initStatic();
-   auto txList = staticRequest.initBroadcast(rawTxVec.size());
+   auto chainRequest = payload.initChain();
+   auto txList = chainRequest.initBroadcast(rawTxVec.size());
 
    unsigned i=0;
    for (auto& rawTx : rawTxVec) {
@@ -390,8 +393,8 @@ void BlockDataViewer::broadcastThroughRPC(const BinaryData& rawTx)
    capnp::MallocMessageBuilder message;
    auto payload = message.initRoot<Codec::BDV::Request>();
 
-   auto staticRequest = payload.initStatic();
-   staticRequest.setRpcBroadcast(
+   auto chainRequest = payload.initChain();
+   chainRequest.setRpcBroadcast(
       capnp::Data::Builder((uint8_t*)rawTx.getPtr(), rawTx.getSize()));
 
    //serialize and add to payload
@@ -453,6 +456,7 @@ void BlockDataViewer::getTxios(uint32_t from,
                   capnTxio.getTxOut(), capnTxio.getAmount(),
                   scrAddr, capnTxio.getTxIn()};
 
+               txio.setTxTime(capnTxio.getTxTime());
                txio.setRBF(capnTxio.getRbf());
                txio.setChained(capnTxio.getChained());
                txios.emplace_back(std::move(txio));
@@ -570,7 +574,7 @@ void BlockDataViewer::getTxsByKey(const std::set<Types::TxKey>& txkeys,
                   "expected GetTxByHash reply", WRONG_REPLY_TYPE);
             }
 
-            //convert to utxo vector and fire callback
+            //convert to tx vector and fire callback
             auto txns = bdvReply.getGetTxsByKey();
             auto result = capnToTxVec(txns);
             callback(ReturnMessage<std::vector<Tx>>(result));
@@ -586,7 +590,7 @@ void BlockDataViewer::getTxsByKey(const std::set<Types::TxKey>& txkeys,
 
 ///////////////////////////////////////////////////////////////////////////////
 void BlockDataViewer::getNodeStatus(std::function<
-   void(ReturnMessage<std::shared_ptr<DBClientClasses::NodeStatus>>)> callback)
+   void(ReturnMessage<Node::Status>)> callback)
 {
    //create capnp request
    capnp::MallocMessageBuilder message;
@@ -624,14 +628,12 @@ void BlockDataViewer::getNodeStatus(std::function<
                   "expected GetNodeStatus reply", WRONG_REPLY_TYPE);
             }
 
-            //convert to header
+            //convert to node status
             auto result = capnToNodeStatus(staticReply.getGetNodeStatus());
-            callback(ReturnMessage<std::shared_ptr<
-               DBClientClasses::NodeStatus>>(result));
+            callback(ReturnMessage<Node::Status>{result});
          } catch (ClientMessageError& e) {
             //something went wrong, set error message and fire callback
-            callback(ReturnMessage<std::shared_ptr<
-               DBClientClasses::NodeStatus>>(e));
+            callback(ReturnMessage<Node::Status>{e});
          }
       });
 
@@ -641,15 +643,14 @@ void BlockDataViewer::getNodeStatus(std::function<
 
 ///////////////////////////////////////////////////////////////////////////////
 void BlockDataViewer::getFeeSchedule(const std::string& strategy,
-   std::function<void(ReturnMessage<
-      std::map<unsigned, DBClientClasses::FeeEstimateStruct>>)> callback)
+   std::function<void(ReturnMessage<Node::FeeSchedule>)> callback)
 {
    //create capnp request
    capnp::MallocMessageBuilder message;
    auto payload = message.initRoot<Codec::BDV::Request>();
 
-   auto staticRequest = payload.initStatic();
-   staticRequest.setGetFeeSchedule(strategy);
+   auto chainRequest = payload.initChain();
+   chainRequest.setGetFeeSchedule(strategy);
 
    //serialize and add to payload
    auto write_payload = toWritePayload(message);
@@ -670,24 +671,22 @@ void BlockDataViewer::getFeeSchedule(const std::string& strategy,
                throw ClientMessageError(reply.getError(), -1);
             }
 
-            if (!reply.isStatic()) {
-               throw ClientMessageError("expected static reply", WRONG_REPLY_CLASS);
+            if (!reply.isChain()) {
+               throw ClientMessageError("expected chain reply", WRONG_REPLY_CLASS);
             }
 
-            auto staticReply = reply.getStatic();
-            if (!staticReply.isGetFeeSchedule()) {
+            auto chainReply = reply.getChain();
+            if (!chainReply.isGetFeeSchedule()) {
                throw ClientMessageError(
                   "expected GetFeeSchedule reply", WRONG_REPLY_TYPE);
             }
 
             //convert to header
-            auto result = capnToFeeSchedules(staticReply.getGetFeeSchedule());
-            callback(ReturnMessage<std::map<
-               unsigned, DBClientClasses::FeeEstimateStruct>>(result));
+            auto result = capnToFeeSchedules(chainReply.getGetFeeSchedule());
+            callback(ReturnMessage<Node::FeeSchedule>(result));
          } catch (ClientMessageError& e) {
             //something went wrong, set error message and fire callback
-            callback(ReturnMessage<std::map<
-               unsigned, DBClientClasses::FeeEstimateStruct>>(e));
+            callback(ReturnMessage<Node::FeeSchedule>(e));
          }
       });
 
@@ -695,7 +694,7 @@ void BlockDataViewer::getFeeSchedule(const std::string& strategy,
    sock_->pushPayload(std::move(write_payload), read_payload);
 }
 
-///////////////////////////////////////////////////////////////////////////////
+////////
 void BlockDataViewer::setCheckServerKeyPromptLambda(
    const std::function<bool(const BinaryData&)>& lbd)
 {
@@ -704,6 +703,15 @@ void BlockDataViewer::setCheckServerKeyPromptLambda(
       return;
    }
    wsSock->setPubkeyPromptLambda(lbd);
+}
+
+bool BlockDataViewer::valid1WayServerKey() const
+{
+   auto wsSock = std::dynamic_pointer_cast<WebSocketClient>(sock_);
+   if (wsSock == nullptr) {
+      return false;
+   }
+   return wsSock->valid1WayServerKey();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -782,6 +790,14 @@ void AsyncClient::BtcWallet::unregisterAddresses(
 ///////////////////////////////////////////////////////////////////////////////
 void AsyncClient::BtcWallet::unregister()
 {
+   /*
+   This sends an empty address set, so the db keeps tracking the wallet's
+   addresses, in its ScrAddrFilter and in this bdv's filter. That is fine:
+   the ScrAddrFilter is kept append only, keeping addresses is cheap while
+   resyncing ones that were dropped for a while can take a rescan. The bdv's filter stays larger than the bridge's, and the bridge
+   filters txios and zc notifications again with its own filters. Clearing
+   the db side bdv filter would be cleaner, but isn't required.
+   */
    unregisterAddresses({});
 }
 
@@ -803,8 +819,8 @@ void AsyncClient::Blockchain::getHeadersByHeight(
    capnp::MallocMessageBuilder message;
    auto payload = message.initRoot<Codec::BDV::Request>();
 
-   auto staticRequest = payload.initStatic();
-   auto getHeaders = staticRequest.initGetHeadersByHeight(heights.size());
+   auto chainRequest = payload.initChain();
+   auto getHeaders = chainRequest.initGetHeadersByHeight(heights.size());
    unsigned i = 0;
    for (const auto& height : heights) {
       getHeaders.set(i++, height);
@@ -829,18 +845,18 @@ void AsyncClient::Blockchain::getHeadersByHeight(
                throw ClientMessageError(reply.getError(), -1);
             }
 
-            if (!reply.isStatic()) {
-               throw ClientMessageError("expected static reply", WRONG_REPLY_CLASS);
+            if (!reply.isChain()) {
+               throw ClientMessageError("expected chain reply", WRONG_REPLY_CLASS);
             }
 
-            auto staticReply = reply.getStatic();
-            if (!staticReply.isGetHeadersByHeight()) {
+            auto chainReply = reply.getChain();
+            if (!chainReply.isGetHeadersByHeight()) {
                throw ClientMessageError(
                   "expected getHeadersByHeight reply", WRONG_REPLY_TYPE);
             }
 
             //convert to header
-            auto result = capnToHeaderVec(staticReply.getGetHeadersByHeight());
+            auto result = capnToHeaderVec(chainReply.getGetHeadersByHeight());
             callback(ReturnMessage<HeaderVec>(std::move(result)));
          } catch (ClientMessageError& e) {
             //something went wrong, set error message and fire callback
@@ -860,8 +876,8 @@ void AsyncClient::Blockchain::getHeadersById(
    capnp::MallocMessageBuilder message;
    auto payload = message.initRoot<Codec::BDV::Request>();
 
-   auto staticRequest = payload.initStatic();
-   auto getHeaders = staticRequest.initGetHeadersById(blockIds.size());
+   auto chainRequest = payload.initChain();
+   auto getHeaders = chainRequest.initGetHeadersById(blockIds.size());
    unsigned i = 0;
    for (const auto& blockId : blockIds) {
       getHeaders.set(i++, blockId);
@@ -886,18 +902,18 @@ void AsyncClient::Blockchain::getHeadersById(
                throw ClientMessageError(reply.getError(), -1);
             }
 
-            if (!reply.isStatic()) {
-               throw ClientMessageError("expected static reply", WRONG_REPLY_CLASS);
+            if (!reply.isChain()) {
+               throw ClientMessageError("expected chain reply", WRONG_REPLY_CLASS);
             }
 
-            auto staticReply = reply.getStatic();
-            if (!staticReply.isGetHeadersById()) {
+            auto chainReply = reply.getChain();
+            if (!chainReply.isGetHeadersById()) {
                throw ClientMessageError(
                   "expected getHeadersById reply", WRONG_REPLY_TYPE);
             }
 
             //convert to header
-            auto result = capnToHeaderVec(staticReply.getGetHeadersById());
+            auto result = capnToHeaderVec(chainReply.getGetHeadersById());
             callback(ReturnMessage<HeaderVec>(std::move(result)));
          } catch (ClientMessageError& e) {
             //something went wrong, set error message and fire callback

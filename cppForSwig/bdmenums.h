@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <climits>
+
 #define NODE_PORT_MAINNET 8333
 #define NODE_PORT_TESTNET 18333
 #define NODE_PORT_REGTEST 18444
@@ -31,34 +33,8 @@ enum class BDMState : int
 {
    Uninitialized,
    Initializing,
-   Ready
-};
-
-enum BDMPhase
-{
-   BDMPhase_DBHeaders = 1,
-   BDMPhase_OrganizingChain,
-   BDMPhase_BlockHeaders,
-   BDMPhase_BlockData,
-   BDMPhase_Rescan,
-   BDMPhase_Balance,
-   BDMPhase_SearchHashes,
-   BDMPhase_ResolveHashes,
-   BDMPhase_Completed
-};
-
-enum BDMAction
-{
-   BDMAction_Ready=1,
-   BDMAction_Registered,
-   BDMAction_NewBlock,
-   BDMAction_ZC,
-   BDMAction_InvalidatedZC,
-   BDMAction_Refresh,
-   BDMAction_Exited,
-   BDMAction_ErrorMsg,
-   BDMAction_NodeStatus,
-   BDMAction_BDV_Error
+   Ready,
+   InitializationFailed
 };
 
 enum class ARMORY_DB_TYPE : int
@@ -98,6 +74,7 @@ enum BDV_Action
    BDV_ZC,
    BDV_Error,
    BDV_Progress,
+   BDV_UpdateNodeStatus,
    BDV_NodeStatus,
    BDV_Refresh
 };

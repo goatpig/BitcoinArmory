@@ -1,14 +1,14 @@
-##############################################################################
-#                                                                            #
-# Copyright (C) 2011-2015, Armory Technologies, Inc.                         #
-# Distributed under the GNU Affero General Public License (AGPL v3)          #
-# See LICENSE or http://www.gnu.org/licenses/agpl.html                       #
-#                                                                            #
-# Copyright (C) 2016-2024, goatpig                                           #
-#  Distributed under the MIT license                                         #
-#  See LICENSE-MIT or https://opensource.org/licenses/MIT                    #
-#                                                                            #
-##############################################################################
+################################################################################
+#                                                                              #
+# Copyright (C) 2011-2015, Armory Technologies, Inc.                           #
+# Distributed under the GNU Affero General Public License (AGPL v3)            #
+# See LICENSE or http://www.gnu.org/licenses/agpl.html                         #
+#                                                                              #
+# Copyright (C) 2016-2024, goatpig                                             #
+#  Distributed under the MIT license                                           #
+#  See LICENSE-MIT or https://opensource.org/licenses/MIT                      #
+#                                                                              #
+################################################################################
 
 from qtpy import QtCore, QtGui, QtWidgets
 
@@ -23,11 +23,10 @@ from armoryengine.AddressUtils import addrStr_to_hash160, \
 
 from armoryengine.BDM import TheBDM, BDM_BLOCKCHAIN_READY
 from armoryengine.Transaction import UnsignedTransaction, \
-   determineSentToSelfAmt, PyTx, getTxInScriptType, getTxOutScriptType, \
-   TxInExtractAddrStrIfAvail
+   determineSentToSelfAmt, getTxInScriptType, getTxOutScriptType, \
+   TxInExtractAddrStrIfAvail, getTxsByHash
 from armoryengine.Block import PyBlockHeader
 from armoryengine.Script import convertScriptToOpStrings
-from armoryengine.CppBridge import TheBridge
 from armoryengine.Settings import TheSettings
 
 from armorymodels import TxInDispModel, TxOutDispModel, TXINCOLS, TXOUTCOLS
@@ -143,7 +142,6 @@ class DlgDisplayTxIn(ArmoryDialog):
       w,h = tightSizeNChar(edtBrowse, 100)
       self.setMinimumWidth(max(w, 500))
       self.setMinimumHeight(max(20*h, 400))
-
 
 ################################################################################
 class DlgDisplayTxOut(ArmoryDialog):
@@ -870,11 +868,11 @@ class DlgDispTxInfo(ArmoryDialog):
       if action == actMoreInfo:
          self.showTxInDialog()
       if action == actCopyWltID:
-         s = str(self.txInView.model().index(idx.row(), TXINCOLS.WltID).data().toString())
+         s = self.txInView.model().index(idx.row(), TXINCOLS.WltID).data()
       elif action == actCopySender:
-         s = str(self.txInView.model().index(idx.row(), TXINCOLS.Sender).data().toString())
+         s = self.txInView.model().index(idx.row(), TXINCOLS.Sender).data()
       elif action == actCopyAmount:
-         s = str(self.txInView.model().index(idx.row(), TXINCOLS.Btc).data().toString())
+         s = self.txInView.model().index(idx.row(), TXINCOLS.Btc).data()
       #elif dev and action == actCopyOutPt:
          #s1 = str(self.txInView.model().index(idx.row(), TXINCOLS.OutPt).data().toString())
          #s2 = str(self.txInView.model().index(idx.row(), TXINCOLS.OutIdx).data().toString())
@@ -886,7 +884,7 @@ class DlgDispTxInfo(ArmoryDialog):
 
       clipb = QtWidgets.QApplication.clipboard()
       clipb.clear()
-      clipb.setText(s.strip())
+      clipb.setText(str(s).strip())
 
    #############################################################################
    def showContextMenuTxOut(self, pos):
@@ -903,13 +901,13 @@ class DlgDispTxInfo(ArmoryDialog):
       action = menu.exec_(QtGui.QCursor.pos())
 
       if action == actCopyWltID:
-         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.WltID).data().toString()
+         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.WltID).data()
       elif action == actCopyRecip:
-         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.AddrStr).data().toString()
+         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.AddrStr).data()
       elif action == actCopyAmount:
-         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.Btc).data().toString()
+         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.Btc).data()
       elif dev and action == actCopyScript:
-         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.Script).data().toString()
+         s = self.txOutView.model().index(idx.row(), TXOUTCOLS.Script).data()
       else:
          return
 
@@ -938,7 +936,7 @@ def extractTxInfo(pytx, rcvTime=None):
    for i in range(pytx.getNumTxIn()):
       txin = pytx.getTxIn(i)
       hashesToFetch.append(txin.getOutPoint().txHash)
-   txns = TheBridge.service.getTxsByHash(hashesToFetch)
+   txns = getTxsByHash(hashesToFetch)
    if txHash in txns:
       txProto = txns[txHash]
       timestamp = txProto.timestamp
@@ -950,7 +948,7 @@ def extractTxInfo(pytx, rcvTime=None):
          txIdx = txProto.txIndex
          txSize = pytx.getSize()
       else:
-         if timestamp == None:
+         if timestamp == None or timestamp >= UINT32_MAX:
             txTime = 'Unknown'
          elif timestamp == -1:
             txTime = '[[Not broadcast yet]]'
@@ -969,14 +967,17 @@ def extractTxInfo(pytx, rcvTime=None):
          prevTxIndex = txin.getOutPoint().txOutIndex
          if prevTxHash in txns:
             prevTxProto = txns[prevTxHash]
-            prevTx = PyTx().unserialize(prevTxProto.body.raw)
+            prevTx = prevTxProto.pytx
             prevTxOut = prevTx.getTxOut(prevTxIndex)
             txinFromList[-1].append(prevTxOut.getScrAddressStr())
             txinFromList[-1].append(prevTxOut.getValue())
             if prevTx.isInitialized():
-               txinFromList[-1].append(prevTxProto.height)
+               #UINT32_MAX: no known block (zc, unpooled, uncached header)
+               prevHeight = prevTxProto.height
+               txinFromList[-1].append(
+                  prevHeight if prevHeight < UINT32_MAX else '')
                txinFromList[-1].append(prevTxHash)
-               txinFromList[-1].append(prevTxProto.txIndex)
+               txinFromList[-1].append(prevTxIndex)
                txinFromList[-1].append(prevTxOut.getScript())
             else:
                LOGERROR('How did we get a bad parent pointer? (extractTxInfo)')

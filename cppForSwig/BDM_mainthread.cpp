@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -14,23 +14,17 @@
 #include "BDM_mainthread.h"
 #include <Utils/ArmoryConfig.h>
 #include <BlockchainDatabase/BlockUtils.h>
-#include <BlockchainDatabase/BlockObj.h>
 #include <ZeroConf/Parser.h>
-
 #include <Node/BitcoinP2P.h>
+#include <Node/RPC.h>
 #include "BDV_Notification.h"
 
-using namespace Armory::Config;
-
-BDM_CallBack::~BDM_CallBack()
-{}
+using namespace Armory;
 
 BlockDataManagerThread::BlockDataManagerThread()
 {
    pimpl = std::make_unique<BlockDataManagerThreadImpl>();
-   pimpl->bdm = std::make_shared<BlockDataManager>([this]()->bool{
-      return this->shutdown();
-   });
+   pimpl->bdm = std::make_shared<BlockDataManager>();
 }
 
 BlockDataManagerThread::~BlockDataManagerThread()
@@ -49,7 +43,8 @@ void BlockDataManagerThread::start(BdmInitMode mode)
 {
    pimpl->mode = mode;
    pimpl->run = true;
-   pimpl->tID = std::thread(thrun, this);
+   pimpl->bdm->isReadyFuture = pimpl->readyPromise.get_future();
+   pimpl->tID = std::thread([this](){ this->run(); });
 }
 
 std::shared_ptr<BlockDataManager> BlockDataManagerThread::bdm()
@@ -64,16 +59,8 @@ bool BlockDataManagerThread::shutdown()
    }
    if (pimpl->run) {
       pimpl->run = false;
-
-      auto shutdownLbd = [bdmPtr=pimpl->bdm]()
-      {
-         bdmPtr->shutdown();
-         bdmPtr->cleanup();
-      };
-      std::thread shutdownThr(shutdownLbd);
-      if (shutdownThr.joinable()) {
-         shutdownThr.join();
-      }
+      pimpl->bdm->shutdown();
+      pimpl->bdm->cleanup();
    }
 
    join();
@@ -88,96 +75,29 @@ void BlockDataManagerThread::join()
 }
 
 void BlockDataManagerThread::run()
-try {
+{
    const auto bdm = this->bdm();
-   try {
-      if (bdm->hasException()) {
-         std::rethrow_exception(bdm->getException());
-      }
-      bdm->openDatabase();
-   } catch (const std::exception& e) {
-      LOGERR << "error during bdm init: " << e.what();
-      return;
-   }
 
-   std::promise<bool> isReadyPromise;
-   bdm->isReadyFuture = isReadyPromise.get_future();
-
-   auto updateNodeStatusLambda = [bdm]()->void
+   //node status notif callback
+   auto updateNodeStatusLambda = [queue=bdm->notificationQueue]()
    {
       try {
-         auto nodeStatus = bdm->getNodeStatus();
-         auto notifPtr = std::make_unique<BDV_Notification_NodeStatus>(
-            std::move(nodeStatus));
-         bdm->notificationStack.push_back(std::move(notifPtr));
+         auto notifPtr = std::make_unique<BDV_Notification_UpdateNodeStatus>();
+         queue->push_back(std::move(notifPtr));
       } catch (const std::exception& e) {
          LOGERR << "Can't get node status: " << e.what();
       }
    };
 
-   //connect to node as async, no need to wait for a succesful connection
-   //to init the DB
-   bdm->processNode->connectToNode(true);
-   bdm->watchNode->connectToNode(true);
-
-   //if RPC is running, wait on node init
-   try {
-      LOGINFO << "Waiting on node sync";
-      bdm->nodeRPC->waitOnChainSync(
-         updateNodeStatusLambda,
-         DBSettings::automatedNode()
-      );
-   } catch (const std::exception& e) {
-      LOGINFO << "Error occured while querying the RPC for sync status";
-      LOGINFO << "Message: " << e.what();
-   }
-
-   const auto loadProgress
-      = [&](BDMPhase phase, double prog, unsigned time, unsigned numericProgress)
+   //new block parsing helper
+   auto updateChainLambda = [bdm]()
    {
-      //pass empty walletID for main build&scan calls
-      auto notifPtr = std::make_unique<BDV_Notification_Progress>(
-         phase, prog, time, numericProgress,
-         std::vector<std::string>{}
-      );
-      bdm->notificationStack.push_back(std::move(notifPtr));
-   };
-
-   if (NetworkSettings::ephemeralPeers()) {
-      //this is an automated db instance, wait on the master's signal
-      //to start the db scan
-      LOGINFO << "waiting on start signal from master";
-      if (!bdm->waitOnStartSignal()) {
-         LOGINFO << "master signaled to shutdown";
-         return;
-      }
-      LOGINFO << "master signaled to start scanning";
-   }
-
-   if (!bdm->doInitialSyncOnLoad(pimpl->mode, loadProgress)) {
-      //db init failed, exit
-      return;
-   }
-
-   if (!DBSettings::checkChain()) {
-      if (DBSettings::enableZC()) {
-         bdm->enableZeroConf(DBSettings::clearMempool());
-      }
-   }
-   isReadyPromise.set_value(true);
-
-   if (DBSettings::checkChain()) {
-      return;
-   }
-
-   auto updateChainLambda = [bdm, this]()->void
-   {
-      LOGINFO << "readBlkFileUpdate";
+      LOGDEBUG << "readBlkFileUpdate";
       auto reorgState = bdm->readBlkFileUpdate();
       if (reorgState.hasNewTop) {
          //purge zc container
-         std::shared_ptr<Armory::ZeroConf::ZcPurgePacket> purgePacket = nullptr;
-         if (DBSettings::enableZC()) {
+         std::shared_ptr<ZeroConf::ZcPurgePacket> purgePacket = nullptr;
+         if (Config::DBSettings::enableZC()) {
             auto purgeFuture = bdm->zeroConfCont()->pushNewBlockNotification(
                reorgState);
             purgePacket = purgeFuture.get();
@@ -187,74 +107,200 @@ try {
          auto notifPtr = std::make_unique<BDV_Notification_NewBlock>(
             std::move(reorgState), purgePacket);
          bdm->triggerOneTimeHooks(notifPtr.get());
-         bdm->notificationStack.push_back(std::move(notifPtr));
+         bdm->notificationQueue->push_back(std::move(notifPtr));
 
-         std::stringstream ss;
-         ss << "found new top!" << std::endl;
-         ss << "  hash: " << reorgState.newTop->getThisHash().toHexStr() << std::endl;
-         ss << "  height: " << reorgState.newTop->getBlockHeight();
-         LOGINFO << ss.str();
+         LOGINFO << std::format("found new top!\n  hash: {}\n  height: {}",
+            reorgState.newTop->getThisHash().toHexStr(),
+            reorgState.newTop->getBlockHeight());
       }
    };
 
-   bdm->processNode->registerNodeStatusCallback(updateNodeStatusLambda);
-   bdm->nodeRPC->registerNodeStatusLambda(updateNodeStatusLambda);
+   //state enum
+   enum class Sequence : int
+   {
+      INIT,
+      WAIT_ON_CHAIN_SYNC,
+      CONNECT_P2P,
+      WAIT_ON_START_SIGNAL,
+      SYNC_DB,
+      ENABLE_ZC,
+      ERROR,
+      //the db is ready in the states from here on
+      BDM_READY,
+      EXIT
+   };
 
-   auto newBlockStack = bdm->processNode->getInvBlockStack();
+   //bdmThread star sequence
+   auto bdmStep = Sequence::INIT;
    while (pimpl->run) {
-      try {
-         //wait on a new block InvEntry, blocking is on
-         auto invVec = newBlockStack->pop_front();
+      switch (bdmStep)
+      {
+         case Sequence::INIT:
+         {
+            try {
+               if (bdm->hasException()) {
+                  std::rethrow_exception(bdm->getException());
+               }
+               bdm->openDatabase();
+            } catch (const std::exception& e) {
+               LOGERR << "error during bdm init: " << e.what();
+               bdmStep = Sequence::ERROR;
+               break;
+            }
 
-         bool hasNewBlocks = true;
-         while (hasNewBlocks) {
-            //check blocks on disk, update chain state accordingly
-            updateChainLambda();
-            hasNewBlocks = false;
+            //connect to node as async, no need to wait for a succesful
+            //connection to init the DB
+            bdmStep = Sequence::WAIT_ON_CHAIN_SYNC;
+            break;
+         }
 
-            while (true) {
-               /*
-               More new blocks may have appeared while we were parsing the
-               current batch. The chain update code will grab as many blocks
-               as it sees in a single call. Therefor, while N new blocks
-               generate N new block notifications, a single call to
-               updateChainLambda would cover them all.
+         case Sequence::WAIT_ON_CHAIN_SYNC:
+         {
+            //try to connect to RPC, wait on chain sync if successful
+            try {
+               LOGINFO << "Waiting on node sync";
+               bdm->nodeRPC->waitOnChainSync(
+                  updateNodeStatusLambda,
+                  Config::DBSettings::automatedNode()
+               );
+            } catch (const std::exception& e) {
+               LOGWARN << "Error occured while querying the RPC for sync status";
+               LOGWARN << "Message: " << e.what();
+            }
 
-               updateChainLambda is an expensive call and it is unnecessary to
-               run it as many times as we have pending new block notifications.
-               The notifications just indicate that updateChainLamda should be
-               ran, not how often. Hence after a run to updateChainLambda, we
-               want to deplete the block notification queue, run
-               updateChainLambda one more time for good measure, and break out
-               of the inner, non blocking queue wait loop once it is empty.
+            bdmStep = Sequence::CONNECT_P2P;
+            break;
+         }
 
-               The outer blocking queue wait will then once again act as the
-               signal to check the chain and deplete the queue
-               */
+         case Sequence::CONNECT_P2P:
+         {
+            bdm->processNode->connectToNode(true);
+            bdm->processNode->registerNodeStatusCallback(
+               updateNodeStatusLambda);
+            bdm->watchNode->connectToNode(true);
 
-               try {
-                  //wait on new block entry, do not block for the inner loop
-                  invVec = move(newBlockStack->pop_front(false));
-                  hasNewBlocks = true;
-               } catch (const Armory::Threading::IsEmpty&) {
+            bdmStep = Sequence::WAIT_ON_START_SIGNAL;
+            break;
+         }
+
+         case Sequence::WAIT_ON_START_SIGNAL:
+         {
+            if (Config::NetworkSettings::ephemeralPeers()) {
+               //this is an automated db instance, wait on the master's signal
+               //to start the db scan
+               LOGINFO << "waiting on start signal from master";
+               if (!bdm->waitOnStartSignal()) {
+                  LOGINFO << "master signaled to shutdown";
+                  bdmStep = Sequence::ERROR;
                   break;
+               } else {
+                  LOGINFO << "master signaled to start operations";
                }
             }
+            bdmStep = Sequence::SYNC_DB;
+            break;
          }
-      } catch (const Armory::Threading::StopBlockingLoop&) {
-         break;
+
+         case Sequence::SYNC_DB:
+         {
+            const auto loadProgress = [queue=bdm->notificationQueue](
+               const BDMProgress::Tick& tick)
+            {
+               //pass empty walletID for main build&scan calls
+               auto notifPtr = std::make_unique<BDV_Notification_Progress>(
+                  tick, std::vector<std::string>{}
+               );
+               queue->push_back(std::move(notifPtr));
+            };
+
+            if (!bdm->doInitialSyncOnLoad(pimpl->mode, loadProgress)) {
+               //db init failed, exit
+               LOGERR << "bdm failed to initialize";
+               bdmStep = Sequence::ERROR;
+            } else {
+               bdmStep = Sequence::ENABLE_ZC;
+            }
+            break;
+         }
+
+         case Sequence::ENABLE_ZC:
+         {
+            if (Config::DBSettings::enableZC()) {
+               bdm->enableZeroConf(Config::DBSettings::clearMempool());
+            }
+            pimpl->readyPromise.set_value(true);
+            bdmStep = Sequence::BDM_READY;
+            break;
+         }
+
+         case Sequence::BDM_READY:
+         {
+            auto newBlockStack = bdm->processNode->getInvBlockStack();
+            try {
+               //wait on a new block InvEntry, blocking is on
+               auto invVec = newBlockStack->pop_front();
+
+               bool hasNewBlocks = true;
+               while (hasNewBlocks) {
+                  //check blocks on disk, update chain state accordingly
+                  updateChainLambda();
+                  hasNewBlocks = false;
+
+                  while (true) {
+                     /*
+                     More new blocks may have appeared while we were parsing the
+                     current batch. The chain update code will grab as many blocks
+                     as it sees in a single call. Therefor, while N new blocks
+                     generate N new block notifications, a single call to
+                     updateChainLambda would cover them all.
+
+                     updateChainLambda is an expensive call and it is unnecessary to
+                     run it as many times as we have pending new block notifications.
+                     The notifications just indicate that updateChainLamda should be
+                     ran, not how often. Hence after a run to updateChainLambda, we
+                     want to deplete the block notification queue, run
+                     updateChainLambda one more time for good measure, and break out
+                     of the inner, non blocking queue wait loop once it is empty.
+
+                     The outer blocking queue wait will then once again act as the
+                     signal to check the chain and deplete the queue
+                     */
+
+                     try {
+                        //wait on new block entry, do not block for the inner loop
+                        invVec = move(newBlockStack->pop_front(false));
+                        hasNewBlocks = true;
+                     } catch (const Threading::IsEmpty&) {
+                        break;
+                     }
+                  }
+               }
+            } catch (const Threading::StopBlockingLoop&) {
+               bdmStep = Sequence::EXIT;
+            }
+            break;
+         }
+
+         case Sequence::ERROR:
+         case Sequence::EXIT:
+         {
+            pimpl->run = false;
+            break;
+         }
       }
    }
-} catch (const std::exception &e) {
-   LOGERR << "BDM thread failed: " << e.what();
-} catch (...) {
-   LOGERR << "BDM thread failed: (unknown exception)";
-}
 
-void* BlockDataManagerThread::thrun(void *_self)
-{
-   BlockDataManagerThread *const self
-      = static_cast<BlockDataManagerThread*>(_self);
-   self->run();
-   return 0;
+   /*
+   ENABLE_ZC sets the ready promise on the way to BDM_READY. shutdown()
+   clears the run flag before it terminates the new block queue, so a busy
+   thread can leave the loop in BDM_READY as well as EXIT: the promise is
+   set by then. Ending before BDM_READY means the db never got ready (an
+   init error, or a shutdown before ENABLE_ZC).
+   */
+   if (bdmStep < Sequence::BDM_READY) {
+      pimpl->readyPromise.set_value(false);
+      LOGERR << "bdm thread failed with status: " << (int)bdmStep;
+   } else {
+      LOGINFO << "bdm thread exited gracefully";
+   }
 }

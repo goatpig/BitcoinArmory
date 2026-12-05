@@ -120,6 +120,35 @@ struct WalletIdentifier {
 ################################################################################
 ## Notifications
 struct Notification {
+   ## a broadcast that failed, from ArmoryDB
+   struct BroadcastError {
+      txHash   @0 : Types.Hash;
+      code     @1 : Int32;
+      message  @2 : Text;
+   }
+
+   union {
+      unset                @0 : Void;
+      ready                @1 : Types.Height;
+      setupDone            @2 : Void;
+      registerDone         @3 : Void;
+      refresh              @4 : List(Text);
+      updateWalletFilters  @5 : Void;
+      newBlock             @6 : Types.Height;
+      disconnected         @7 : Void;
+      scanProgress         @8 : Types.ScanProgress;
+      nodeStatus           @9 : Types.NodeStatus;
+      zeroConfs            @10: Types.TxLedger;
+      error                @11: Text;
+      invalidatedZcs       @12: List(Types.Hash);
+      broadcastError       @13: BroadcastError;
+   }
+}
+
+################################################################################
+## server prompts to client
+struct Prompt
+{
    ## Wallet creation progress notifs
    struct WalletProgress {
       union {
@@ -170,54 +199,39 @@ struct Notification {
    }
 
    ## db/node automation
-   struct AutomationContextNotif {
-      union {
-         unset          @0 : Void;
-         spawnNode      @1 : Void;
-         spawnDb        @2 : Void;
-         connectToDb    @3 : Void;
-         shutdownDb     @4 : Void;
-         shutdownNode   @5 : Void;
-         done           @6 : Void;
-      }
+   enum AutomationProgress {
+      spawnNode      @0;
+      spawnDb        @1;
+      connectToDb    @2;
+      shutdownDb     @3;
+      shutdownNode   @4;
+      done           @5;
    }
 
-   #callbackId is set if this notification is the result
-   #of a RPC request that provided said id
-   callbackId        @0 : Types.CallbackId;
-   counter           @1 : UInt32;
+   ## struct body
+   id                @0 : Types.PromptId;
+   replyId           @1 : UInt32;
 
    union {
       unset          @2 : Void;
-      ready          @3 : Types.Height;
-      setupDone      @4 : Void;
-      registerDone   @5 : Void;
-      refresh        @6 : List(Text);
-      newBlock       @7 : Types.Height;
-      disconnected   @8 : Void;
-      scanProgress   @9 : Types.ScanProgress;
-      nodeStatus     @10: Types.NodeStatus;
-      zeroConfs      @11: Types.TxLedger;
-      error          @12: Text;
-      cleanup        @13: Void;
-      unlockRequest  @14: List(Text);
-      walletProgress @15: WalletProgress;
-      setPassphrase  @16: SetPassphraseRequest;
-      restore        @17: RestorePrompt;
-      presentPubkey  @18: Text; #hexit public key
-      invalidatedZcs @19: List(Types.Hash);
-      automation     @20: AutomationContextNotif;
+      unlockRequest  @3 : List(Text);
+      setPassphrase  @4 : SetPassphraseRequest;
+      restore        @5 : RestorePrompt;
+      walletProgress @6 : WalletProgress;
+      presentPubkey  @7 : Text; #hexit public key
+      automation     @8 : AutomationProgress;
+      cleanup        @9 : Void;
    }
 }
 
-struct NotificationReply {
+struct PromptReply {
    enum RestoreMode {
       overwrite      @0;
       merge          @1;
    }
 
    struct SetPassphraseReply {
-      passphrase     @0 : Text;
+      passphrase        @0 : Text;
       union {
          kdfTargetMs    @1 : UInt32;
          kdfTargetMB    @2 : UInt32;
@@ -226,7 +240,7 @@ struct NotificationReply {
    }
 
    success           @0 : Bool;
-   counter           @1 : UInt32;
+   replyId           @1 : UInt32;
 
    union {
       unlockRequest  @2 : Text;
@@ -241,8 +255,8 @@ struct NotificationReply {
 struct DbSetupRequest {
    struct IpRequest {
       ip                @0 : Text;
-      port              @1 : Text;
-      callbackId        @2 : Text;
+      port              @1 : UInt16;
+      promptId          @2 : Text;
    }
 
    struct PeersRequest {
@@ -254,7 +268,7 @@ struct DbSetupRequest {
       union {
          unset          @0 : Void;
 
-         loadPeersDb    @1 : Types.CallbackId;
+         loadPeersDb    @1 : Types.PromptId;
          listPeers      @2 : Void;
          addPeer        @3 : Peer;
          removePeer     @4 : Text; #remove by key
@@ -296,8 +310,8 @@ struct DbSetupRequest {
 
       #binary automations
       initAutomationContext      @3 : AutomationContext;
-      runAutomationContext       @4 : Types.CallbackId;
-      cleanupAutomationContext   @5 : Types.CallbackId;
+      runAutomationContext       @4 : Types.PromptId;
+      cleanupAutomationContext   @5 : Types.PromptId;
 
       #db connection
       connectToIp                @6 : IpRequest;
@@ -368,29 +382,17 @@ struct BlockchainServiceRequest {
 
       registerWallet                @3 : RegisterWallet;
       broadcastTx                   @4 : BroadcastRequest;
-      getTxsByHash                  @5 : List(Types.Hash);
-      getBlockTimeByHeight          @6 : UInt32;
-      getFeeSchedule                @7 : Text;
+      getFeeSchedule                @5 : Text;
    }
 }
 
 struct BlockchainServiceReply {
-   struct TxData {
-      height      @0 : Types.Height;
-      txIndex     @1 : UInt32;
-      timestamp   @2 : UInt32;
-      hash        @3 : Types.Hash;
-      body        @4 : Types.Tx;
-   }
-
    # reply
    union {
       unset                         @0 : Void;
 
       getNodeStatus                 @1 : Types.NodeStatus;
-      getTxsByHash                  @2 : List(TxData);
-      getBlockTimeByHeight          @3 : UInt32;
-      getFeeSchedule                @4 : List(Types.FeeSchedule);
+      getFeeSchedule                @2 : List(Types.FeeSchedule);
    }
 }
 
@@ -404,12 +406,12 @@ struct WalletManagerRequest {
 
    struct UnlockRequest {
       walletPath  @0 : Text;
-      callbackId  @1 : Text;
+      promptId    @1 : Text;
    }
 
    struct MigrateRequest {
       walletPath  @0 : Text;
-      callbackId  @1 : Text;
+      promptId    @1 : Text;
    }
 
    union {
@@ -436,6 +438,12 @@ struct WalletManagerRequest {
 
       getMainLedgerDelegateId @8 : Void;
       updateMainLedgerFilter  @9 : List(WalletIdentifier);
+
+      #served from the txio cache, which asks the db for what it misses
+      getTxsByHash            @10 : List(Types.Hash);
+
+      #served from the headers in the txio cache
+      getBlockTimeByHeight    @11 : UInt32;
    }
 }
 
@@ -465,12 +473,22 @@ struct WalletManagerReply {
       }
    }
 
+   struct TxData {
+      height      @0 : Types.Height;
+      txIndex     @1 : UInt32;
+      timestamp   @2 : UInt32;
+      hash        @3 : Types.Hash;
+      body        @4 : Types.Tx;
+   }
+
    union {
       unset                   @0 : Void;
       listWallets             @1 : List(WalletFileData);
       migrateWallet           @2 : Types.WalletId;
       loadWallets             @3 : List(WalletData);
       getMainLedgerDelegateId @4 : Types.DelegateId;
+      getTxsByHash            @5 : List(TxData);
+      getBlockTimeByHeight    @6 : UInt32;
    }
 }
 
@@ -488,14 +506,14 @@ struct WalletRequest {
 
    struct ExtendAddressPool {
       count          @0 : UInt32;
-      callbackId     @1 : Types.CallbackId;
+      promptId       @1 : Types.PromptId;
       isNew          @2 : Bool;
    }
 
    struct BackupStringStruct {
       union {
          #requires a callback id to unlock private root
-         private  @0 : Types.CallbackId;
+         private  @0 : Types.PromptId;
 
          #nothing to provide when creating a public root backup
          public   @1 : Void;
@@ -503,7 +521,7 @@ struct WalletRequest {
    }
 
    struct ChangePassphraseRequest {
-      callbackId     @0 : Types.CallbackId;
+      promptId       @0 : Types.PromptId;
       union {
          private     @1 : Void;
          control     @2 : Void;
@@ -536,7 +554,7 @@ struct WalletRequest {
    struct ExportKeyRequest {
       union {
          publicDataOnly @0 : Void;
-         withPrivateKeys @1 : Types.CallbackId;
+         withPrivateKeys @1 : Types.PromptId;
       }
    }
 
@@ -568,7 +586,7 @@ struct WalletRequest {
       setLabels                     @18: SetLabels;
 
       getUnlockTime                 @19: Void;
-      forkWatchingOnly              @20: Types.CallbackId;
+      forkWatchingOnly              @20: Types.PromptId;
       hasImports                    @21: Void;
       exportKeys                    @22: ExportKeyRequest;
    }
@@ -714,7 +732,7 @@ struct SignerRequest {
 
    struct SignTx {
       walletId    @0 : Types.WalletId;
-      callbackId  @1 : Text;
+      promptId    @1 : Text;
    }
 
    id                         @0 : Types.SignerId;
@@ -785,7 +803,7 @@ struct UtilsRequest {
    }
 
    struct CreateWalletStruct {
-      callbackId        @0 : Text;
+      promptId          @0 : Text;
       walletType        @1 : WalletType;
       lookup            @2 : UInt32;
       extraEntropy      @3 : Data;
@@ -799,7 +817,7 @@ struct UtilsRequest {
       chaincode         @1 : List(Text);
       backupId          @2 : Text;
       spPass            @3 : Text;
-      callbackId        @4 : Text;
+      promptId          @4 : Text;
    }
 
    union {
@@ -898,7 +916,7 @@ struct ToBridge {
       utils          @8 : UtilsRequest;
       scriptUtils    @9 : ScriptUtilsRequest;
       delegate       @10: LedgerDelegateRequest;
-      notification   @11: NotificationReply;
+      prompt         @11: PromptReply;
    }
 }
 
@@ -929,5 +947,6 @@ struct FromBridge {
 
       reply          @1 : RpcReply;
       notification   @2 : Notification;
+      prompt         @3 : Prompt;
    }
 }
