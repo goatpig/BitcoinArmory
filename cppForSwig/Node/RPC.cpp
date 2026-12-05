@@ -516,10 +516,14 @@ int RPC::Client::broadcastTx(const BinaryDataRef& rawTx, std::string& verbose)
 
          auto msgVal = std::dynamic_pointer_cast<JSON::String>(
             errorObj->getValForKey("message"sv));
-         verbose = msgVal->val;
-
          auto codeVal = std::dynamic_pointer_cast<JSON::Number>(
             errorObj->getValForKey("code"sv));
+         if (msgVal == nullptr || codeVal == nullptr) {
+            throw JSON::Exception(
+               "sendrawtransaction error without code or message");
+         }
+
+         verbose = msgVal->val;
          return (int)codeVal->val;
       }
       return (int)ArmoryErrorCodes::Success;
