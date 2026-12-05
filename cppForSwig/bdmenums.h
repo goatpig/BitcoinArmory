@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <climits>
+
 #define NODE_PORT_MAINNET 8333
 #define NODE_PORT_TESTNET 18333
 #define NODE_PORT_REGTEST 18444
