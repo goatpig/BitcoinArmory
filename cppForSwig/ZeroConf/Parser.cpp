@@ -1894,8 +1894,14 @@ void ZcActionQueue::getDataToBatchMatcherThread()
                //grab the batch
                auto iter = hashToBatchMap.find(rejectPacket->txHash);
                if (iter != hashToBatchMap.end()) {
-                  iter->second->isReadyPromise->set_value(
-                     (ArmoryErrorCodes)rejectPacket->code);
+                  //the batch promise may be set already: by a reject for
+                  //another tx of this batch, or by the RPC broadcast result
+                  try {
+                     iter->second->isReadyPromise->set_value(
+                        (ArmoryErrorCodes)rejectPacket->code);
+                  } catch (const std::future_error&) {
+                     LOGWARN << "batch promise already set";
+                  }
                   hashToBatchMap.erase(iter);
                }
                break;

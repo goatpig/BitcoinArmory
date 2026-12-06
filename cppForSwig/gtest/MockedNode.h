@@ -12,6 +12,7 @@
 #include <vector>
 #include <map>
 
+#include <Utils/ArmoryErrors.h>
 #include <Utils/BinaryData.h>
 #include <Node/BitcoinP2P.h>
 #include <Node/RPC.h>
@@ -90,7 +91,12 @@ private:
 
    Armory::Threading::TransactionalMap<BinaryData, BinaryData> rawTxMap_;
 
-   static Armory::Threading::BlockingQueue<BinaryData> watcherInvQueue_;
+   //each watcher has its own inv queue and the primary pushes to the latest
+   //one: a node going away (end of a test) stops only its own queue
+   using InvQueue = Armory::Threading::BlockingQueue<BinaryData>;
+   std::shared_ptr<InvQueue> watcherInvQueue_;
+   static std::shared_ptr<InvQueue> latestInvQueue_;
+   static std::mutex latestInvQueueMutex_;
    std::thread watcherThread_;
 
    std::set<BinaryData> seenHashes_;
@@ -124,6 +130,9 @@ public:
    void pushZC(const std::vector<std::pair<BinaryData, unsigned>>&, bool);
    void evictZC(const BinaryData&);
    uint64_t getFeeForTx(const Tx&) const;
+
+   //sends a P2P reject for this tx hash, as the node would
+   void pushReject(const BinaryData&, ArmoryErrorCodes);
 
    //set
    void setBDM(std::shared_ptr<BlockDataManager>);

@@ -2355,22 +2355,28 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 65 * COIN);
 
    //pull ZC from DB, verify it's carrying the proper data
-   std::this_thread::sleep_for(100ms);
-
+   /*
+   The zc is written to the db on its own thread (updateZCinDB), and the
+   new zc notification doesn't wait on that write. Wait for it to land
+   before opening the read transaction below: it would pin the snapshot
+   this loop is waiting on. The checks below report a timeout.
+   */
    auto zcKey = Types::constructZCKey(0);
-   try {
-      auto dbtx = iface_->beginTransaction(
-         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
-
-      auto zcTx = iface_->getZeroConfTx(zcKey);
-      EXPECT_EQ(zcTx.getThisHash(), ZChash1);
-      ASSERT_EQ(zcTx.getSize() , TestChain::zcTxSize);
-      ASSERT_EQ(zcTx.getNumTxOut(), 2U);
-      auto txOut0 = zcTx.getTxOutCopy(0);
-      EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
-   } catch (const std::exception& e) {
-      ASSERT_TRUE(false) << e.what();
+   unsigned readAttemptCounter = 0;
+   for (; readAttemptCounter < 500; readAttemptCounter++) {
+      try {
+         auto zcTx = iface_->getZeroConfTx(zcKey);
+         EXPECT_EQ(zcTx.getThisHash(), ZChash1);
+         ASSERT_EQ(zcTx.getSize() , TestChain::zcTxSize);
+         ASSERT_EQ(zcTx.getNumTxOut(), 2U);
+         auto txOut0 = zcTx.getTxOutCopy(0);
+         EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
+         break;
+      } catch (const std::out_of_range& e) {
+         std::this_thread::sleep_for(10ms);
+      }
    }
+   ASSERT_NE(readAttemptCounter, 500);
 
    //check ZChash in DB
    {
@@ -2417,16 +2423,13 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 20 * COIN);
 
    try {
-      auto dbtx = iface_->beginTransaction(
-         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
-
       auto zcTx3 = iface_->getZeroConfTx(zcKey);
       EXPECT_EQ(zcTx3.getThisHash(), ZChash1);
       EXPECT_EQ(zcTx3.getSize(), TestChain::zcTxSize);
       EXPECT_EQ(zcTx3.getNumTxOut(), 2U);
       auto txOut0 = zcTx3.getTxOutCopy(0);
       EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
-   } catch (const std::exception& e) {
+   } catch (const std::out_of_range& e) {
       ASSERT_TRUE(false) << e.what();
    }
 
@@ -2444,11 +2447,20 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 20 * COIN);
 
    //Tx is now in a block, ZC should be gone from DB
-   {
-      auto dbtx = iface_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
-      EXPECT_THROW(iface_->getZeroConfTx(zcKey), std::out_of_range);
+   /*
+   The mined zc is deleted from the db on that same thread, and the new
+   block notification doesn't wait on the delete either.
+   */
+   readAttemptCounter = 0;
+   for (; readAttemptCounter < 500; readAttemptCounter++) {
+      try {
+         iface_->getZeroConfTx(zcKey);
+         std::this_thread::sleep_for(10ms);
+      } catch (const std::out_of_range&) {
+         break;
+      }
    }
-
+   ASSERT_NE(readAttemptCounter, 500);
    EXPECT_GE(theBDMt_->bdm()->zeroConfCont()->getMergeCount(), 1U);
 }
 
@@ -3719,6 +3731,111 @@ TEST_F(ZeroConfTests_FullNode, ZC_InOut_SameBlock)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+namespace {
+   //counts the txs broadcast over RPC
+   class NodeRPC_Count : public NodeRPC_UnitTest
+   {
+   public:
+      std::atomic<unsigned> count{0};
+
+      NodeRPC_Count(std::shared_ptr<NodeUnitTest> primary,
+         std::shared_ptr<NodeUnitTest> watcher) :
+         NodeRPC_UnitTest(primary, watcher)
+      {}
+
+      int broadcastTx(const BinaryDataRef& rawTx, std::string& verbose) override
+      {
+         count.fetch_add(1);
+         return NodeRPC_UnitTest::broadcastTx(rawTx, verbose);
+      }
+   };
+}
+
+class ZeroConfTests_BroadcastDeathTest : public ZeroConfTests_FullNode
+{};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ZeroConfTests_BroadcastDeathTest, P2PTimeout_NoRpcFallback)
+{
+   /*
+   A P2P broadcast the node doesn't answer times out. The client gets the
+   timeout error for that tx and ArmoryDB doesn't send it over RPC on its
+   own: the client picks the way to broadcast.
+
+   Ran as a death test so that a missing notification ends the child
+   process instead of hanging the binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      TestUtils::setBlocks({ "0", "1" }, blk0dat_);
+      auto bdm = theBDMt_->bdm();
+      auto node = std::dynamic_pointer_cast<NodeUnitTest>(bdm->processNode);
+      auto watcher = std::dynamic_pointer_cast<NodeUnitTest>(bdm->watchNode);
+      auto rpc = std::make_shared<NodeRPC_Count>(node, watcher);
+      bdm->nodeRPC = rpc;
+
+      clients_->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients_, Config::BitcoinSettings::getMagicBytes());
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (bdm->waitUntilReady(10s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+      DBTestUtils::goOnline(clients_, bdvID);
+      DBTestUtils::waitOnBDVReady(clients_, bdvID);
+      if (!bdm->isZcEnabled()) {
+         std::_Exit(3);
+      }
+
+      //the node drops the tx
+      auto rawZC = TestUtils::getTx(2, 1); //block 2, tx 1
+      auto zcHash = BtcUtils::getHash256(rawZC);
+      node->skipZc(1);
+      std::vector<BinaryDataRef> rawZcVec{ rawZC.getRef() };
+      clients_->p2pBroadcast(bdvID, rawZcVec);
+
+      //the batch times out after 5s, the client gets the timeout error
+      auto errorFut = std::async(std::launch::async, [this, bdvID]()
+      {
+         return DBTestUtils::waitOnSignal(clients_, bdvID,
+            (int)Codec::BDV::Notification::ERROR);
+      });
+      if (errorFut.wait_for(20s) != std::future_status::ready) {
+         std::_Exit(4);
+      }
+      auto errorReply = errorFut.get();
+      const auto& rawNotifs = std::get<0>(errorReply);
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(rawNotifs.getPtr()),
+         rawNotifs.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      auto notif = reader.getRoot<Codec::BDV::Notifications>()
+         .getNotifs()[std::get<1>(errorReply)].getError();
+      auto errData = notif.getErrData();
+      if (notif.getCode() != (int)ArmoryErrorCodes::ZcBatch_Timeout ||
+         BinaryData(errData.begin(), errData.size()) != zcHash) {
+         std::_Exit(5);
+      }
+
+      //and nothing went through RPC
+      if (rpc->count.load() != 0) {
+         std::_Exit(6);
+      }
+
+      //close the db before leaving: on macOS, lmdb locks are named
+      //semaphores that outlive a process ending with the db open
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      Config::reset();
+      delete clients_;
+      delete theBDMt_;
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 //add a txhint for a zc that resolves to a valid tx
 TEST_F(ZeroConfTests_FullNode, PoisonTxHints)
 {
@@ -4373,6 +4490,30 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
       ASSERT_EQ(zc2Id, 1);
    }
 
+   /*
+   The zc is written to the db on its own thread (updateZCinDB), and the
+   new zc notification doesn't wait on that write. Wait for mockZC2 to
+   land before checking the db. Update batches are written in order, one
+   db transaction each, so any entry written for mockZC1 is visible by
+   then too. Poll before opening the read transaction below: it would
+   pin the snapshot this loop is waiting on.
+   */
+   {
+      auto zcKey2 = Types::constructZCKey(zc2Id);
+      bool inDb = false;
+      for (unsigned i = 0; i < 500 && !inDb; i++) {
+         try {
+            auto txFromDb = bdm->getIFace()->getZeroConfTx(zcKey2);
+            if (txFromDb.serialize() == mockZC2) {
+               inDb = true;
+            }
+         } catch (const std::out_of_range&) {
+            std::this_thread::sleep_for(10ms);
+         }
+      }
+      ASSERT_TRUE(inDb);
+   }
+
    //check db
    {
       auto db = bdm->getIFace();
@@ -4397,6 +4538,211 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
          }
       } while (dbIter.advanceAndRead());
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+namespace {
+   bool waitOnMatcherMapSize(
+      const std::function<unsigned(void)>& getSize, unsigned expected)
+   {
+      for (unsigned i=0; i<1000; i++) {
+         if (getSize() == expected) {
+            return true;
+         }
+         std::this_thread::sleep_for(10ms);
+      }
+      return false;
+   }
+
+   //the node refuses every tx sent over RPC, after running a hook
+   class NodeRPC_Refuse : public NodeRPC_UnitTest
+   {
+   private:
+      const std::function<void(const BinaryData&)> onBroadcast_;
+
+   public:
+      NodeRPC_Refuse(std::shared_ptr<NodeUnitTest> primary,
+         std::shared_ptr<NodeUnitTest> watcher,
+         std::function<void(const BinaryData&)> onBroadcast) :
+         NodeRPC_UnitTest(primary, watcher), onBroadcast_(onBroadcast)
+      {}
+
+      int broadcastTx(const BinaryDataRef& rawTx, std::string& verbose) override
+      {
+         Tx tx(rawTx);
+         onBroadcast_(tx.getThisHash());
+         verbose = "refused by the node";
+         return (int)ArmoryErrorCodes::ZcBroadcast_Error;
+      }
+   };
+}
+
+TEST(ZcActionQueueDeathTest, TwoRejectsForOneBatch)
+{
+   /*
+   The node can reject more than one tx of a batch. The first reject sets the
+   batch promise, a second one used to set it again: std::future_error on the
+   matcher thread terminated the process. The first reject decides the batch
+   result, later ones are logged and dropped.
+
+   The new zc callback holds the batch until the end of the test: once it
+   returns, the batch hashes are cleared from the matcher map and later
+   rejects no longer find the batch. Ran as a death test so an abort is
+   reported as a failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = []()
+   {
+      std::promise<void> testEnd;
+      std::shared_future<void> testEndFut = testEnd.get_future();
+      auto preprocessQueue = std::make_shared<PreprocessQueue>();
+      ZcActionQueue actionQueue([testEndFut](ZcActionStruct zas)
+      {
+         if (zas.batch != nullptr) {
+            testEndFut.wait();
+         }
+      }, preprocessQueue, 0);
+
+      std::vector<BinaryData> hashes{
+         READHEX("0101010101010101010101010101010101010101010101010101010101010101"),
+         READHEX("0202020202020202020202020202020202020202020202020202020202020202")
+      };
+      auto batch = actionQueue.initiateZcBatch(hashes, 0, nullptr, false, 0);
+      if (batch == nullptr) {
+         std::_Exit(2);
+      }
+      auto getSize = [&actionQueue]()->unsigned {
+         return actionQueue.getMatcherMapSize(); };
+
+      //first reject: the matcher loads the batch (2 hashes), drops one
+      actionQueue.queueGetDataResponse(std::make_shared<RejectPacket>(
+         hashes[0], (char)ArmoryErrorCodes::P2PReject_InsufficientFee));
+      if (!waitOnMatcherMapSize(getSize, 1)) {
+         std::_Exit(3);
+      }
+
+      //second reject, same batch
+      actionQueue.queueGetDataResponse(std::make_shared<RejectPacket>(
+         hashes[1], (char)ArmoryErrorCodes::P2PReject_Duplicate));
+      if (!waitOnMatcherMapSize(getSize, 0)) {
+         std::_Exit(4);
+      }
+
+      //the first reject decides the batch result
+      if (batch->isReadyFut.wait_for(1s) != std::future_status::ready ||
+         batch->isReadyFut.get() != ArmoryErrorCodes::P2PReject_InsufficientFee) {
+         std::_Exit(5);
+      }
+
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
+class ZeroConfTests_FullNodeDeathTest : public ZeroConfTests_FullNode
+{};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ZeroConfTests_FullNodeDeathTest, RpcBroadcastError_AfterReject)
+{
+   /*
+   A P2P reject for a tx can reach the zc container while that tx is being
+   broadcast over RPC. The reject sets the RPC batch promise, then the RPC
+   error path used to set it again: std::future_error on the RPC broadcast
+   thread terminated the process. The client still gets the RPC error.
+
+   The mocked RPC delivers the reject and waits for the matcher thread to
+   consume it before it fails the broadcast. Ran as a death test so an abort
+   is reported as a failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      auto bdm = theBDMt_->bdm();
+      auto node = std::dynamic_pointer_cast<NodeUnitTest>(bdm->processNode);
+      auto watcher = std::dynamic_pointer_cast<NodeUnitTest>(bdm->watchNode);
+      auto bdmPtr = bdm.get();
+      bdm->nodeRPC = std::make_shared<NodeRPC_Refuse>(node, watcher,
+         [bdmPtr, node](const BinaryData& hash)
+      {
+         auto getSize = [bdmPtr]()->unsigned {
+            return bdmPtr->zeroConfCont()->getMatcherMapSize(); };
+
+         //a reject for a tx the zc container doesn't track: the matcher
+         //loads the pending RPC batch first, so its map now has our tx
+         node->pushReject(
+            READHEX("0303030303030303030303030303030303030303030303030303030303030303"),
+            ArmoryErrorCodes::P2PReject_InsufficientFee);
+         if (!waitOnMatcherMapSize(getSize, 1)) {
+            std::_Exit(4);
+         }
+
+         //the reject for our tx sets the batch promise
+         node->pushReject(hash, ArmoryErrorCodes::P2PReject_InsufficientFee);
+         if (!waitOnMatcherMapSize(getSize, 0)) {
+            std::_Exit(5);
+         }
+      });
+
+      clients_->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients_, Config::BitcoinSettings::getMagicBytes());
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (bdm->waitUntilReady(10s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+      DBTestUtils::goOnline(clients_, bdvID);
+      DBTestUtils::waitOnBDVReady(clients_, bdvID);
+      if (!bdm->isZcEnabled()) {
+         std::_Exit(3);
+      }
+
+      std::filesystem::path zcPath(TestUtils::dataDir / "ZCtx.tx");
+      BinaryData rawZC; rawZC.resize(TestChain::zcTxSize);
+      std::ifstream zcStream(zcPath, std::ios::in | std::ios::binary);
+      zcStream.read(rawZC.getCharPtr(), TestChain::zcTxSize);
+      zcStream.close();
+      auto zcHash = Tx(rawZC).getThisHash();
+
+      RpcBroadcastPacket packet;
+      packet.rawTx_ = std::make_shared<BinaryData>(rawZC);
+      packet.bdvPtr_ = clients_->get(bdvID);
+      clients_->rpcBroadcast(packet);
+
+      //the client gets the RPC error for this tx
+      auto errorFut = std::async(std::launch::async, [this, bdvID]()
+      {
+         return DBTestUtils::waitOnSignal(clients_, bdvID,
+            (int)Codec::BDV::Notification::ERROR);
+      });
+      if (errorFut.wait_for(10s) != std::future_status::ready) {
+         std::_Exit(6);
+      }
+      auto errorReply = errorFut.get();
+      const auto& rawNotifs = std::get<0>(errorReply);
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(rawNotifs.getPtr()),
+         rawNotifs.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      auto notif = reader.getRoot<Codec::BDV::Notifications>()
+         .getNotifs()[std::get<1>(errorReply)].getError();
+      auto errData = notif.getErrData();
+      if (notif.getCode() != (int)ArmoryErrorCodes::ZcBroadcast_Error ||
+         BinaryData(errData.begin(), errData.size()) != zcHash) {
+         std::_Exit(7);
+      }
+
+      //close the db before leaving: on macOS, lmdb locks are named
+      //semaphores that outlive a process ending with the db open
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      Config::reset();
+      delete clients_;
+      delete theBDMt_;
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
 }
 
 ////////////////////////////////////////////////////////////////////////////////

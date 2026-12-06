@@ -2681,7 +2681,7 @@ TEST_F(BlockUtilsBareWithZC, ReloadMempool_ZcIdAbove255)
          try {
             auto dbzc = iface_->getZeroConfTx(key3);
             inDb = dbzc.serialize() == rawZc3;
-         } catch (const std::exception&) {
+         } catch (const std::out_of_range&) {
             //zc isn't in db yet
          }
          if (!inDb) {
@@ -4014,6 +4014,27 @@ TEST_F(BlockUtilsBareWithServerDeathTest, ChainRequests_BDMNotReady)
       auto byHeightReply = headersByHeight({0});
       EXPECT_FALSE(byHeightReply.success);
       EXPECT_EQ(byHeightReply.error, "bdm is not ready");
+
+      //the broadcasts too: the zc container sets up its action queue right
+      //before the bdm gets ready, not when it starts
+      std::vector<uint8_t> tx{1, 2, 3};
+      for (bool viaRpc : {false, true}) {
+         capnp::MallocMessageBuilder message;
+         auto chainRequest =
+            message.initRoot<Codec::BDV::Request>().initChain();
+         if (viaRpc) {
+            chainRequest.setRpcBroadcast(
+               capnp::Data::Reader(tx.data(), tx.size()));
+         } else {
+            chainRequest.initBroadcast(1).set(
+               0, capnp::Data::Reader(tx.data(), tx.size()));
+         }
+         auto fut = sendRawRequest(*bdvObj, toBytes(message));
+         ASSERT_EQ(fut.wait_for(5s), std::future_status::ready);
+         auto reply = fut.get();
+         EXPECT_FALSE(reply.success) << "viaRpc: " << viaRpc;
+         EXPECT_EQ(reply.error, "bdm is not ready") << "viaRpc: " << viaRpc;
+      }
 
       //start the bdm
       theBDMt_->start(Config::DBSettings::initMode());

@@ -110,7 +110,8 @@ bool MempoolObject::operator<(const MempoolObject& rhs) const
 
 ////////////////////////////////////////////////////////////////////////////////
 // NodeUnitTest
-Threading::BlockingQueue<BinaryData> NodeUnitTest::watcherInvQueue_;
+std::shared_ptr<NodeUnitTest::InvQueue> NodeUnitTest::latestInvQueue_;
+std::mutex NodeUnitTest::latestInvQueueMutex_;
 
 NodeUnitTest::NodeUnitTest(uint32_t magic_word, bool watcher) :
    P2P::Iface(magic_word, watcher)
@@ -120,6 +121,11 @@ NodeUnitTest::NodeUnitTest(uint32_t magic_word, bool watcher) :
 
    if (!watcher) {
       return;
+   }
+   watcherInvQueue_ = std::make_shared<InvQueue>();
+   {
+      std::unique_lock<std::mutex> lock(latestInvQueueMutex_);
+      latestInvQueue_ = watcherInvQueue_;
    }
    auto watcherLbd = [this](void)->void
    {
@@ -135,7 +141,9 @@ NodeUnitTest::~NodeUnitTest()
 
 void NodeUnitTest::shutdown()
 {
-   watcherInvQueue_.terminate();
+   if (watcherInvQueue_ != nullptr) {
+      watcherInvQueue_->terminate();
+   }
    if (watcherThread_.joinable()) {
       watcherThread_.join();
    }
@@ -608,6 +616,17 @@ uint64_t NodeUnitTest::getFeeForTx(const Tx& tx) const
 }
 
 ////////
+void NodeUnitTest::pushReject(const BinaryData& txHash, ArmoryErrorCodes code)
+{
+   auto rejectPayload = std::make_unique<P2P::Payload_Reject>();
+   rejectPayload->rejectType_ = P2P::PayloadType::Tx;
+   rejectPayload->code_ = (char)code;
+   rejectPayload->extra_.resize(32);
+   memcpy(&rejectPayload->extra_[0], txHash.getPtr(), 32);
+   processGetTx(std::move(rejectPayload));
+}
+
+////////
 void NodeUnitTest::sendMessage(std::unique_ptr<P2P::Payload> payload)
 {
    //need access to the db to check zc validity
@@ -857,7 +876,14 @@ void NodeUnitTest::sendMessage(std::unique_ptr<P2P::Payload> payload)
                   mempool_.emplace(obj->hash.getRef(), obj);
 
                   //send out the inventory payload through the watcher
-                  watcherInvQueue_.push_back(std::move(thisTxHash));
+                  std::shared_ptr<InvQueue> invQueue;
+                  {
+                     std::unique_lock<std::mutex> lock(latestInvQueueMutex_);
+                     invQueue = latestInvQueue_;
+                  }
+                  if (invQueue != nullptr) {
+                     invQueue->push_back(std::move(thisTxHash));
+                  }
                   break;
                }
 
@@ -914,7 +940,7 @@ void NodeUnitTest::watcherProcess()
    while (true) {
       BinaryData hash;
       try {
-         hash = std::move(watcherInvQueue_.pop_front());
+         hash = std::move(watcherInvQueue_->pop_front());
       } catch (const Threading::StopBlockingLoop&) {
          break;
       }
@@ -926,7 +952,6 @@ void NodeUnitTest::watcherProcess()
       invVec.push_back(std::move(inv));
       processInvTx(invVec);
    }
-   watcherInvQueue_.clear();
 }
 
 ////////

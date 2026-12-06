@@ -120,6 +120,13 @@ struct WalletIdentifier {
 ################################################################################
 ## Notifications
 struct Notification {
+   ## a broadcast that failed, from ArmoryDB
+   struct BroadcastError {
+      txHash   @0 : Types.Hash;
+      code     @1 : Int32;
+      message  @2 : Text;
+   }
+
    union {
       unset                @0 : Void;
       ready                @1 : Types.Height;
@@ -134,6 +141,7 @@ struct Notification {
       zeroConfs            @10: Types.TxLedger;
       error                @11: Text;
       invalidatedZcs       @12: List(Types.Hash);
+      broadcastError       @13: BroadcastError;
    }
 }
 
