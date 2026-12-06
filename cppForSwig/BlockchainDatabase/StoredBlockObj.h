@@ -95,9 +95,7 @@ struct StoredHeader
    void pprintOneLine(uint32_t = 3) const;
    void pprintFullBlock(uint32_t = 3) const;
 
-   //TODO: rename these, they both deser transactions, but fullblock checks the merkle root
-   void unserializeSimple(BinaryRefReader);
-   void unserializeFullBlock(BinaryDataRef, bool = false);
+   void unserializeHeader(BinaryRefReader);
    void unserializeFullBlock(BinaryRefReader, bool = false);
 
    const Tx& getTx(Armory::Types::TxId) const;

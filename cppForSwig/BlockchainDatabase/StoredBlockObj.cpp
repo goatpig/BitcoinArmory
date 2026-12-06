@@ -27,6 +27,7 @@ using namespace Armory;
 namespace {
    void pprintTx(uint32_t indent, const Tx& tx, Types::TxId id)
    {
+      //TODO: copy over the code from BlockUtilsBare.PPrintTestChain
       throw std::runtime_error("[pprintTx] implement me");
    }
 }
@@ -120,17 +121,8 @@ const BinaryData& StoredHeader::getSerializedTx(Types::TxId txId) const
 }
 
 ////////
-void StoredHeader::unserializeFullBlock(BinaryDataRef block,
-   bool withPrefix)
+void StoredHeader::unserializeHeader(BinaryRefReader brr)
 {
-   BinaryRefReader brr(block);
-   unserializeFullBlock(brr, withPrefix);
-}
-
-////////
-void StoredHeader::unserializeSimple(BinaryRefReader brr)
-{
-   std::vector<BinaryData> allTxHashes;
    BlockHeader bh(brr.get_BinaryDataRef(HEADER_SIZE));
    uint32_t nTx = (uint32_t)brr.get_var_int();
 
@@ -147,12 +139,7 @@ void StoredHeader::unserializeSimple(BinaryRefReader brr)
       LOGERR << "Anticipated size of block header is more than what we have";
       throw BtcUtils::BlockDeserializingException();
    }
-   BtcUtils::getHash256(dataCopy, thisHash);
-
-   txs.reserve(nTx);
-   for (uint32_t tx = 0; tx < nTx; tx++) {
-      txs.emplace_back(Tx{brr});
-   }
+   thisHash = BtcUtils::getHash256(dataCopy);
 }
 
 void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
