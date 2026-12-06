@@ -835,8 +835,7 @@ void LMDBBlockDatabase::putBareHeader(const StoredHeader& sbh)
 void LMDBBlockDatabase::storeZeroConfTx(
    const Types::TxKey& zcKey, const Tx& txObj)
 {
-   BinaryWriter bwKey{9};
-   bwKey.put_uint8_t((uint8_t)DbPrefix::ZCDATA);
+   BinaryWriter bwKey{8};
    bwKey.put_uint64_t(zcKey);
    LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
 
@@ -852,8 +851,7 @@ void LMDBBlockDatabase::storeZeroConfTx(
 ////////////////////////////////////////////////////////////////////////////////
 Tx LMDBBlockDatabase::getZeroConfTx(const Types::TxKey& zcKey) const
 {
-   BinaryWriter bwKey{9};
-   bwKey.put_uint8_t((uint8_t)DbPrefix::ZCDATA);
+   BinaryWriter bwKey{8};
    bwKey.put_uint64_t(zcKey);
 
    auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);

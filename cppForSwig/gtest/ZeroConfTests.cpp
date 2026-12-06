@@ -4380,14 +4380,14 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
 
       //zc db should have entries
       auto dbIter = tx->getIterator();
-      ASSERT_TRUE(dbIter.seekToStartsWith(DbPrefix::ZCDATA));
+      ASSERT_TRUE(dbIter.seekToFirst());
 
       //check all keys in zc db
       do {
          auto keyRef = dbIter.getKeyRef();
-         if (keyRef.getSize() == 9) {
+         if (keyRef.getSize() == sizeof(Types::TxKey)) {
             Types::TxKey zckey;
-            std::memcpy(&zckey, keyRef.getPtr() + 1, sizeof(Types::TxKey));
+            std::memcpy(&zckey, keyRef.getPtr(), sizeof(Types::TxKey));
             ASSERT_TRUE(Types::isThisAZCKey(zckey));
             auto zcId = Types::getZcIdFromTxKey(zckey);
             ASSERT_EQ(zcId, zc2Id);
@@ -4395,7 +4395,7 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
             ASSERT_EQ(keyRef.getSize(), 32);
             ASSERT_EQ(keyRef, mockZC2Hash);
          }
-      } while (dbIter.advanceAndRead(DbPrefix::ZCDATA));
+      } while (dbIter.advanceAndRead());
    }
 }
 

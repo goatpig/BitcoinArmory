@@ -911,27 +911,10 @@ void ZeroConfContainer::updateZCinDB(ZcUpdateBatch batch)
    }
 
    for (auto& key : batch.keysToDelete) {
-      BinaryData keyWithPrefix;
-      keyWithPrefix.resize(7);
-      keyWithPrefix[0] = (uint8_t)DbPrefix::ZCDATA;
-      std::memcpy(keyWithPrefix.getPtr() + 1, &key, 6);
-      auto dbIter = tx->getIterator();
-      if (!dbIter.seekToStartsWith(keyWithPrefix.getRef())) {
-         continue;
-      }
-
-      std::set<BinaryData> ktd;
-      do {
-         auto thisKey = dbIter.getKeyRef();
-         if (!thisKey.startsWith(keyWithPrefix.getRef())) {
-            break;
-         }
-         ktd.emplace(thisKey);
-      } while (dbIter.advanceAndRead(DbPrefix::ZCDATA));
-
-      for (const auto& _key : ktd) {
-         tx->erase(LMDB::DataRef{_key.getSize(), _key.getPtr()});
-      }
+      BinaryWriter bwKey{8};
+      bwKey.put_uint64_t(key);
+      LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
+      tx->erase(keyRef);
    }
 
    for (const auto& _hash : batch.txHashesToDelete) {
@@ -950,17 +933,16 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
       auto tx = db_->beginTransaction(
          DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
       auto dbIter = tx->getIterator();
-      //TODO: drop the zcdata prefix, this isn't useful with a dedicated zc db
-      if (!dbIter.seekToStartsWith(DbPrefix::ZCDATA)) {
+      if (!dbIter.seekToFirst()) {
          return topId;
       }
 
       do {
          BinaryDataRef keyRef = dbIter.getKeyRef();
-         if (keyRef.getSize() == 9) {
+         if (keyRef.getSize() == sizeof(Types::TxKey)) {
             Types::TxKey zckey;
-            std::memcpy(&zckey, keyRef.getPtr() + 1, sizeof(Types::TxKey));
-            if (Types::isThisATxIOKey(zckey)) {
+            std::memcpy(&zckey, keyRef.getPtr(), sizeof(Types::TxKey));
+            if (Types::isThisATxIOKey(zckey) || !Types::isThisAZCKey(zckey)) {
                //TxOut, ignore it
                continue;
             }
@@ -973,16 +955,12 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
                   zckey, e.what());
                continue;
             }
-         } else if (keyRef.getSize() == 32) {
-            //tx hash
-            //TODO: all tx hashes that begin below the ZCDATA prefix are missed
-            allZcTxHashes_.emplace(keyRef);
          } else {
             LOGWARN << std::format(
                "unknown key found in ZC mempool: {}", keyRef.toHexStr());
             continue;
          }
-      } while (dbIter.advanceAndRead(DbPrefix::ZCDATA));
+      } while (dbIter.advanceAndRead());
    } else {
       LOGWARN << "mempool was flagged for deletion!";
       auto tx = db_->beginTransaction(
