@@ -312,7 +312,7 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::purge(
    }
 
    //get all txhashes for the new blocks
-   ZcUpdateBatch batch;
+   DbUpdateBatch batch;
    auto currentHeader = reorgState.prevTop;
    if (!reorgState.prevTopStillValid) {
       currentHeader = reorgState.reorgBranchPoint;
@@ -440,9 +440,9 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::dropZCs(
 
    //TODO: drop invalidated zc and children from DB *after* reparsing
 
-   ZcUpdateBatch batch;
-   batch.keysToDelete = zcKeys;
-   updateBatch_.push_back(std::move(batch));
+   DbUpdateBatch batch;
+   batch.txKeysToDelete = zcKeys;
+   dbUpdateQueue_.push_back(std::move(batch));
    return droppedZCs;
 }
 
@@ -564,7 +564,7 @@ void ZeroConfContainer::parseNewZC(
    std::map<Types::TxHash, std::shared_ptr<WatcherTxBody>>& watcherMap)
 {
    std::unique_lock<std::mutex> lock(parserMutex_);
-   ZcUpdateBatch batch;
+   DbUpdateBatch batch;
 
    std::set<Types::TxKey> droppedZcKeys;
    auto iter = zcMap.begin();
@@ -596,7 +596,7 @@ void ZeroConfContainer::parseNewZC(
             continue;
          }
       }
-      batch.zcToWrite.emplace(newZCPair.second->getKey(), newZCPair.second);
+      batch.zcsToWrite.emplace(newZCPair.second->getKey(), newZCPair.second);
    }
 
    bool hasChanges = false;
@@ -659,7 +659,7 @@ void ZeroConfContainer::parseNewZC(
          }
          //in bare/full node, zcs that cannot be resolved do not affect
          //our list of addresses, do not track them
-         batch.zcToWrite.erase(zcKey);
+         batch.zcsToWrite.erase(zcKey);
       }
    }
 
@@ -668,7 +668,7 @@ void ZeroConfContainer::parseNewZC(
 
    if (updateDB && batch.hasData()) {
       //post new zc for writing to db, no need to wait on it
-      updateBatch_.push_back(std::move(batch));
+      dbUpdateQueue_.push_back(std::move(batch));
    }
 
    //find BDVs affected by invalidated keys
@@ -882,9 +882,9 @@ std::vector<TxOut> ZeroConfContainer::getZcTxOutsForKey(
 void ZeroConfContainer::updateZCinDB()
 {
    while (true) {
-      ZcUpdateBatch batch;
+      DbUpdateBatch batch;
       try {
-         batch = std::move(updateBatch_.pop_front());
+         batch = std::move(dbUpdateQueue_.pop_front());
       } catch (const Threading::StopBlockingLoop&) {
          break;
       }
@@ -892,35 +892,23 @@ void ZeroConfContainer::updateZCinDB()
    }
 }
 
-void ZeroConfContainer::updateZCinDB(ZcUpdateBatch batch)
+void ZeroConfContainer::updateZCinDB(DbUpdateBatch batch)
 {
    if (!batch.hasData()) {
       return;
    }
    auto tx = db_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
 
-   for (auto& zcPair : batch.zcToWrite) {
+   for (auto& zcPair : batch.zcsToWrite) {
       db_->storeZeroConfTx(zcPair.first, zcPair.second->getTxObj());
    }
 
-   for (const auto& txhash : batch.txHashes) {
-      tx->insert(
-         LMDB::DataRef{txhash.getSize(), txhash.getPtr()},
-         LMDB::DataRef{0, (const char*)nullptr}
-      );
-   }
-
-   for (auto& key : batch.keysToDelete) {
+   for (auto& key : batch.txKeysToDelete) {
       BinaryWriter bwKey{8};
       bwKey.put_uint64_t(key);
       LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
       tx->erase(keyRef);
    }
-
-   for (const auto& _hash : batch.txHashesToDelete) {
-      tx->erase(LMDB::DataRef{_hash.getSize(), _hash.getPtr()});
-   }
-   batch.setCompleted(true);
 }
 
 ////////
@@ -1458,7 +1446,7 @@ void ZeroConfContainer::shutdown()
 
    //let the db writer thread finish the batches already queued (zc mined
    //by the last block are deleted that way) instead of dropping them
-   updateBatch_.completed();
+   dbUpdateQueue_.completed();
 
    for (auto& parser : parserThreads_) {
       if (parser.joinable()) {
@@ -1940,31 +1928,10 @@ uint32_t ZcActionQueue::getTopZcID() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// ZcUpdateBatch
-std::shared_future<bool> ZcUpdateBatch::getCompletedFuture()
+// DbUpdateBatch
+bool DbUpdateBatch::hasData() const
 {
-   if (completed_ == nullptr) {
-      completed_ = std::make_unique<std::promise<bool>>();
-   }
-   return completed_->get_future();
-}
-
-void ZcUpdateBatch::setCompleted(bool val)
-{
-   if (completed_ == nullptr) {
-      return;
-   }
-   completed_->set_value(val);
-}
-
-bool ZcUpdateBatch::hasData() const
-{
-   if (!zcToWrite.empty() ||
-      !txHashes.empty() ||
-      !keysToDelete.empty()) {
-      return true;
-   }
-   return false;
+   return !zcsToWrite.empty() || !txKeysToDelete.empty();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

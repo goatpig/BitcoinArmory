@@ -208,20 +208,11 @@ namespace Armory
       using ParsedTxMap = std::map<Types::TxKey, std::shared_ptr<ParsedTx>>;
       using PreprocessQueue = Threading::BlockingQueue<std::shared_ptr<ZcGetPacket>>;
 
-      //TODO: rename this to UpdateDbBatch
-      class ZcUpdateBatch
+      struct DbUpdateBatch
       {
-      private:
-         std::unique_ptr<std::promise<bool>> completed_;
+         ParsedTxMap zcsToWrite;
+         std::set<Types::TxKey> txKeysToDelete;
 
-      public:
-         ParsedTxMap zcToWrite;
-         std::set<Types::TxHash> txHashes;
-         std::set<Types::TxKey> keysToDelete; //TODO: check it doesn't bother with stxo keys
-         std::set<Types::TxHash> txHashesToDelete;
-
-         std::shared_future<bool> getCompletedFuture(void);
-         void setCompleted(bool);
          bool hasData(void) const;
       };
 
@@ -332,7 +323,7 @@ namespace Armory
          std::shared_ptr<PreprocessQueue> zcPreprocessQueue_;
          Threading::TimedQueue<
             std::shared_ptr<ZcPreprocessPacket>> zcWatcherQueue_;
-         Threading::BlockingQueue<ZcUpdateBatch> updateBatch_;
+         Threading::BlockingQueue<DbUpdateBatch> dbUpdateQueue_;
 
          std::mutex parserMutex_;
          std::mutex parserThreadMutex_;
@@ -398,7 +389,7 @@ namespace Armory
             std::shared_ptr<MempoolSnapshot>);
 
          void updateZCinDB(void);
-         void updateZCinDB(ZcUpdateBatch);
+         void updateZCinDB(DbUpdateBatch);
          void handleInvTx(void);
 
          BatchTxMap getBatchTxMap(
