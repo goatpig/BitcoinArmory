@@ -2204,16 +2204,18 @@ class BlockUtilsBareWithZC : public ::testing::Test
 protected:
    void initBDM()
    {
-      Config::reset();
-      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
-      Config::parseArgs({
+      std::vector<std::string> args{
          "--datadir=./fakehomedir",
          "--dbdir=./ldbtestdir",
          "--satoshi-datadir=./blkfiletest",
          "--db-type=DB_BARE",
          "--thread-count=3",
-         "--public"},
-         Config::ProcessType::DB);
+         "--public"};
+      args.insert(args.end(), extraArgs_.begin(), extraArgs_.end());
+
+      Config::reset();
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs(args, Config::ProcessType::DB);
 
       DBTestUtils::init();
       theBDMt_ = new BlockDataManagerThread();
@@ -2265,6 +2267,7 @@ protected:
    BlockDataManagerThread *theBDMt_;
    Clients* clients_;
    LMDBBlockDatabase* iface_;
+   std::vector<std::string> extraArgs_;
 
    std::filesystem::path blkdir_{"./blkfiletest"sv};
    std::filesystem::path homedir_{"./fakehomedir"sv};
@@ -2759,6 +2762,89 @@ TEST_F(BlockUtilsBareWithZCDeathTest, Shutdown_WhileBdmThreadIsBusy)
          std::_Exit(3);
       }
       theBDMt_->shutdown();
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
+class BlockUtilsBareEphemeralDeathTest : public BlockUtilsBareWithZC
+{
+public:
+   BlockUtilsBareEphemeralDeathTest()
+   {
+      //the db opens its envs, then waits on the start signal
+      extraArgs_.push_back("--ephemeral");
+   }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBareEphemeralDeathTest, ReadTxOpen_DuringInit)
+{
+   /*
+   Builder::init used to close and reopen the db envs, after the headers and
+   after each scan pass. A read tx open at that moment (a client request, for
+   instance) made the close throw, uncaught on the bdm thread, which ended
+   the process.
+
+   With --ephemeral the bdm thread opens the envs and waits on the start
+   signal, so the read tx can be opened before init runs. A first run
+   registers and scans an address, so that on the second run init goes
+   through the scan as well. Ran as a death test so an abort is reported as
+   a failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      //first run: scan an address
+      clients_->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients_, Config::BitcoinSettings::getMagicBytes());
+      std::vector<BinaryData> scrAddrVec{ TestChain::scrAddrA };
+      DBTestUtils::registerWallet(
+         clients_, bdvID, scrAddrVec, "wallet1", false);
+      theBDMt_->start(Config::DBSettings::initMode());
+      theBDMt_->bdm()->signalStart(true);
+      if (theBDMt_->bdm()->waitUntilReady(30s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+      DBTestUtils::goOnline(clients_, bdvID);
+      DBTestUtils::waitOnBDVReady(clients_, bdvID);
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      delete clients_;
+      delete theBDMt_;
+
+      //second run, with a read tx open while init runs
+      initBDM();
+      theBDMt_->start(Config::DBSettings::initMode());
+      bool open = false;
+      for (unsigned i=0; i<100; i++) {
+         if (iface_->databasesAreOpen()) {
+            open = true;
+            break;
+         }
+         std::this_thread::sleep_for(100ms);
+      }
+      if (!open) {
+         std::_Exit(3);
+      }
+
+      {
+         auto tx = iface_->beginTransaction(
+            DB_SELECT::KNOWNHASHES, LMDB::Mode::ReadOnly);
+         theBDMt_->bdm()->signalStart(true);
+         if (theBDMt_->bdm()->waitUntilReady(30s) != BDMState::Ready) {
+            std::_Exit(4);
+         }
+      }
+
+      //close the db before leaving: on macOS, lmdb locks are named
+      //semaphores that outlive a process ending with the db open
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      delete clients_;
+      delete theBDMt_;
       std::_Exit(0);
    };
    EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
