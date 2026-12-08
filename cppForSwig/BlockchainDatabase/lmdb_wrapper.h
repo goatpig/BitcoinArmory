@@ -22,8 +22,6 @@
 #include <Utils/Types.h>
 #include "lmdbpp.h"
 
-#define SHARD_FILTER_DBKEY          0xAC28337D
-
 class TxFilterPoolWriter;
 struct StoredDBInfo;
 struct TxOutData;
@@ -56,7 +54,6 @@ class TxOut;
 class TxRef;
 
 struct StoredHeader;
-struct StoredTxOut;
 
 enum class DbPrefix : uint8_t;
 

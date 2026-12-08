@@ -389,7 +389,6 @@ namespace Armory
             std::shared_ptr<MempoolSnapshot>);
 
          void updateZCinDB(void);
-         void updateZCinDB(DbUpdateBatch);
          void handleInvTx(void);
 
          BatchTxMap getBatchTxMap(

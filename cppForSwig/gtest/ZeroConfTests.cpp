@@ -2354,15 +2354,17 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrB, bdm), 20 * COIN);
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 65 * COIN);
 
-   //pull ZC from DB, verify it's carrying the proper data
    /*
+   Pull zc from DB, verify it's carrying the proper data
+
    The zc is written to the db on its own thread (updateZCinDB), and the
    new zc notification doesn't wait on that write. Wait for it to land
-   before opening the read transaction below: it would pin the snapshot
+   while cycling the read transaction, otherwise it would pin the snapshot
    this loop is waiting on. The checks below report a timeout.
    */
    auto zcKey = Types::constructZCKey(0);
    unsigned readAttemptCounter = 0;
+   uint32_t zcTime = UINT32_MAX;
    for (; readAttemptCounter < 500; readAttemptCounter++) {
       try {
          auto zcTx = iface_->getZeroConfTx(zcKey);
@@ -2371,14 +2373,18 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
          ASSERT_EQ(zcTx.getNumTxOut(), 2U);
          auto txOut0 = zcTx.getTxOutCopy(0);
          EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
+         EXPECT_EQ(zcTx.getDBKey(), zcKey);
+         zcTime = zcTx.getTxTime();
          break;
       } catch (const std::out_of_range& e) {
          std::this_thread::sleep_for(10ms);
       }
    }
    ASSERT_NE(readAttemptCounter, 500);
+   EXPECT_NE(zcTime, UINT32_MAX);
+   EXPECT_GE(zcTime + 10, time(0));
 
-   //check ZChash in DB
+   //check ZChash in mempool
    {
       auto ss = theBDMt_->bdm()->zeroConfCont()->getSnapshot();
       EXPECT_EQ(ss->getHashForKey(zcKey), ZChash1);
@@ -2426,7 +2432,10 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
       auto zcTx3 = iface_->getZeroConfTx(zcKey);
       EXPECT_EQ(zcTx3.getThisHash(), ZChash1);
       EXPECT_EQ(zcTx3.getSize(), TestChain::zcTxSize);
+      EXPECT_EQ(zcTx3.getDBKey(), zcKey);
+      EXPECT_EQ(zcTx3.getTxTime(), zcTime);
       EXPECT_EQ(zcTx3.getNumTxOut(), 2U);
+
       auto txOut0 = zcTx3.getTxOutCopy(0);
       EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
    } catch (const std::out_of_range& e) {

@@ -239,7 +239,9 @@ void Transaction::drop()
    if (rc != MDB_SUCCESS) {
       std::cout << "failed to drop db, returned following error string: "
          << errorString(rc) << std::endl;
-      throw Exception("Failed to erase (" + errorString(rc) + ")");
+      throw Exception(std::format(
+         "Drop operation failed with error: {}", errorString(rc)
+      ));
    }
 }
 

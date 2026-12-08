@@ -312,7 +312,6 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::purge(
    }
 
    //get all txhashes for the new blocks
-   DbUpdateBatch batch;
    auto currentHeader = reorgState.prevTop;
    if (!reorgState.prevTopStillValid) {
       currentHeader = reorgState.reorgBranchPoint;
@@ -423,15 +422,15 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::dropZC(
 }
 
 std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::dropZCs(
-   std::shared_ptr<MempoolSnapshot> ss, const std::set<Types::TxKey>& zcKeys)
+   std::shared_ptr<MempoolSnapshot> ss, const std::set<Types::TxKey>& keysToDelete)
 {
-   if (zcKeys.empty()) {
+   if (keysToDelete.empty()) {
       return {};
    }
 
    std::map<Types::TxKey, std::shared_ptr<ParsedTx>> droppedZCs;
-   auto rIter = zcKeys.rbegin();
-   while (rIter != zcKeys.rend()) {
+   auto rIter = keysToDelete.rbegin();
+   while (rIter != keysToDelete.rend()) {
       auto keyToDrop = *rIter++;
       auto dropped = dropZC(ss, keyToDrop);
       dropped.erase(keyToDrop);
@@ -440,8 +439,7 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::dropZCs(
 
    //TODO: drop invalidated zc and children from DB *after* reparsing
 
-   DbUpdateBatch batch;
-   batch.txKeysToDelete = zcKeys;
+   DbUpdateBatch batch{ {}, keysToDelete };
    dbUpdateQueue_.push_back(std::move(batch));
    return droppedZCs;
 }
@@ -885,29 +883,22 @@ void ZeroConfContainer::updateZCinDB()
       DbUpdateBatch batch;
       try {
          batch = std::move(dbUpdateQueue_.pop_front());
+         if (!batch.hasData()) {
+            continue;
+         }
       } catch (const Threading::StopBlockingLoop&) {
          break;
       }
-      updateZCinDB(std::move(batch));
-   }
-}
 
-void ZeroConfContainer::updateZCinDB(DbUpdateBatch batch)
-{
-   if (!batch.hasData()) {
-      return;
-   }
-   auto tx = db_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
-
-   for (auto& zcPair : batch.zcsToWrite) {
-      db_->storeZeroConfTx(zcPair.first, zcPair.second->getTxObj());
-   }
-
-   for (auto& key : batch.txKeysToDelete) {
-      BinaryWriter bwKey{8};
-      bwKey.put_uint64_t(key);
-      LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
-      tx->erase(keyRef);
+      auto tx = db_->beginTransaction(
+         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
+      for (const auto& zcPair : batch.zcsToWrite) {
+         db_->storeZeroConfTx(zcPair.first, zcPair.second->getTxObj());
+      }
+      for (const auto& key : batch.txKeysToDelete) {
+         LMDB::DataRef keyRef{ sizeof(Types::TxKey), (const uint8_t*)&key };
+         tx->erase(keyRef);
+      }
    }
 }
 
@@ -931,7 +922,7 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
             Types::TxKey zckey;
             std::memcpy(&zckey, keyRef.getPtr(), sizeof(Types::TxKey));
             if (Types::isThisATxIOKey(zckey) || !Types::isThisAZCKey(zckey)) {
-               //TxOut, ignore it
+               //not a relevant key, ignore it
                continue;
             }
             try {

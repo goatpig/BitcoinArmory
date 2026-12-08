@@ -835,13 +835,13 @@ void LMDBBlockDatabase::putBareHeader(const StoredHeader& sbh)
 void LMDBBlockDatabase::storeZeroConfTx(
    const Types::TxKey& zcKey, const Tx& txObj)
 {
-   BinaryWriter bwKey{8};
-   bwKey.put_uint64_t(zcKey);
-   LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
+   LMDB::DataRef keyRef{ sizeof(Types::TxKey), (const uint8_t*)&zcKey};
 
    BinaryWriter bwVal;
-   bwVal.put_BinaryData(txObj.serialize());
+   bwVal.put_uint32_t(txObj.getSize());
    bwVal.put_uint32_t(txObj.getTxTime());
+   bwVal.put_BinaryData(txObj.getThisHash());
+   bwVal.put_BinaryData(txObj.serialize());
    LMDB::DataRef valRef{bwVal.getSize(), bwVal.getDataRef().getPtr()};
 
    auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
@@ -851,20 +851,40 @@ void LMDBBlockDatabase::storeZeroConfTx(
 ////////////////////////////////////////////////////////////////////////////////
 Tx LMDBBlockDatabase::getZeroConfTx(const Types::TxKey& zcKey) const
 {
-   BinaryWriter bwKey{8};
-   bwKey.put_uint64_t(zcKey);
+   BinaryDataRef keyRef{(const uint8_t*)&zcKey, sizeof(Types::TxKey)};
 
    auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
    auto ldbIter = tx->getIterator();
-   if (!ldbIter.seekToExact(bwKey.getDataRef())) {
-      throw std::out_of_range("no zctx at this key");
+   if (!ldbIter.seekToExact(keyRef)) {
+      throw std::out_of_range(std::format("no zctx at this key: {:x}", zcKey));
    }
 
-   auto txRefReader = ldbIter.getValueReader();
-   Tx result{txRefReader}; //will throw if deser fails
-   if (txRefReader.getSizeRemaining() == 4) {
-      result.setTxTime(txRefReader.get_uint32_t());
+   auto valueReader = ldbIter.getValueReader();
+   if (valueReader.getSize() < 41) {
+      //value has to be big enough to house size + timestamp + hash + tx
+      throw BtcUtils::BlockDeserializingException(
+         "zeroconf tx on db is too short");
    }
+
+   auto txSize = valueReader.get_uint32_t();
+   auto timestamp = valueReader.get_uint32_t();
+   auto txHash = valueReader.get_BinaryData(32);
+   if (txSize != valueReader.getSizeRemaining()) {
+      throw BtcUtils::BlockDeserializingException(std::format(
+         "announced tx size mismatch: {} vs {}",
+         txSize, valueReader.getSizeRemaining()
+      ));
+   }
+
+   Tx result{valueReader}; //will throw if deser fails
+   if (txHash != result.getThisHash()) {
+      throw BtcUtils::BlockDeserializingException(std::format(
+         "tx does not match the announced hash: {} vs {}",
+         txHash.toHexStr(), result.getThisHash().toHexStr()
+      ));
+   }
+   result.setTxTime(timestamp);
+   result.setTxKey(zcKey);
    return result;
 }
 
