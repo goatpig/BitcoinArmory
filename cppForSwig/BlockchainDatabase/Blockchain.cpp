@@ -467,7 +467,7 @@ void Blockchain::putNewHeaders(LMDBBlockDatabase *db)
       sbh.createFromBlockHeader(*header);
       //assume the header is valid for now
       sbh.merkleValid = true;
-      db->putBareHeader(sbh);
+      db->putHeader(sbh);
    }
 
    //update SDBI, keep within the batch transaction
@@ -652,7 +652,7 @@ void Blockchain::flagInvalidBlocks(LMDBBlockDatabase* db,
 
       StoredHeader sbh;
       sbh.createFromBlockHeader(*header);
-      db->putBareHeader(sbh);
+      db->putHeader(sbh);
    }
 }
 

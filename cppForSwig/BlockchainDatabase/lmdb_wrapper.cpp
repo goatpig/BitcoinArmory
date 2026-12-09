@@ -131,10 +131,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 // exceptions
-FilterException::FilterException(const std::string& err) :
-   std::runtime_error(err)
-{}
-
 LmdbWrapperException::LmdbWrapperException(const std::string& err) :
    std::runtime_error(err)
 {}
@@ -807,12 +803,10 @@ void LMDBBlockDatabase::readAllHeaders(
    } while (ldbIter.advanceAndRead());
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// Puts bare header into HEADERS DB
-void LMDBBlockDatabase::putBareHeader(const StoredHeader& sbh)
+void LMDBBlockDatabase::putHeader(const StoredHeader& sbh)
 {
-   if (!sbh.isInitialized()) {
-      LOGERR << "Attempting to put uninitialized bare header into DB";
+   if (!sbh.isValid()) {
+      LOGERR << "Attempting to put invalid header into DB";
       return;
    }
 
@@ -848,7 +842,6 @@ void LMDBBlockDatabase::storeZeroConfTx(
    tx->insert(keyRef, valRef);
 }
 
-////////////////////////////////////////////////////////////////////////////////
 Tx LMDBBlockDatabase::getZeroConfTx(const Types::TxKey& zcKey) const
 {
    BinaryDataRef keyRef{(const uint8_t*)&zcKey, sizeof(Types::TxKey)};
@@ -1035,12 +1028,6 @@ void LMDBBlockDatabase::openDB(DB_SELECT db)
 {
    auto dbPtr = getDbPtr(db);
    dbPtr->open();
-}
-
-void LMDBBlockDatabase::closeDB(DB_SELECT db)
-{
-   auto dbPtr = getDbPtr(db);
-   dbPtr->close();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
