@@ -909,6 +909,7 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
    std::map<Types::TxKey, std::shared_ptr<ParsedTx>> zcMap;
 
    if (!clearMempool) {
+      size_t invalidKeyCount = 0;
       auto tx = db_->beginTransaction(
          DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
       auto dbIter = tx->getIterator();
@@ -935,11 +936,14 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
                continue;
             }
          } else {
-            LOGWARN << std::format(
-               "unknown key found in ZC mempool: {}", keyRef.toHexStr());
+            ++invalidKeyCount;
             continue;
          }
       } while (dbIter.advanceAndRead());
+      if (invalidKeyCount > 0) {
+         LOGWARN << std::format("found {} invalid keys in the mempool",
+            invalidKeyCount);
+      }
    } else {
       LOGWARN << "mempool was flagged for deletion!";
       auto tx = db_->beginTransaction(
