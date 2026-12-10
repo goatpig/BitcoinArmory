@@ -777,51 +777,31 @@ void LMDBBlockDatabase::readAllHeaders(
          continue;
       }
 
-      //key is uniqueID in BE
       Types::BlockKey blockKey;
       std::memcpy(&blockKey, keyRef.getPtr(), sizeof(Types::BlockKey));
       if (blockKey == 0xFFFFFFFF) {
          //we've hit the SDBI entry, we are done
          return;
       }
-      Types::BlockId uniqueID = Types::getBlockIdFromKey(blockKey);
 
-      //header data
-      auto brrVal = ldbIter.getValueReader();
       auto regHead = std::make_shared<BlockHeader>(
-         brrVal.get_BinaryDataRef(HEADER_SIZE));
-
-      //metadata
-      regHead->setBlockSize(brrVal.get_uint32_t());
-      regHead->setNumTx(brrVal.get_uint32_t());
-      regHead->setBlockFileOffset(brrVal.get_uint64_t());
-      regHead->setBlockFileId(brrVal.get_uint16_t());
-      regHead->setUniqueID(uniqueID);
-      regHead->setMerkleValid((bool)brrVal.get_uint8_t());
-
+         blockKey, ldbIter.getValueRef());
       callback(regHead);
    } while (ldbIter.advanceAndRead());
 }
 
-void LMDBBlockDatabase::putHeader(const StoredHeader& sbh)
+void LMDBBlockDatabase::putHeader(const BlockHeader& header)
 {
-   if (!sbh.isValid()) {
-      LOGERR << "Attempting to put invalid header into DB";
-      return;
-   }
-
-   if (sbh.uniqueID == UINT32_MAX) {
+   if (header.getUniqueID() == UINT32_MAX) {
       throw LmdbWrapperException("Attempted to put a header with no ID");
    }
-
-   Types::BlockKey blockKey = Types::getBlockKeyFromId(sbh.uniqueID);
-   LMDB::DataRef keyRef{4, (const char*)&blockKey};
-
+   Types::BlockKey blockKey = Types::getBlockKeyFromId(header.getUniqueID());
    BinaryWriter bwData;
-   sbh.serializeDBValue(bwData);
-   LMDB::DataRef valRef{bwData.getSize(), bwData.getDataRef().getPtr()};
+   header.serialize(bwData);
 
    auto tx = beginTransaction(DB_SELECT::HEADERS, LMDB::Mode::ReadWrite);
+   LMDB::DataRef keyRef{sizeof(Types::BlockKey), (const char*)&blockKey};
+   LMDB::DataRef valRef{bwData.getSize(), bwData.getDataRef().getPtr()};
    tx->insert(keyRef, valRef);
 }
 

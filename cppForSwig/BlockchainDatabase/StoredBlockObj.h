@@ -24,30 +24,6 @@
 
 #define ARMORY_DB_VERSION   0x9702
 
-enum class DB_SELECT : int
-{
-   HEADERS,
-   SCRADDR,
-   TXOUTS,
-   TXINS,
-   TXHINTS,
-   TXFILTERS,
-   KNOWNHASHES,
-   ZERO_CONF,
-};
-
-enum class SPENTNESS : int
-{
-   UNSPENT = 1,
-   SPENT,
-   SPENTUNK,
-};
-
-namespace Armory
-{
-   class BlockHeader;
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 struct StoredDBInfo
 {
@@ -80,37 +56,36 @@ struct TxOutData
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-struct StoredHeader
+class StoredHeader
 {
-   bool isInitialized(void) const;
-   Armory::BlockHeader getBlockHeaderCopy(void) const;
-   BinaryData getSerializedBlockHeader(void) const;
-   void createFromBlockHeader(const Armory::BlockHeader&);
-   uint32_t getNumTx(void);
-   bool haveFullBlock(void) const;
+private:
+   uint32_t numTx_ = UINT32_MAX;
 
-   void setHeaderData(const BinaryData&);
-   void serializeDBValue(BinaryWriter&) const;
+   BinaryData rawHeader_;
+   Armory::Hash32 thisHash_;
+   std::vector<Tx> txs_;
 
-   void pprintOneLine(uint32_t = 3) const;
-   void pprintFullBlock(uint32_t = 3) const;
+public:
+   size_t                  offset = SIZE_MAX;
+   size_t                  numBytes = UINT32_MAX;
+   Armory::Types::BlockId  uniqueID = Armory::Types::INVALID_BLOCK_ID;
+   uint16_t                fileID;
+   bool                    merkleValid = true;
 
-   void unserializeHeader(BinaryRefReader);
+public:
+   StoredHeader(void);
+
+   bool isValid(void) const;
+   bool hasFullBlock(void) const;
+   uint32_t getNumTx(void) const;
+
+   void unserializeHeader(BinaryRefReader, bool = false);
    void unserializeFullBlock(BinaryRefReader, bool = false);
 
+   const Armory::Hash32& getThisHash(void) const;
    const Tx& getTx(Armory::Types::TxId) const;
    const BinaryData& getSerializedTx(Armory::Types::TxId) const;
 
-public:
-   BinaryData dataCopy;
-   BinaryData thisHash;
-   std::vector<Tx> txs;
-
-   size_t                  offset = SIZE_MAX;
-   size_t                  numBytes = UINT32_MAX;
-   uint32_t                numTx = UINT32_MAX;
-   Armory::Types::BlockId  uniqueID = Armory::Types::INVALID_BLOCK_ID;
-   uint32_t                unserArmVer;
-   uint16_t                fileID;
-   bool                    merkleValid = true;
+   void pprintOneLine(uint32_t = 3) const;
+   void pprintFullBlock(uint32_t = 3) const;
 };

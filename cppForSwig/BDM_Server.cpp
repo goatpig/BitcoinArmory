@@ -604,14 +604,14 @@ namespace {
             unsigned i = 0;
             for (const auto& header : headers) {
                auto capnHeader = capnHeaders[i++];
-               const auto& thisHash = header->getThisHash();
+               const auto& thisHash = header->thisHash;
                capnHeader.setThisHash(capnp::Data::Builder(
                   (uint8_t*)thisHash.data, 32));
-               const auto& prevHash = header->getPrevHash();
+               const auto& prevHash = header->prevHash;
                capnHeader.setPrevHash(capnp::Data::Builder(
                   (uint8_t*)prevHash.data, 32));
 
-               capnHeader.setTimestamp(header->getTimestamp());
+               capnHeader.setTimestamp(header->timestamp);
                capnHeader.setBlockSize(header->getBlockSize());
                capnHeader.setNumTxs(header->getNumTx());
                capnHeader.setHeight(header->getBlockHeight());
@@ -646,14 +646,14 @@ namespace {
             unsigned i = 0;
             for (const auto& header : headers) {
                auto capnHeader = capnHeaders[i++];
-               const auto& thisHash = header->getThisHash();
+               const auto& thisHash = header->thisHash;
                capnHeader.setThisHash(capnp::Data::Builder(
                   (uint8_t*)thisHash.data, 32));
-               const auto& prevHash = header->getPrevHash();
+               const auto& prevHash = header->prevHash;
                capnHeader.setPrevHash(capnp::Data::Builder(
                   (uint8_t*)prevHash.data, 32));
 
-               capnHeader.setTimestamp(header->getTimestamp());
+               capnHeader.setTimestamp(header->timestamp);
                capnHeader.setBlockSize(header->getBlockSize());
                capnHeader.setNumTxs(header->getNumTx());
                capnHeader.setHeight(header->getBlockHeight());

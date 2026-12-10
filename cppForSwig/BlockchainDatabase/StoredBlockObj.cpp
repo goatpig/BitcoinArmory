@@ -15,6 +15,7 @@
 
 #include "StoredBlockObj.h"
 #include <Utils/BtcUtils.h>
+#include <Utils/Cryptography.h>
 #include <Utils/varint.h>
 #include <Utils/DBUtils.h>
 #include <Utils/ArmoryErrors.h>
@@ -97,21 +98,31 @@ void StoredDBInfo::unserializeDBValue(BinaryDataRef bdr)
 
 /////////////////////////////////////////////////////////////////////////////
 // StoredHeader
-bool StoredHeader::haveFullBlock() const
+StoredHeader::StoredHeader()
+{}
+
+bool StoredHeader::isValid() const
 {
-   if (dataCopy.getSize() != HEADER_SIZE) {
-      return false;
-   }
-   return numTx != UINT32_MAX && txs.size() == numTx;
+   return rawHeader_.getSize() == HEADER_SIZE && merkleValid;
+}
+
+bool StoredHeader::hasFullBlock() const
+{
+   return numTx_ != 0 && txs_.size() == numTx_;
 }
 
 ////////
+const Hash32& StoredHeader::getThisHash() const
+{
+   return thisHash_;
+}
+
 const Tx& StoredHeader::getTx(Types::TxId txId) const
 {
-   if (txId >= txs.size()) {
+   if (!hasFullBlock() || txId >= txs_.size()) {
       throw std::runtime_error(std::format("no tx for index {}", txId));
    }
-   return txs[txId];
+   return txs_[txId];
 }
 
 const BinaryData& StoredHeader::getSerializedTx(Types::TxId txId) const
@@ -121,30 +132,52 @@ const BinaryData& StoredHeader::getSerializedTx(Types::TxId txId) const
 }
 
 ////////
-void StoredHeader::unserializeHeader(BinaryRefReader brr)
+void StoredHeader::unserializeHeader(BinaryRefReader brr,
+   bool withPrefix)
 {
-   BlockHeader bh(brr.get_BinaryDataRef(HEADER_SIZE));
-   uint32_t nTx = (uint32_t)brr.get_var_int();
-
-   createFromBlockHeader(bh);
-   numTx = nTx;
-
-   numBytes = HEADER_SIZE + BtcUtils::calcVarIntSize(numTx);
-   if (dataCopy.getSize() != HEADER_SIZE) {
-      LOGERR << "Unserializing header did not produce 80-byte object!";
-      return;
+   if (!rawHeader_.empty()) {
+      throw std::runtime_error("StoredHeader already initialized");
    }
 
-   if (numBytes > brr.getSize()) {
-      LOGERR << "Anticipated size of block header is more than what we have";
-      throw BtcUtils::BlockDeserializingException();
+   if (withPrefix) {
+      BinaryData magic  = brr.get_BinaryData(4);
+      uint32_t   nBytes = brr.get_uint32_t();
+      if (brr.getSizeRemaining() < nBytes) {
+         LOGERR << "Not enough bytes remaining in BRR to read block";
+         return;
+      }
    }
-   thisHash = BtcUtils::getHash256(dataCopy);
+
+   try {
+      rawHeader_ = brr.get_BinaryDataRef(HEADER_SIZE);
+      Cryptography::Hash::getHash256(rawHeader_, (uint8_t*)&thisHash_.data);
+
+      numTx_ = brr.get_var_int();
+      if (numTx_ > 0x3FFF) {
+         throw std::runtime_error(std::format("numTx > 16383"));
+      }
+      for (size_t i = 0; i < numTx_; i++) {
+         auto txSize = BtcUtils::TxCalcLength(
+            brr.getCurrPtr(), brr.getSizeRemaining(),
+            nullptr, nullptr, nullptr);
+         brr.advance(txSize);
+      }
+      numBytes = brr.getPosition() - (withPrefix ? 8 : 0);
+   } catch (const std::exception& e) {
+      LOGERR << "failed to parse block with error: " << e.what();
+      merkleValid = false;
+      numTx_ = UINT32_MAX;
+      rawHeader_.clear();
+   }
 }
 
 void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
    bool withPrefix)
 {
+   if (!rawHeader_.empty()) {
+      throw std::runtime_error("StoredHeader already initialized");
+   }
+
    if (withPrefix) {
       BinaryData magic  = brr.get_BinaryData(4);
       uint32_t   nBytes = brr.get_uint32_t();
@@ -155,52 +188,49 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
       }
    }
 
-   std::vector<Types::TxHash> allTxHashes;
-   auto rawHeader = brr.get_BinaryData(HEADER_SIZE);
-   BlockHeader bh(rawHeader.getRef());
-   bh.setRawData(std::move(rawHeader));
-   createFromBlockHeader(bh);
+   rawHeader_ = brr.get_BinaryData(HEADER_SIZE);
+   Cryptography::Hash::getHash256(rawHeader_, (uint8_t*)&thisHash_.data);
 
-   uint32_t nTx = (uint32_t)brr.get_var_int();
-   numBytes = HEADER_SIZE + BtcUtils::calcVarIntSize(nTx);
-   if (dataCopy.getSize() != HEADER_SIZE) {
-      LOGERR << "Unserializing header did not produce 80-byte object!";
+   std::vector<Types::TxHash> allTxHashes;
+   try {
+      numTx_ = brr.get_var_int();
+      if (numTx_ > 0x3FFF) {
+         throw std::runtime_error(std::format("numTx > 16383"));
+      }
+      allTxHashes.reserve(numTx_);
+      txs_.reserve(numTx_);
+      for (uint32_t tx = 0; tx < numTx_; tx++) {
+         //deser the tx
+         Tx thisTx(brr);
+
+         //save the hash for merkle computation
+         allTxHashes.emplace_back(thisTx.getThisHash());
+
+         //add tx to the vector
+         txs_.emplace_back(std::move(thisTx));
+      }
+      numBytes = brr.getPosition() - (withPrefix ? 8 : 0);
+   } catch (const std::exception& e) {
+      LOGERR << "failed to parse block with error: " << e.what();
+      merkleValid = false;
+      numTx_ = UINT32_MAX;
+      rawHeader_.clear();
+      txs_.clear();
       return;
    }
 
-   if (numBytes > brr.getSize()) {
-      LOGERR << "Anticipated size of block header is more than what we have";
-      throw BtcUtils::BlockDeserializingException();
-   }
-
-   allTxHashes.reserve(nTx);
-   txs.reserve(nTx);
-   BtcUtils::getHash256(dataCopy, thisHash);
-   for (uint32_t tx = 0; tx < nTx; tx++) {
-      // We're going to have to come back to the beginning of the tx, later
-      size_t txStart = brr.getPosition();
-
-      // Read a regular tx and then convert it
-      Tx thisTx(brr);
-      numBytes += thisTx.getSize();
-
-      //save the hash for merkle computation
-      allTxHashes.emplace_back(thisTx.getThisHash());
-
-      //add it tx to the map
-      txs.emplace_back(std::move(thisTx));
-   }
-
-   if (nTx == 0 || nTx != allTxHashes.size()) {
+   if (numTx_ == 0 || numTx_ != txs_.size()) {
       LOGERR << "Mismatch between numtx and allTxHashes.size() or 0 tx in block";
-      throw BtcUtils::BlockDeserializingException();
+      merkleValid = false;
+      return;
    }
 
    //compute the merkle root and compare to the header's
+   BinaryDataRef merkleRoot = rawHeader_.getSliceRef(36, 32);
    BinaryData computedMerkleRoot = BtcUtils::calculateMerkleRoot(allTxHashes);
-   if (computedMerkleRoot != bh.getMerkleRoot()) {
+   if (computedMerkleRoot != merkleRoot) {
+      merkleValid = false;
       LOGERR << "Merkle root mismatch! Raw block data is corrupt!";
-      throw BtcUtils::BlockDeserializingException();
    }
 }
 
@@ -210,96 +240,26 @@ void StoredHeader::pprintOneLine(uint32_t indent) const
    for (uint32_t i = 0; i < indent; i++) {
       std::cout << " ";
    }
-   std::cout << "HEADER: " << thisHash.getSliceCopy(0, 4).toHexStr()
-      << "     #Tx: " << numTx
+   std::cout << "HEADER: " << thisHash_.toHexStr()
+      << "     #Tx: " << numTx_
       << std::endl;
 }
 
 void StoredHeader::pprintFullBlock(uint32_t indent) const
 {
    pprintOneLine(indent);
-   if (numTx > 10000) {
+   if (numTx_ > 10000) {
       std::cout << "      <No tx to print>" << std::endl;
       return;
    }
 
-   for (Types::TxId i = 0; i < txs.size(); i++) {
-      pprintTx(indent + 3, txs[i], i);
+   for (Types::TxId i = 0; i < txs_.size(); i++) {
+      pprintTx(indent + 3, txs_[i], i);
    }
 }
 
 ////////
-bool StoredHeader::isInitialized() const
+uint32_t StoredHeader::getNumTx() const
 {
-   return dataCopy.getSize() == 80;
-}
-
-uint32_t StoredHeader::getNumTx()
-{
-   return isInitialized() ? numTx : 0;
-}
-
-void StoredHeader::createFromBlockHeader(const BlockHeader& bh)
-{
-   const auto& rawHeader = bh.getRawData();
-   if (rawHeader.empty()) {
-      throw std::runtime_error("header does not carry data");
-   }
-   setHeaderData(bh.getRawData());
-   numTx = bh.getNumTx();
-   numBytes = bh.getBlockSize();
-
-   fileID = bh.getBlockFileId();
-   offset = bh.getOffset();
-   uniqueID = bh.getUniqueID();
-   merkleValid = bh.isMerkleValid();
-}
-
-////////
-void StoredHeader::setHeaderData(const BinaryData& header80B)
-{
-   if (header80B.getSize() != HEADER_SIZE) {
-      LOGERR << "Asked to unserialize a non-80-byte header";
-      return;
-   }
-   dataCopy.copyFrom(header80B);
-   BtcUtils::getHash256(header80B, thisHash);
-}
-
-BlockHeader StoredHeader::getBlockHeaderCopy() const
-{
-   if (!isInitialized()) {
-      throw std::runtime_error("SBH is no initialized");
-   }
-
-   BlockHeader bh(dataCopy);
-   bh.setNumTx(numTx);
-   bh.setBlockSize(numBytes);
-   bh.setBlockFileId(fileID);
-   bh.setBlockFileOffset(offset);
-   return bh;
-}
-
-BinaryData StoredHeader::getSerializedBlockHeader() const
-{
-   if (!isInitialized()) {
-      return {};
-   }
-   return dataCopy;
-}
-
-void StoredHeader::serializeDBValue(BinaryWriter& bw) const
-{
-   if (!isInitialized()) {
-      LOGERR << "Attempted to serialize uninitialized block header";
-      return;
-   }
-
-   bw.put_BinaryData(dataCopy);
-   bw.put_uint32_t(numBytes);
-   bw.put_uint32_t(numTx);
-   bw.put_uint64_t(offset);
-   bw.put_uint16_t(fileID);
-   //set valid merkle by default, update it on failed check
-   bw.put_uint8_t(merkleValid);
+   return numTx_;
 }

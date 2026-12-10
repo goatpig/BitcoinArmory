@@ -170,7 +170,8 @@ namespace Armory
       BinaryData getPushDataHeader(const BinaryData&);
 
       //////////////////////////////////////////////////////////////////////////
-      double convertDiffBitsToDouble(const BinaryData&);
+      double convertDiffBitsToDouble(BinaryDataRef);
+      double convertDiffBitsToDouble(uint32_t);
       BinaryData convertDoubleToDiffBits(double);
 
       //////////////////////////////////////////////////////////////////////////

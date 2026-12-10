@@ -378,7 +378,7 @@ bool Builder::init()
       auto topScannedBlockHash = initTransactionHistory(reorgState);
       cycleDatabases();
 
-      if (blockchain_->top()->getThisHash() == topScannedBlockHash) {
+      if (blockchain_->top()->thisHash == topScannedBlockHash) {
          break;
       }
 
@@ -466,11 +466,9 @@ BlockOffset Builder::parseForNewHeaders(const BDMProgress::ReportFunc&)
                throw BtcUtils::BlockDeserializingException(
                   "not enough data for a header");
             }
-            BinaryData rawData{ptr, HEADER_SIZE};
-            auto header = std::make_shared<BlockHeader>(rawData.getRef());
+            auto header = std::make_shared<BlockHeader>(ptr, HEADER_SIZE);
             header->setBlockSize(size);
             header->setBlockFileOffset(offset);
-            header->setRawData(std::move(rawData));
             try {
                BinaryRefReader brr{ptr, size};
                brr.advance(HEADER_SIZE);
@@ -656,9 +654,9 @@ std::set<uint32_t> Builder::addBlocksToDB(
          auto header = std::make_shared<BlockHeader>(data, size);
 
          //check if block hash is known
-         auto headerIter = headerSet.find(header->getThisHash());
+         auto headerIter = headerSet.find(header->thisHash);
          if (headerIter == headerSet.end()) {
-            LOGERR << "unknown header hash: " << header->getThisHash().toHexStr();
+            LOGERR << "unknown header hash: " << header->thisHash.toHexStr();
             return false;
          }
          auto knownHeader = *headerIter;
@@ -701,41 +699,6 @@ std::set<uint32_t> Builder::addBlocksToDB(
       LOGWARN << "halted block file parsing with error: " << e.what();
    }
 
-   //blocksVec only carries unchecked blocks
-   #if 0
-   //tx filters are disabled in DB_BARE for now
-   if (!fullHints) {
-      //process filters
-      if (Config::DBSettings::getDbType() == ARMORY_DB_TYPE::Super) {
-         //pull existing file filter bucket from db (if any)
-         auto pool = db_->getFilterPoolWriter(bdc.fileID);
-
-         if (blocksVec.empty()) {
-            if (pool.isValid()) {
-               //this block has a filter pool and there is no data to append,
-               //we can return
-               return invalidBlockIds;
-            }
-
-            //if we got this far, this block file does not add any new blocks
-            //to the chain, but it still needs an empty filter pool for the
-            //resolver to fetch. we simply let it run on an empty block set
-         }
-
-         //tally all block filters
-         std::map<uint32_t, std::shared_ptr<BlockHashVector>> allFilters;
-         for (const auto& block : blocksVec) {
-            allFilters.emplace(block->uniqueID(), block->getTxFilter());
-         }
-
-         //update bucket
-         pool.update(allFilters);
-
-         //update db entry
-         db_->putFilterPoolForFileNum(bdc.fileID, pool);
-      }
-   }
-   #endif
    if (fullHints) {
       bdc.data->clear();
       TxHashBdMap hMap;
@@ -850,13 +813,13 @@ Hash32 Builder::scanHistory(const ReorganizationState& reorgState,
    if (startHeader == nullptr) {
       startHeader = blockchain_->getGenesisHeader();
    } else if (startHeader->getNextHash() == nullptr) {
-      if (startHeader->getThisHash() == blockchain_->top()->getThisHash()) {
+      if (startHeader->thisHash == blockchain_->top()->thisHash) {
          //nothing left to scan
          lastScanRange = std::make_pair(
-            startHeader->getThisHash(),
-            startHeader->getThisHash()
+            startHeader->thisHash,
+            startHeader->thisHash
          );
-         return startHeader->getThisHash();
+         return startHeader->thisHash;
       } else {
          throw std::runtime_error("mangled next hash");
       }
@@ -881,7 +844,7 @@ Hash32 Builder::scanHistory(const ReorganizationState& reorgState,
 
       scrAddrFilter_->updateScannedHash(bcs.getTopScannedBlockHash());
       lastScanRange = std::make_pair(
-         startHeader->getThisHash(),
+         startHeader->thisHash,
          bcs.getTopScannedBlockHash()
       );
       return bcs.getTopScannedBlockHash();
@@ -923,7 +886,7 @@ ReorganizationState Builder::update()
 
    //scan new blocks
    auto topScannedHash = scanHistory(reorgState, false, false);
-   if (topScannedHash != blockchain_->top()->getThisHash()) {
+   if (topScannedHash != blockchain_->top()->thisHash) {
       LOGERR << "scan failure during DatabaseBuilder::update";
       throw std::runtime_error("scan failure during DatabaseBuilder::update");
    }

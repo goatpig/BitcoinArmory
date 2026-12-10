@@ -57,7 +57,7 @@ void Blockchain::clear()
    Hash32 emptyPrev{};
    Hash32 emptyMerkle{};
    auto genesisBlock = std::shared_ptr<BlockHeader>(new BlockHeader(
-      genHash, emptyPrev, emptyMerkle, 1, 0, 0));
+      genHash, emptyPrev, emptyMerkle, 1, 0, 0, 0x1d00ffff00000000));
    genesisBlock->setUniqueID(1);
    headerSet_.emplace(genesisBlock);
 
@@ -157,7 +157,7 @@ ReorganizationState Blockchain::organize(bool force, bool verbose)
       auto header = st.prevTop;
       while (header->getUniqueID() != st.reorgBranchPoint->getUniqueID()) {
          st.invalidatedBlockIds.emplace_back(header->getUniqueID());
-         auto headerIter = headerSet_.find(header->prevHash_);
+         auto headerIter = headerSet_.find(header->prevHash);
          if (headerIter == headerSet_.end()) {
             break;
          }
@@ -167,7 +167,7 @@ ReorganizationState Blockchain::organize(bool force, bool verbose)
       header = st.newTop;
       while (header->getUniqueID() != st.reorgBranchPoint->getUniqueID()) {
          st.newMainBranchIds.emplace_back(header->getUniqueID());
-         auto headerIter = headerSet_.find(header->prevHash_);
+         auto headerIter = headerSet_.find(header->prevHash);
          if (headerIter == headerSet_.end()) {
             break;
          }
@@ -196,7 +196,7 @@ ReorganizationState Blockchain::organize(bool force, bool verbose)
 
          LOGWARN << std::format(
             "looking for orphan tail: {}, lowest fileID: {}",
-            orphanTail->getPrevHash().toHexStr(true), fileID);
+            orphanTail->prevHash.toHexStr(true), fileID);
          fileIdRetarget = std::min(fileIdRetarget, fileID);
       }
 
@@ -252,7 +252,7 @@ HeaderPtr Blockchain::organizeChain(
    // If this is the first run, the topBlock is the genesis block
    if (topBlockPtr_.load() == nullptr) {
       auto genBlock = getGenesisHeader();
-      if (!genBlock->getMerkleRoot().valid()) {
+      if (!genBlock->merkleRoot.valid()) {
          return nullptr;
       }
       genBlock->blockHeight_ = 0;
@@ -303,8 +303,8 @@ HeaderPtr Blockchain::organizeChain(
          auto headerPtr = *headerIter;
          LOGWARN << "Found a long orphan chain!";
          LOGWARN << "  file: " << headerPtr->getBlockFileId();
-         LOGWARN << "  first header hash  : " << headerPtr->getThisHash().toHexStr(true);
-         LOGWARN << "  missing header hash: " << headerPtr->getPrevHash().toHexStr(true);
+         LOGWARN << "  first header hash  : " << headerPtr->thisHash.toHexStr(true);
+         LOGWARN << "  missing header hash: " << headerPtr->prevHash.toHexStr(true);
          LOGWARN << "  orphan chain length: " << orphanChain.second.size();
       }
 
@@ -338,13 +338,13 @@ HeaderPtr Blockchain::organizeChain(
       headersByHeight_[thisHeaderPtr->getBlockHeight()] = thisHeaderPtr;
       invalidBlockIds_.erase(thisHeaderPtr->getUniqueID());
 
-      auto childIter = headerSet_.find(thisHeaderPtr->getPrevHash());
+      auto childIter = headerSet_.find(thisHeaderPtr->prevHash);
       if (childIter == headerSet_.end()) {
          LOGERR << "failed to get prev header by hash";
          throw std::runtime_error("failed to get prev header by hash");
       }
 
-      (*childIter)->nextHash_ = &thisHeaderPtr->getThisHash();
+      (*childIter)->nextHash_ = &thisHeaderPtr->thisHash;
       thisHeaderPtr = *childIter;
       if (thisHeaderPtr == prevTopBlock) {
          prevChainStillValid = true;
@@ -361,13 +361,13 @@ HeaderPtr Blockchain::organizeChain(
 
       //reset calculation flag on lesser chain
       auto prevHeadPtr = prevTopBlock;
-      while (prevHeadPtr->thisHash_ != thisHeaderPtr->thisHash_) {
+      while (prevHeadPtr->thisHash != thisHeaderPtr->thisHash) {
          prevHeadPtr->isFinishedCalc_ = false;
          prevHeadPtr->difficultySum_ = -1.0;
          prevHeadPtr->isMainBranch_ = false;
          prevHeadPtr->isOrphan_ = true;
          invalidBlockIds_.emplace(prevHeadPtr->getUniqueID());
-         prevHeadPtr = *headerSet_.find(prevHeadPtr->prevHash_);
+         prevHeadPtr = *headerSet_.find(prevHeadPtr->prevHash);
       }
       return thisHeaderPtr;
    }
@@ -395,7 +395,7 @@ void Blockchain::traceChainDown(std::shared_ptr<BlockHeader> bhpStart)
    // that has a definitive difficultySum value (i.e. >0).
    auto thisPtr = bhpStart;
    while (thisPtr->difficultySum_ < 0.0) {
-      auto iter = headerSet_.find(thisPtr->getPrevHash());
+      auto iter = headerSet_.find(thisPtr->prevHash);
       if (iter != headerSet_.end()) {
          auto hPtr = *iter;
          hPtr->nextPtr_ = thisPtr;
@@ -413,7 +413,7 @@ void Blockchain::traceChainDown(std::shared_ptr<BlockHeader> bhpStart)
       while (thisPtr->nextPtr_ != nullptr) {
          auto hPtr = thisPtr->nextPtr_;
          hPtr->blockHeight_ = thisPtr->blockHeight_ + 1;
-         hPtr->difficultySum_ = thisPtr->difficultySum_ + hPtr->difficultyDbl_;
+         hPtr->difficultySum_ = thisPtr->difficultySum_ + hPtr->difficultyDbl;
          if (hPtr->isOrphan_) {
             //if this block previously was orphaned, reset the finished calc flag
             hPtr->isFinishedCalc_ = false;
@@ -425,7 +425,7 @@ void Blockchain::traceChainDown(std::shared_ptr<BlockHeader> bhpStart)
       //look for an orphan chain this new chain connects to
       auto orphanIter = orphans.begin();
       while (orphanIter != orphans.end()) {
-         auto parent = orphanIter->second.find(thisPtr->getPrevHash());
+         auto parent = orphanIter->second.find(thisPtr->prevHash);
          if (parent != orphanIter->second.end()) {
             break;
          }
@@ -435,7 +435,7 @@ void Blockchain::traceChainDown(std::shared_ptr<BlockHeader> bhpStart)
       //there was no chain for this orphan, start a new one
       if (orphanIter == orphans.end()) {
          orphanIter = orphans.emplace(
-            thisPtr->getThisHash(), Hash32USet{}).first;
+            thisPtr->thisHash, Hash32USet{}).first;
       }
 
       //mark all blocks in that chain as orphans and track them
@@ -443,7 +443,7 @@ void Blockchain::traceChainDown(std::shared_ptr<BlockHeader> bhpStart)
          thisPtr->isOrphan_ = true;
          thisPtr->isFinishedCalc_ = true;
          invalidBlockIds_.emplace(thisPtr->getUniqueID());
-         orphanIter->second.emplace(thisPtr->getThisHash());
+         orphanIter->second.emplace(thisPtr->thisHash);
 
          if (thisPtr->nextPtr_ == nullptr) {
             break;
@@ -463,11 +463,7 @@ void Blockchain::putNewHeaders(LMDBBlockDatabase *db)
    //create transaction here to batch the write
    auto tx = db->beginTransaction(DB_SELECT::HEADERS, LMDB::Mode::ReadWrite);
    for (const auto& header : newlyParsedHeaders_) {
-      StoredHeader sbh;
-      sbh.createFromBlockHeader(*header);
-      //assume the header is valid for now
-      sbh.merkleValid = true;
-      db->putHeader(sbh);
+      db->putHeader(*header);
    }
 
    //update SDBI, keep within the batch transaction
@@ -478,8 +474,8 @@ void Blockchain::putNewHeaders(LMDBBlockDatabase *db)
       return;
    }
 
-   if (topBlock->thisHash_ != sdbiH.topScannedBlkHash) {
-      sdbiH.topScannedBlkHash = topBlock->thisHash_;
+   if (topBlock->thisHash != sdbiH.topScannedBlkHash) {
+      sdbiH.topScannedBlkHash = topBlock->thisHash;
       db->putStoredDBInfo(DB_SELECT::HEADERS, sdbiH, 0xFFFF);
    }
 
@@ -637,22 +633,11 @@ void Blockchain::flagInvalidBlocks(LMDBBlockDatabase* db,
       if (header == nullptr) {
          throw std::runtime_error("this ID does not have a header");
       } else if (header->isMerkleValid()) {
-         throw std::runtime_error("this header has not failed a merkle check");
+         LOGWARN << std::format("header {} did not fail the merkle check",
+            header->getUniqueID());
+         continue;
       }
-
-      //grab header from db, we need the raw data
-      auto ldbIter = tx->getIterator();
-      BinaryWriter bwKey(4);
-      bwKey.put_uint32_t(blockID, BE);
-      if (!ldbIter.seekToExact(bwKey.getDataRef())) {
-         throw std::runtime_error("no db entry for this header");
-      }
-      header->setRawData(
-         ldbIter.getValueReader().get_BinaryData(HEADER_SIZE));
-
-      StoredHeader sbh;
-      sbh.createFromBlockHeader(*header);
-      db->putHeader(sbh);
+      db->putHeader(*header);
    }
 }
 

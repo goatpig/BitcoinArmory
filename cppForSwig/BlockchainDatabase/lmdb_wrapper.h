@@ -28,7 +28,18 @@ class TxFilterPoolWriter;
 struct StoredDBInfo;
 struct TxOutData;
 
-enum class DB_SELECT : int;
+enum class DB_SELECT : int
+{
+   HEADERS,
+   SCRADDR,
+   TXOUTS,
+   TXINS,
+   TXHINTS,
+   TXFILTERS,
+   KNOWNHASHES,
+   ZERO_CONF,
+};
+
 enum class DbPrefix : uint8_t;
 
 ////
@@ -216,7 +227,7 @@ public:
    void putStoredDBInfo(DB_SELECT, StoredDBInfo const&, uint16_t);
    void readAllHeaders(
       const std::function<void(std::shared_ptr<Armory::BlockHeader>)>&);
-   void putHeader(const StoredHeader&);
+   void putHeader(const Armory::BlockHeader&);
 
    /////////////////////////////////////////////////////////////////////////////
    // stored ZC accessors

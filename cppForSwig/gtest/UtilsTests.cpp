@@ -2315,7 +2315,6 @@ protected:
          "d8c8c84d"
          "b3936a1a"
          "334b035b");
-      bh_ = std::make_unique<Armory::BlockHeader>(rawHead_);
 
       headHashLE_ = READHEX(
          "1195e67a7a6d0674bbd28ae096d602e1f038c8254b49dfe79d47000000000000");
@@ -2434,7 +2433,6 @@ protected:
    BinaryData rawTxIn_;
    BinaryData rawTxOut_;
 
-   std::unique_ptr<Armory::BlockHeader> bh_;
    std::filesystem::path homedir_;
 };
 
@@ -2451,14 +2449,16 @@ TEST_F(BlockObjTest, HeaderProperties)
    uint32_t   timestamp =        0x4dc8c8d8;
    BinaryData diffBits  = READHEX("b3936a1a");
 
-   EXPECT_EQ(bh_->getPrevHash().getRef(), prevHash);
-   EXPECT_EQ(bh_->getTimestamp(), timestamp);
-   EXPECT_DOUBLE_EQ(bh_->getDifficulty(), 157416.40184364893);
+   BlockHeader bh{rawHead_.getPtr(), rawHead_.getSize()};
+
+   EXPECT_EQ(bh.prevHash.getRef(), prevHash);
+   EXPECT_EQ(bh.timestamp, timestamp);
+   EXPECT_DOUBLE_EQ(bh.difficultyDbl, 157416.40184364893);
 
    BinaryDataRef bdrThis(headHashLE_);
    BinaryDataRef bdrPrev(rawHead_.getPtr()+4, 32);
-   EXPECT_EQ(bh_->getThisHash().getRef(), bdrThis);
-   EXPECT_EQ(bh_->getPrevHash().getRef(), bdrPrev);
+   EXPECT_EQ(bh.thisHash.getRef(), bdrThis);
+   EXPECT_EQ(bh.prevHash.getRef(), bdrPrev);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2615,7 +2615,7 @@ protected:
       headHashBE_ = READHEX(
          "000000000000479de7df494b25c838f0e102d696e08ad2bb74066d7a7ae69511");
 
-      rawTx0_ = READHEX( 
+      rawTx0_ = READHEX(
          "01000000016290dce984203b6a5032e543e9e272d8bce934c7de4d15fa0fe44d"
          "d49ae4ece9010000008b48304502204f2fa458d439f957308bca264689aa175e"
          "3b7c5f78a901cb450ebd20936b2c500221008ea3883a5b80128e55c9c6070aa6"
@@ -2625,7 +2625,7 @@ protected:
          "00001976a914c1b4695d53b6ee57a28647ce63e45665df6762c288ac80d1f008"
          "000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac0000"
          "0000");
-      rawTx1_ = READHEX( 
+      rawTx1_ = READHEX(
          "0100000001f658dbc28e703d86ee17c9a2d3b167a8508b082fa0745f55be5144"
          "a4369873aa010000008c49304602210041e1186ca9a41fdfe1569d5d807ca7ff"
          "6c5ffd19d2ad1be42f7f2a20cdc8f1cc0221003366b5d64fe81e53910e156914"
@@ -2672,6 +2672,48 @@ protected:
          "ac61050000001976a914964642290c194e3bfab661c1085e47d67786d2d388ac"
          "2f77e200000000001976a9141486a7046affd935919a3cb4b50a8a0c233c286c"
          "88ac00000000");
+      blockHash_ = READHEX(
+         "7d97d862654e03d6c43b77820a40df894e3d6890784528e9cd05000000000000"
+      );
+      rawBlockTx0_ = READHEX("010000000100000000000000000000"
+         "00000000000000000000000000000000000000000000ffffffff0804cfbb0a1a"
+         "02360affffffff0100f2052a01000000434104c2239c4eedb3beb26785753463"
+         "be3ec62b82f6acd62efb65f452f8806f2ede0b338e31d1f69b1ce449558d7061"
+         "aa1648ddc2bf680834d3986624006a272dc21cac00000000"
+      );
+      rawBlockTx1_ = READHEX("0100000003e8caa1"
+         "2bcb2e7e86499c9de49c45c5a1c6167ea4b894c8c83aebba1b6100f343010000"
+         "008c493046022100e2f5af5329d1244807f8347a2c8d9acc55a21a5db769e927"
+         "4e7e7ba0bb605b26022100c34ca3350df5089f3415d8af82364d7f567a6a297f"
+         "cc2c1d2034865633238b8c014104129e422ac490ddfcb7b1c405ab9fb4244124"
+         "6c4bca578de4f27b230de08408c64cad03af71ee8a3140b40408a7058a1984a9"
+         "f246492386113764c1ac132990d1ffffffff5b55c18864e16c08ef9989d31c7a"
+         "343e34c27c30cd7caa759651b0e08cae0106000000008c4930460221009ec9aa"
+         "3e0caf7caa321723dea561e232603e00686d4bfadf46c5c7352b07eb00022100"
+         "a4f18d937d1e2354b2e69e02b18d11620a6a9332d563e9e2bbcb01cee559680a"
+         "014104411b35dd963028300e36e82ee8cf1b0c8d5bf1fc4273e970469f5cb931"
+         "ee07759a2de5fef638961726d04bd5eb4e5072330b9b371e479733c942964bb8"
+         "6e2b22ffffffff3de0c1e913e6271769d8c0172cea2f00d6d3240afc3a20f9fa"
+         "247ce58af30d2a010000008c493046022100b610e169fd15ac9f60fe2b507529"
+         "281cf2267673f4690ba428cbb2ba3c3811fd022100ffbe9e3d71b21977a8e97f"
+         "de4c3ba47b896d08bc09ecb9d086bb59175b5b9f03014104ff07a1833fd8098b"
+         "25f48c66dcf8fde34cbdbcc0f5f21a8c2005b160406cbf34cc432842c6b37b25"
+         "90d16b165b36a3efc9908d65fb0e605314c9b278f40f3e1affffffff0240420f"
+         "00000000001976a914adfa66f57ded1b655eb4ccd96ee07ca62bc1ddfd88ac00"
+         "7d6a7d040000001976a914981a0c9ae61fa8f8c96ae6f8e383d6e07e77133e88"
+         "ac00000000"
+      );
+      rawBlockTx2_ = READHEX(
+         "010000000138e7586e0784280df58bd3dc5e3d350c9036b1ec4107"
+         "951378f45881799c92a4000000008a47304402207c945ae0bbdaf9dadba07bdf"
+         "23faa676485a53817af975ddf85a104f764fb93b02201ac6af32ddf597e610b4"
+         "002e41f2de46664587a379a0161323a85389b4f82dda014104ec8883d3e4f7a3"
+         "9d75c9f5bb9fd581dc9fb1b7cdf7d6b5a665e4db1fdb09281a74ab138a2dba25"
+         "248b5be38bf80249601ae688c90c6e0ac8811cdb740fcec31dffffffff022f66"
+         "ac61050000001976a914964642290c194e3bfab661c1085e47d67786d2d388ac"
+         "2f77e200000000001976a9141486a7046affd935919a3cb4b50a8a0c233c286c"
+         "88ac00000000"
+      );
 
       rawTxUnfrag_ = READHEX(
          // Version
@@ -2716,8 +2758,6 @@ protected:
          "19"
          // Script
          "76""a9""14""6a59ac0e8f553f292dfe5e9f3aaa1da93499c15e""88""ac");
-
-      sbh_.setHeaderData(rawHead_);
    }
 
    BinaryData PREFBYTE(DbPrefix pref)
@@ -2732,6 +2772,10 @@ protected:
    BinaryData headHashBE_;
 
    BinaryData rawBlock_;
+   BinaryData blockHash_;
+   BinaryData rawBlockTx0_;
+   BinaryData rawBlockTx1_;
+   BinaryData rawBlockTx2_;
 
    BinaryData rawTx0_;
    BinaryData rawTx1_;
@@ -2739,15 +2783,15 @@ protected:
    BinaryData rawTxUnfrag_;
    BinaryData rawTxOut0_;
    BinaryData rawTxOut1_;
-
-   StoredHeader sbh_;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(StoredBlockObjTest, StoredObjNoInit)
 {
-   StoredHeader        sbh;
-   EXPECT_FALSE( sbh.isInitialized() );
+   StoredHeader sbh;
+   EXPECT_FALSE(sbh.isValid());
+   EXPECT_FALSE(sbh.hasFullBlock());
+   EXPECT_EQ(sbh.getNumTx(), UINT32_MAX);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2954,27 +2998,134 @@ TEST_F(StoredBlockObjTest, ReadBlkKeyData)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, SHeaderUnserialize)
+TEST_F(StoredBlockObjTest, StoredHeader)
 {
-   // SetUp already contains sbh_.unserialize(rawHead_);
-   EXPECT_TRUE( sbh_.isInitialized());
-   EXPECT_FALSE(sbh_.haveFullBlock());
-   EXPECT_EQ(   sbh_.numTx,       UINT32_MAX);
-   EXPECT_EQ(   sbh_.numBytes,    UINT32_MAX);
-   EXPECT_EQ(   sbh_.txs.size(), 0ULL);
+   //deser header from raw header, should fail
+   StoredHeader sbh1;
+   sbh1.unserializeHeader(rawHead_);
+
+   EXPECT_FALSE(sbh1.isValid());
+   EXPECT_FALSE(sbh1.hasFullBlock());
+   EXPECT_EQ(sbh1.getNumTx(), UINT32_MAX);
+   EXPECT_EQ(sbh1.numBytes, UINT32_MAX);
+   EXPECT_EQ(sbh1.getThisHash(), headHashLE_);
+
+   //deser full block from raw header, should fail
+   StoredHeader sbh2;
+   sbh2.unserializeFullBlock(rawHead_);
+
+   EXPECT_FALSE(sbh1.isValid());
+   EXPECT_FALSE(sbh1.hasFullBlock());
+   EXPECT_EQ(sbh1.getNumTx(), UINT32_MAX);
+   EXPECT_EQ(sbh1.numBytes, UINT32_MAX);
+   EXPECT_EQ(sbh1.getThisHash(), headHashLE_);
+
+   //deser header from raw block, should succeed
+   StoredHeader sbh3;
+   sbh3.unserializeHeader(rawBlock_);
+   EXPECT_TRUE(sbh3.isValid());
+   EXPECT_FALSE(sbh3.hasFullBlock());
+   EXPECT_EQ(sbh3.getNumTx(), 3);
+   EXPECT_EQ(sbh3.getThisHash(), blockHash_);
+   EXPECT_EQ(sbh3.numBytes, rawBlock_.getSize());
+   EXPECT_THROW(sbh3.getTx(0), std::runtime_error);
+   EXPECT_THROW(sbh3.getTx(1), std::runtime_error);
+   EXPECT_THROW(sbh3.getTx(2), std::runtime_error);
+   EXPECT_THROW(sbh3.getTx(3), std::runtime_error);
+
+   //deser full block from raw block, should succeed
+   StoredHeader sbh4;
+   sbh4.unserializeFullBlock(rawBlock_);
+   EXPECT_TRUE(sbh4.isValid());
+   EXPECT_TRUE(sbh4.hasFullBlock());
+   EXPECT_EQ(sbh4.getNumTx(), 3);
+   EXPECT_EQ(sbh4.getThisHash(), blockHash_);
+   EXPECT_EQ(sbh4.numBytes, rawBlock_.getSize());
+
+   auto tx0 = sbh4.getTx(0);
+   EXPECT_EQ(tx0.serialize(), rawBlockTx0_);
+   auto tx1 = sbh4.getTx(1);
+   EXPECT_EQ(tx1.serialize(), rawBlockTx1_);
+   auto tx2 = sbh4.getTx(2);
+   EXPECT_EQ(tx2.serialize(), rawBlockTx2_);
+   EXPECT_THROW(sbh4.getTx(3), std::runtime_error);
+
+   //mangle the block data, merkle check should fail
+   rawBlock_.getPtr()[150] = 0xFF;
+   StoredHeader sbh5;
+   sbh5.unserializeFullBlock(rawBlock_);
+   EXPECT_FALSE(sbh5.isValid());
+   EXPECT_TRUE(sbh5.hasFullBlock());
+   EXPECT_EQ(sbh5.getNumTx(), 3);
+   EXPECT_EQ(sbh5.getThisHash(), blockHash_);
+   EXPECT_EQ(sbh5.numBytes, rawBlock_.getSize());
+
+   //shouldn't be able to reuse a valid StoredHeader to deser something else
+   EXPECT_THROW(sbh3.unserializeFullBlock(rawBlock_), std::runtime_error);
+   EXPECT_THROW(sbh4.unserializeHeader(rawBlock_), std::runtime_error);
 }
 
-TEST_F(StoredBlockObjTest, SHeaderDBSerFull_H)
+TEST_F(StoredBlockObjTest, BlockHeader)
 {
-   // SetUp already contains sbh_.unserialize(rawHead_);
-   sbh_.numTx           = 15;
-   sbh_.numBytes        = 0xdeadbeef;
-   sbh_.fileID          = 25;
-   sbh_.offset          = 0xffffeeee;
+   Types::BlockId blockId = 1000;
 
-   // numBytes | numTx | offset | fileID | isMerkleValid
-   BinaryData last3 = READHEX("efbeadde0f000000" "eeeeffff000000001900" "01");
-   EXPECT_EQ(serializeDBValue(sbh_), rawHead_ + last3);
+   BlockHeader bh0{rawHead_.getPtr(), rawHead_.getSize()};
+   bh0.setUniqueID(blockId);
+   bh0.setBlockSize(2000);
+   bh0.setBlockFileOffset(0x10FF000001000000);
+   bh0.setBlockFileId(0x0567);
+   bh0.setNumTx(300);
+   EXPECT_EQ(bh0.thisHash, headHashLE_);
+   EXPECT_FALSE(bh0.parsedBlockData());
+   EXPECT_TRUE(bh0.isMerkleValid());
+
+   BinaryWriter serHeaderW;
+   bh0.serialize(serHeaderW);
+   ASSERT_EQ(serHeaderW.getSize(), 99);
+   BinaryDataRef serHeaderRef = serHeaderW.getDataRef();
+   EXPECT_EQ(rawHead_, serHeaderRef.getSliceRef(0, 80));
+
+   try {
+      BlockHeader deseredHeader{
+         Types::getBlockKeyFromId(blockId), serHeaderRef};
+      EXPECT_EQ(deseredHeader.getUniqueID(), blockId);
+      EXPECT_EQ(deseredHeader.getBlockSize(), 2000);
+      EXPECT_EQ(deseredHeader.getBlockFileId(), 0x0567);
+      EXPECT_EQ(deseredHeader.getOffset(), 0x10FF000001000000);
+      EXPECT_EQ(deseredHeader.getNumTx(), 300);
+      EXPECT_EQ(deseredHeader.thisHash, headHashLE_);
+      EXPECT_FALSE(bh0.parsedBlockData());
+      EXPECT_TRUE(deseredHeader.isMerkleValid());
+   } catch (const std::exception& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
+
+   bh0.checkMerkleRoot(rawHead_.getSliceCopy(36, 32));
+   EXPECT_TRUE(bh0.parsedBlockData());
+   EXPECT_TRUE(bh0.isMerkleValid());
+
+   bh0.checkMerkleRoot(headHashLE_);
+   EXPECT_TRUE(bh0.parsedBlockData());
+   EXPECT_FALSE(bh0.isMerkleValid());
+
+   BinaryWriter serHeaderW2;
+   bh0.serialize(serHeaderW2);
+   ASSERT_EQ(serHeaderW2.getSize(), 99);
+
+   try {
+      BlockHeader deseredHeader{
+         Types::getBlockKeyFromId(blockId), serHeaderW2.getDataRef()};
+      EXPECT_EQ(deseredHeader.getUniqueID(), blockId);
+      EXPECT_EQ(deseredHeader.getBlockSize(), 2000);
+      EXPECT_EQ(deseredHeader.getBlockFileId(), 0x0567);
+      EXPECT_EQ(deseredHeader.getOffset(), 0x10FF000001000000);
+      EXPECT_EQ(deseredHeader.getNumTx(), 300);
+      EXPECT_EQ(deseredHeader.thisHash, headHashLE_);
+      EXPECT_TRUE(bh0.parsedBlockData());
+      EXPECT_FALSE(deseredHeader.isMerkleValid());
+   } catch (const std::exception& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3108,7 +3259,9 @@ protected:
          "2f77e20000000000""19""76a9141486a7046affd935919a3cb4b50a8a0c233c286c88ac"
          // Tx2 Locktime
          "00000000");
-
+      blockHash_ = READHEX(
+         "7d97d862654e03d6c43b77820a40df894e3d6890784528e9cd05000000000000"
+      );
       rawTxUnfrag_ = READHEX(
          // Version
          "01000000"
@@ -3152,8 +3305,6 @@ protected:
          "19"
          // Script
          "76""a9""14""6a59ac0e8f553f292dfe5e9f3aaa1da93499c15e""88""ac");
-
-      sbh_.setHeaderData(rawHead_);
    }
 
    /////
@@ -3269,9 +3420,9 @@ protected:
    BinaryData headHashLE_;
    BinaryData headHashBE_;
    BinaryData rawBlock_;
+   BinaryData blockHash_;
    BinaryData rawTx0_;
    BinaryData rawTx1_;
-   StoredHeader sbh_;
    BinaryData rawTxUnfrag_;
    BinaryData rawTxOut0_;
    BinaryData rawTxOut1_;
@@ -3373,71 +3524,63 @@ TEST_F(LMDBTest, PutGetDelete)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-TEST_F(LMDBTest, DISABLED_PutGetBareHeader)
+TEST_F(LMDBTest, PutGetHeaders)
 {
-   #if 0
-   StoredHeader sbh;
-   BinaryRefReader brr(rawBlock_);
-   sbh.unserializeFullBlock(brr);
-   sbh.setKeyData(123000, UINT8_MAX);
-   BinaryData header0 = sbh.thisHash;
+   iface_->openDatabases();
+   ASSERT_TRUE(iface_->databasesAreOpen());
 
-   ASSERT_TRUE(standardOpenDBs());
-   auto txh = iface_->beginTransaction(DB_SELECT::HEADERS, LMDB::Mode::ReadWrite);
-   auto txH = iface_->beginTransaction(DB_SELECT::HISTORY, LMDB::Mode::ReadWrite);
+   BlockHeader bh0{rawHead_.getPtr(), rawHead_.getSize()};
+   bh0.setUniqueID(1000);
+   bh0.setBlockSize(2000);
+   bh0.setBlockFileOffset(0x10FF000001000000);
+   bh0.setBlockFileId(0x0567);
+   EXPECT_EQ(bh0.thisHash, headHashLE_);
+   EXPECT_TRUE(bh0.isMerkleValid());
 
-   iface_->putBareHeader(sbh);
+   BlockHeader bh1{rawBlock_.getPtr(), rawBlock_.getSize()};
+   bh1.setUniqueID(0xB0C12300);
+   bh1.setBlockSize(50000);
+   bh1.setBlockFileOffset(0x8012345612345600);
+   bh1.setBlockFileId(0x40F0);
+   EXPECT_EQ(bh1.thisHash, blockHash_);
 
-   // Add a new header and make sure duplicate ID is done correctly
-   BinaryData newHeader = READHEX(
-      "0000000105d3571220ef5f87c6ac0bc8bf5b33c02a9e6edf83c84d840109592c"
-      "0000000027523728e15f5fe1ac507bff92499eada4af8a0c485d5178e3f96568"
-      "c18f84994e0e4efc1c0175d646a91ad4");
-   BinaryData header1 = BtcUtils::getHash256(newHeader);
+   bh1.checkMerkleRoot(blockHash_);
+   EXPECT_FALSE(bh1.isMerkleValid());
 
-   StoredHeader sbh2;
-   sbh2.setHeaderData(newHeader);
-   sbh2.setKeyData(123000, UINT8_MAX);
+   //put both headers
+   {
+      auto txh = iface_->beginTransaction(
+         DB_SELECT::HEADERS, LMDB::Mode::ReadWrite);
+      iface_->putHeader(bh0);
+      iface_->putHeader(bh1);
+   }
 
-   uint8_t newDup = iface_->putBareHeader(sbh2);
-   EXPECT_EQ(newDup, 1);
-   EXPECT_EQ(sbh2.duplicateID, 1);
-   
-   // Now add a new, isMainBranch header
-   StoredHeader sbh3;
-   BinaryData anotherHead = READHEX(
-      "010000001d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d0000"
-      "000000009762547903d36881a86751f3f5049e23050113f779735ef82734ebf0"
-      "b4450081d8c8c84db3936a1a334b035b");
-   BinaryData header2 = BtcUtils::getHash256(anotherHead);
+   //grab all headers
+   std::vector<shared_ptr<BlockHeader>> readVec;
+   iface_->readAllHeaders([&readVec]
+      (std::shared_ptr<BlockHeader> bhPtr)
+      { readVec.emplace_back(bhPtr); }
+   );
 
-   sbh3.setHeaderData(anotherHead);
-   sbh3.setKeyData(123000, UINT8_MAX);
-   sbh3.isMainBranch = true;
-   uint8_t anotherDup = iface_->putBareHeader(sbh3);
-   EXPECT_EQ(anotherDup, 2);
-   EXPECT_EQ(sbh3.duplicateID, 2);
-   EXPECT_EQ(iface_->getValidDupIDForHeight(123000), 0xFF);
+   const auto& bhPtr0 = readVec[0];
+   EXPECT_EQ(bhPtr0->getUniqueID(), 1000);
+   EXPECT_EQ(bhPtr0->getBlockSize(), 2000);
+   EXPECT_EQ(bhPtr0->getOffset(), 0x10FF000001000000);
+   EXPECT_EQ(bhPtr0->getBlockFileId(), 0x0567);
+   //prev hash, merkle root, diff bytes, timestamp and nonce are covered
+   //by the hash check
+   EXPECT_EQ(bhPtr0->thisHash, headHashLE_);
+   EXPECT_TRUE(bhPtr0->isMerkleValid());
+   EXPECT_FALSE(bhPtr0->parsedBlockData());
 
-   map<unsigned, uint8_t> dupIDs;
-   dupIDs.insert(make_pair(sbh3.blockHeight, sbh3.duplicateID));
-   iface_->setValidDupIDForHeight(dupIDs);
-   
-   // Now test getting bare headers
-   StoredHeader sbh4;
-   iface_->getBareHeader(sbh4, 123000);
-   EXPECT_EQ(sbh4.thisHash, header2);
-   EXPECT_EQ(sbh4.duplicateID, 2);
-   
-   iface_->getBareHeader(sbh4, 123000, 1);
-   EXPECT_EQ(sbh4.thisHash, header1);
-   EXPECT_EQ(sbh4.duplicateID, 1);
-
-   // Re-add the same SBH3, make sure nothing changes
-   iface_->putBareHeader(sbh3);
-   EXPECT_EQ(sbh3.duplicateID, 2);
-   EXPECT_EQ(iface_->getValidDupIDForHeight(123000), 2);
-   #endif
+   const auto& bhPtr1 = readVec[1];
+   EXPECT_EQ(bhPtr1->getUniqueID(), 0xB0C12300);
+   EXPECT_EQ(bhPtr1->getBlockSize(), 50000);
+   EXPECT_EQ(bhPtr1->getOffset(), 0x8012345612345600);
+   EXPECT_EQ(bhPtr1->getBlockFileId(), 0x40F0);
+   EXPECT_EQ(bhPtr1->thisHash, blockHash_);
+   EXPECT_FALSE(bhPtr1->isMerkleValid());
+   EXPECT_TRUE(bhPtr1->parsedBlockData());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -1683,9 +1683,18 @@ std::list<bool> BtcUtils::UnpackBits(const BinaryData& bits, uint32_t nBits)
 }
 
 ////
-double BtcUtils::convertDiffBitsToDouble(const BinaryData& diffBitsBinary)
+double BtcUtils::convertDiffBitsToDouble(BinaryDataRef diffBitsBdr)
 {
-   uint32_t diffBits = READ_UINT32_LE(diffBitsBinary);
+   if (diffBitsBdr.getSize() != sizeof(uint32_t)) {
+      throw BlockDeserializingException("invalid diffbits size");
+   }
+   uint32_t diffBitsUInt;
+   memcpy(&diffBitsUInt, diffBitsBdr.getPtr(), sizeof(uint32_t));
+   return convertDiffBitsToDouble(diffBitsUInt);
+}
+
+double BtcUtils::convertDiffBitsToDouble(uint32_t diffBits)
+{
    int nShift = (diffBits >> 24) & 0xff;
    double dDiff = (double)0x0000ffff / (double)(diffBits & 0x00ffffff);
 

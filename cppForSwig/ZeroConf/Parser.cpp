@@ -243,7 +243,7 @@ ZeroConfContainer::purgeToBranchpoint(
             keysToDelete.emplace(opid.second);
          }
       }
-      currentHeader = bc_->getHeaderByHash(currentHeader->getPrevHash());
+      currentHeader = bc_->getHeaderByHash(currentHeader->prevHash);
    }
 
    //drop the ZC from the mempool
@@ -348,7 +348,7 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::purge(
       resolveInvalidatedZCs(spentOutpoints);
 
       //next block
-      if (currentHeader->getThisHash() == reorgState.newTop->getThisHash()) {
+      if (currentHeader->thisHash == reorgState.newTop->thisHash) {
          break;
       }
       nextHashPtr = currentHeader->getNextHash();
