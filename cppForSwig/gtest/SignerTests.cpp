@@ -216,9 +216,6 @@ protected:
    void SetUp() override
    {
       LOGDISABLESTDOUT();
-      ghash_ = READHEX(MAINNET_GENESIS_HASH_HEX);
-      gentx_ = READHEX(MAINNET_GENESIS_TX_HASH_HEX);
-      zeros_ = READHEX("00000000");
 
       FileUtils::removeDirectory(blkdir_);
       FileUtils::removeDirectory(homedir_);
@@ -275,9 +272,6 @@ protected:
    BlockDataManagerThread *theBDMt_ = nullptr;
    Clients* clients_ = nullptr;
    LMDBBlockDatabase* iface_;
-   BinaryData ghash_;
-   BinaryData gentx_;
-   BinaryData zeros_;
 
    std::filesystem::path blkdir_{"./blkfiletest"sv};
    std::filesystem::path homedir_{"./fakehomedir"sv};

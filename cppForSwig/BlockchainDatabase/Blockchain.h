@@ -93,6 +93,7 @@ namespace Armory
 
    private:
       const Hash32 genesisHash_;
+      const BinaryData rawGenesisHeader_;
       HeaderSet headerSet_;
       std::vector<HeaderPtr> headersById_;
       std::vector<HeaderPtr> headersByHeight_;

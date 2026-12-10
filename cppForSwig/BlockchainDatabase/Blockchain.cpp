@@ -32,8 +32,9 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 // Blockchain
-Blockchain::Blockchain(const BinaryData &genesisHash)
-   : genesisHash_(genesisHash), topBlockOffset_{0, 0}
+Blockchain::Blockchain(const BinaryData &genesisHeader) :
+   genesisHash_{BtcUtils::getHash256(genesisHeader)},
+   rawGenesisHeader_{genesisHeader}, topBlockOffset_{0, 0}
 {}
 
 Blockchain::~Blockchain()
@@ -52,16 +53,25 @@ void Blockchain::clear()
    headersByHeight_.clear();
    headersById_.clear();
    headerSet_.clear();
+   topBlockPtr_.store(nullptr, std::memory_order_relaxed);
 
-   Hash32 genHash{genesisHash_};
-   Hash32 emptyPrev{};
-   Hash32 emptyMerkle{};
-   auto genesisBlock = std::shared_ptr<BlockHeader>(new BlockHeader(
-      genHash, emptyPrev, emptyMerkle, 1, 0, 0, 0x1d00ffff00000000));
-   genesisBlock->setUniqueID(1);
-   headerSet_.emplace(genesisBlock);
+   /*
+      This is a place holder for the genesis block.
+      We force its block id to 1 to bootstrap the id counter.
+      We also set its merkle state to invalid.
+      This will allow the stageNewBlocks to replace it with the true genesis
+      block (read from from disk), which carries the proper fileID, offset,
+      blockSize and numTx, while carrying the id over.
+      Meanwhile, the invalid merkle flag will prevent the chain organizer from
+      treating the place holder as a valid header.
+   */
+   auto placeHolderGenesis = std::make_shared<BlockHeader>(
+      rawGenesisHeader_.getPtr(), rawGenesisHeader_.getSize());
+   placeHolderGenesis->setUniqueID(1);
+   placeHolderGenesis->checkState_ = BlockHeader::MerkleState::Invalid;
+   headerSet_.emplace(placeHolderGenesis);
 
-   //block ids start at 1, genesis block is assigned id 1
+   //block ids start at 1, genesis block is always assigned id 1
    highestBlockID_.store(2, std::memory_order_relaxed);
    invalidBlockIds_.clear();
 }
@@ -252,7 +262,7 @@ HeaderPtr Blockchain::organizeChain(
    // If this is the first run, the topBlock is the genesis block
    if (topBlockPtr_.load() == nullptr) {
       auto genBlock = getGenesisHeader();
-      if (!genBlock->merkleRoot.valid()) {
+      if (!genBlock->isMerkleValid()) {
          return nullptr;
       }
       genBlock->blockHeight_ = 0;
