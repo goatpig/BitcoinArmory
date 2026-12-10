@@ -4542,8 +4542,8 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
             auto zcId = Types::getZcIdFromTxKey(zckey);
             ASSERT_EQ(zcId, zc2Id);
          } else {
-            ASSERT_EQ(keyRef.getSize(), 32);
-            ASSERT_EQ(keyRef, mockZC2Hash);
+            EXPECT_TRUE(false) << std::format(
+               "invalid key size: {}", keyRef.getSize());
          }
       } while (dbIter.advanceAndRead());
    }
