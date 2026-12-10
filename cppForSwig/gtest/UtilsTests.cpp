@@ -52,6 +52,172 @@
 using namespace std;
 using namespace Armory;
 
+namespace {
+   const auto rawHead = READHEX(
+      "01000000"
+      "1d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d000000000000"
+      "9762547903d36881a86751f3f5049e23050113f779735ef82734ebf0b4450081"
+      "d8c8c84d"
+      "b3936a1a"
+      "334b035b"
+   );
+   const auto headHashLE = READHEX(
+      "1195e67a7a6d0674bbd28ae096d602e1f038c8254b49dfe79d47000000000000"
+   );
+   const auto headHashBE = READHEX(
+      "000000000000479de7df494b25c838f0e102d696e08ad2bb74066d7a7ae69511"
+   );
+
+   const auto rawTx0 = READHEX(
+      "01000000016290dce984203b6a5032e543e9e272d8bce934c7de4d15fa0fe44d"
+      "d49ae4ece9010000008b48304502204f2fa458d439f957308bca264689aa175e"
+      "3b7c5f78a901cb450ebd20936b2c500221008ea3883a5b80128e55c9c6070aa6"
+      "264e1e0ce3d18b7cd7e85108ce3d18b7419a0141044202550a5a6d3bb81549c4"
+      "a7803b1ad59cdbba4770439a4923624a8acfc7d34900beb54a24188f7f0a4068"
+      "9d905d4847cc7d6c8d808a457d833c2d44ef83f76bffffffff0242582c0a0000"
+      "00001976a914c1b4695d53b6ee57a28647ce63e45665df6762c288ac80d1f008"
+      "000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac0000"
+      "0000"
+   );
+   const auto rawTx1 = READHEX(
+      "0100000001f658dbc28e703d86ee17c9a2d3b167a8508b082fa0745f55be5144"
+      "a4369873aa010000008c49304602210041e1186ca9a41fdfe1569d5d807ca7ff"
+      "6c5ffd19d2ad1be42f7f2a20cdc8f1cc0221003366b5d64fe81e53910e156914"
+      "091d12646bc0d1d662b7a65ead3ebe4ab8f6c40141048d103d81ac9691cf13f3"
+      "fc94e44968ef67b27f58b27372c13108552d24a6ee04785838f34624b294afee"
+      "83749b64478bb8480c20b242c376e77eea2b3dc48b4bffffffff0200e1f50500"
+      "0000001976a9141b00a2f6899335366f04b277e19d777559c35bc888ac40aeeb"
+      "02000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac00"
+      "000000"
+   );
+
+   const auto rawBlock = READHEX(
+      "01000000eb10c9a996a2340a4d74eaab41421ed8664aa49d18538bab59010000"
+      "000000005a2f06efa9f2bd804f17877537f2080030cadbfa1eb50e02338117cc"
+      "604d91b9b7541a4ecfbb0a1a64f1ade703010000000100000000000000000000"
+      "00000000000000000000000000000000000000000000ffffffff0804cfbb0a1a"
+      "02360affffffff0100f2052a01000000434104c2239c4eedb3beb26785753463"
+      "be3ec62b82f6acd62efb65f452f8806f2ede0b338e31d1f69b1ce449558d7061"
+      "aa1648ddc2bf680834d3986624006a272dc21cac000000000100000003e8caa1"
+      "2bcb2e7e86499c9de49c45c5a1c6167ea4b894c8c83aebba1b6100f343010000"
+      "008c493046022100e2f5af5329d1244807f8347a2c8d9acc55a21a5db769e927"
+      "4e7e7ba0bb605b26022100c34ca3350df5089f3415d8af82364d7f567a6a297f"
+      "cc2c1d2034865633238b8c014104129e422ac490ddfcb7b1c405ab9fb4244124"
+      "6c4bca578de4f27b230de08408c64cad03af71ee8a3140b40408a7058a1984a9"
+      "f246492386113764c1ac132990d1ffffffff5b55c18864e16c08ef9989d31c7a"
+      "343e34c27c30cd7caa759651b0e08cae0106000000008c4930460221009ec9aa"
+      "3e0caf7caa321723dea561e232603e00686d4bfadf46c5c7352b07eb00022100"
+      "a4f18d937d1e2354b2e69e02b18d11620a6a9332d563e9e2bbcb01cee559680a"
+      "014104411b35dd963028300e36e82ee8cf1b0c8d5bf1fc4273e970469f5cb931"
+      "ee07759a2de5fef638961726d04bd5eb4e5072330b9b371e479733c942964bb8"
+      "6e2b22ffffffff3de0c1e913e6271769d8c0172cea2f00d6d3240afc3a20f9fa"
+      "247ce58af30d2a010000008c493046022100b610e169fd15ac9f60fe2b507529"
+      "281cf2267673f4690ba428cbb2ba3c3811fd022100ffbe9e3d71b21977a8e97f"
+      "de4c3ba47b896d08bc09ecb9d086bb59175b5b9f03014104ff07a1833fd8098b"
+      "25f48c66dcf8fde34cbdbcc0f5f21a8c2005b160406cbf34cc432842c6b37b25"
+      "90d16b165b36a3efc9908d65fb0e605314c9b278f40f3e1affffffff0240420f"
+      "00000000001976a914adfa66f57ded1b655eb4ccd96ee07ca62bc1ddfd88ac00"
+      "7d6a7d040000001976a914981a0c9ae61fa8f8c96ae6f8e383d6e07e77133e88"
+      "ac00000000010000000138e7586e0784280df58bd3dc5e3d350c9036b1ec4107"
+      "951378f45881799c92a4000000008a47304402207c945ae0bbdaf9dadba07bdf"
+      "23faa676485a53817af975ddf85a104f764fb93b02201ac6af32ddf597e610b4"
+      "002e41f2de46664587a379a0161323a85389b4f82dda014104ec8883d3e4f7a3"
+      "9d75c9f5bb9fd581dc9fb1b7cdf7d6b5a665e4db1fdb09281a74ab138a2dba25"
+      "248b5be38bf80249601ae688c90c6e0ac8811cdb740fcec31dffffffff022f66"
+      "ac61050000001976a914964642290c194e3bfab661c1085e47d67786d2d388ac"
+      "2f77e200000000001976a9141486a7046affd935919a3cb4b50a8a0c233c286c"
+      "88ac00000000");
+   const auto blockHash = READHEX(
+      "7d97d862654e03d6c43b77820a40df894e3d6890784528e9cd05000000000000"
+   );
+   const auto rawBlockTx0 = READHEX("010000000100000000000000000000"
+      "00000000000000000000000000000000000000000000ffffffff0804cfbb0a1a"
+      "02360affffffff0100f2052a01000000434104c2239c4eedb3beb26785753463"
+      "be3ec62b82f6acd62efb65f452f8806f2ede0b338e31d1f69b1ce449558d7061"
+      "aa1648ddc2bf680834d3986624006a272dc21cac00000000"
+   );
+   const auto rawBlockTx1 = READHEX("0100000003e8caa1"
+      "2bcb2e7e86499c9de49c45c5a1c6167ea4b894c8c83aebba1b6100f343010000"
+      "008c493046022100e2f5af5329d1244807f8347a2c8d9acc55a21a5db769e927"
+      "4e7e7ba0bb605b26022100c34ca3350df5089f3415d8af82364d7f567a6a297f"
+      "cc2c1d2034865633238b8c014104129e422ac490ddfcb7b1c405ab9fb4244124"
+      "6c4bca578de4f27b230de08408c64cad03af71ee8a3140b40408a7058a1984a9"
+      "f246492386113764c1ac132990d1ffffffff5b55c18864e16c08ef9989d31c7a"
+      "343e34c27c30cd7caa759651b0e08cae0106000000008c4930460221009ec9aa"
+      "3e0caf7caa321723dea561e232603e00686d4bfadf46c5c7352b07eb00022100"
+      "a4f18d937d1e2354b2e69e02b18d11620a6a9332d563e9e2bbcb01cee559680a"
+      "014104411b35dd963028300e36e82ee8cf1b0c8d5bf1fc4273e970469f5cb931"
+      "ee07759a2de5fef638961726d04bd5eb4e5072330b9b371e479733c942964bb8"
+      "6e2b22ffffffff3de0c1e913e6271769d8c0172cea2f00d6d3240afc3a20f9fa"
+      "247ce58af30d2a010000008c493046022100b610e169fd15ac9f60fe2b507529"
+      "281cf2267673f4690ba428cbb2ba3c3811fd022100ffbe9e3d71b21977a8e97f"
+      "de4c3ba47b896d08bc09ecb9d086bb59175b5b9f03014104ff07a1833fd8098b"
+      "25f48c66dcf8fde34cbdbcc0f5f21a8c2005b160406cbf34cc432842c6b37b25"
+      "90d16b165b36a3efc9908d65fb0e605314c9b278f40f3e1affffffff0240420f"
+      "00000000001976a914adfa66f57ded1b655eb4ccd96ee07ca62bc1ddfd88ac00"
+      "7d6a7d040000001976a914981a0c9ae61fa8f8c96ae6f8e383d6e07e77133e88"
+      "ac00000000"
+   );
+   const auto rawBlockTx2 = READHEX(
+      "010000000138e7586e0784280df58bd3dc5e3d350c9036b1ec4107"
+      "951378f45881799c92a4000000008a47304402207c945ae0bbdaf9dadba07bdf"
+      "23faa676485a53817af975ddf85a104f764fb93b02201ac6af32ddf597e610b4"
+      "002e41f2de46664587a379a0161323a85389b4f82dda014104ec8883d3e4f7a3"
+      "9d75c9f5bb9fd581dc9fb1b7cdf7d6b5a665e4db1fdb09281a74ab138a2dba25"
+      "248b5be38bf80249601ae688c90c6e0ac8811cdb740fcec31dffffffff022f66"
+      "ac61050000001976a914964642290c194e3bfab661c1085e47d67786d2d388ac"
+      "2f77e200000000001976a9141486a7046affd935919a3cb4b50a8a0c233c286c"
+      "88ac00000000"
+   );
+
+   const auto rawTxUnfrag = READHEX(
+      // Version
+      "01000000"
+      // NumTxIn
+      "02"
+      // Start TxIn0
+      "0044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe0886779c0"
+      "ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c08ca"
+      "19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c05356dc"
+      "da1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35beac"
+      "05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b09ef1"
+      "6a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff"
+      // Start TxIn1
+      "45c866b219b17695"
+      "2508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c493046"
+      "022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df582596"
+      "cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e4619377"
+      "e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff9754"
+      "cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9801f"
+      "6b73ab75947ac339e5ffffffff"
+      // NumTxOut
+      "02"
+      // Start TxOut0
+      "ac4c8bd5000000001976a9148dce8946f1c7763bb60ea5cf16ef514cbed0633b88ac"
+      // Start TxOut1
+      "002f6859000000001976a9146a59ac0e8f553f292dfe5e9f3aaa1da93499c15e88ac"
+      // Locktime
+      "00000000"
+   );
+
+   const auto rawTxOut0 = READHEX(
+      // Value
+      "ac4c8bd500000000"
+      // Script size (var_int)
+      "19"
+      // Script
+      "76""a9""14""8dce8946f1c7763bb60ea5cf16ef514cbed0633b""88""ac"
+   );
+   const auto rawTxOut1 = READHEX(
+      // Value
+      "002f685900000000"
+      // Script size (var_int)
+      "19"
+      // Script
+      "76""a9""14""6a59ac0e8f553f292dfe5e9f3aaa1da93499c15e""88""ac"
+   );
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 TEST(SettingsUtilsTest, GetKeyValsFromLines_SkipsEmptyLines)
 {
@@ -1435,15 +1601,6 @@ protected:
          "--offline" },
          Armory::Config::ProcessType::DB);
 
-      rawHead_ = READHEX(
-         "010000001d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d0000"
-         "000000009762547903d36881a86751f3f5049e23050113f779735ef82734ebf0"
-         "b4450081d8c8c84db3936a1a334b035b");
-      headHashLE_ = READHEX(
-         "1195e67a7a6d0674bbd28ae096d602e1f038c8254b49dfe79d47000000000000");
-      headHashBE_ = READHEX(
-         "000000000000479de7df494b25c838f0e102d696e08ad2bb74066d7a7ae69511");
-
       satoshiPubKey_ = READHEX( "04"
          "fc9702847840aaf195de8442ebecedf5b095cdbb9bc716bda9110971b28a49e0"
          "ead8564ff0db22209e0374782c093bb899692d524e9d6a6956e7c5ecbcd68284");
@@ -1460,10 +1617,6 @@ protected:
       FileUtils::removeDirectory(homedir_);
       Armory::Config::reset();
    }
-
-   BinaryData rawHead_;
-   BinaryData headHashLE_;
-   BinaryData headHashBE_;
 
    BinaryData satoshiPubKey_;
    BinaryData satoshiHash160_;
@@ -1638,25 +1791,25 @@ TEST_F(BtcUtilsTest, SimpleHash)
    BinaryData hashOut;
 
    // sha256(sha256(X))
-   BtcUtils::getHash256(rawHead_.getPtr(), rawHead_.getSize(), hashOut);
-   EXPECT_EQ(hashOut, headHashLE_);
-   EXPECT_EQ(hashOut, headHashBE_.copySwapEndian());
+   BtcUtils::getHash256(rawHead.getPtr(), rawHead.getSize(), hashOut);
+   EXPECT_EQ(hashOut, headHashLE);
+   EXPECT_EQ(hashOut, headHashBE.copySwapEndian());
 
-   BtcUtils::getHash256(rawHead_.getPtr(), rawHead_.getSize(), hashOut);
-   EXPECT_EQ(hashOut, headHashLE_);
-   EXPECT_EQ(hashOut, headHashBE_.copySwapEndian());
+   BtcUtils::getHash256(rawHead.getPtr(), rawHead.getSize(), hashOut);
+   EXPECT_EQ(hashOut, headHashLE);
+   EXPECT_EQ(hashOut, headHashBE.copySwapEndian());
 
-   hashOut = BtcUtils::getHash256(rawHead_.getPtr(), rawHead_.getSize());
-   EXPECT_EQ(hashOut, headHashLE_);
+   hashOut = BtcUtils::getHash256(rawHead.getPtr(), rawHead.getSize());
+   EXPECT_EQ(hashOut, headHashLE);
 
-   BtcUtils::getHash256(rawHead_, hashOut);
-   EXPECT_EQ(hashOut, headHashLE_);
+   BtcUtils::getHash256(rawHead, hashOut);
+   EXPECT_EQ(hashOut, headHashLE);
 
-   BtcUtils::getHash256(rawHead_.getRef(), hashOut);
-   EXPECT_EQ(hashOut, headHashLE_);
+   BtcUtils::getHash256(rawHead.getRef(), hashOut);
+   EXPECT_EQ(hashOut, headHashLE);
 
-   hashOut = BtcUtils::getHash256(rawHead_);
-   EXPECT_EQ(hashOut, headHashLE_);
+   hashOut = BtcUtils::getHash256(rawHead);
+   EXPECT_EQ(hashOut, headHashLE);
 
    // ripemd160(sha256(X))
    BtcUtils::getHash160(satoshiPubKey_.getPtr(), satoshiPubKey_.getSize(), hashOut);
@@ -2128,9 +2281,9 @@ TEST_F(BtcUtilsTest, TxCalcLength_WitnessLengthWrap)
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(BtcUtilsTest, BitsToDifficulty)
 {
-   double a = BtcUtils::convertDiffBitsToDouble(READHEX("ffff001d"));
-   double b = BtcUtils::convertDiffBitsToDouble(READHEX("be2f021a"));
-   double c = BtcUtils::convertDiffBitsToDouble(READHEX("3daa011a"));
+   double a = BtcUtils::convertDiffBitsToDouble(0x1d00ffff);
+   double b = BtcUtils::convertDiffBitsToDouble(0x1a022fbe);
+   double c = BtcUtils::convertDiffBitsToDouble(0x1a01aa3d);
 
    EXPECT_DOUBLE_EQ(a, 1.0);
    EXPECT_DOUBLE_EQ(b, 7672999.920164138);
@@ -2307,113 +2460,6 @@ protected:
          "--db-type=DB_BARE",
          "--disable-zc"},
          Config::ProcessType::DB);
-
-      rawHead_ = READHEX(
-         "01000000"
-         "1d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d000000000000"
-         "9762547903d36881a86751f3f5049e23050113f779735ef82734ebf0b4450081"
-         "d8c8c84d"
-         "b3936a1a"
-         "334b035b");
-
-      headHashLE_ = READHEX(
-         "1195e67a7a6d0674bbd28ae096d602e1f038c8254b49dfe79d47000000000000");
-      headHashBE_ = READHEX(
-         "000000000000479de7df494b25c838f0e102d696e08ad2bb74066d7a7ae69511");
-
-      rawTx0_ = READHEX(
-         "01000000016290dce984203b6a5032e543e9e272d8bce934c7de4d15fa0fe44d"
-         "d49ae4ece9010000008b48304502204f2fa458d439f957308bca264689aa175e"
-         "3b7c5f78a901cb450ebd20936b2c500221008ea3883a5b80128e55c9c6070aa6"
-         "264e1e0ce3d18b7cd7e85108ce3d18b7419a0141044202550a5a6d3bb81549c4"
-         "a7803b1ad59cdbba4770439a4923624a8acfc7d34900beb54a24188f7f0a4068"
-         "9d905d4847cc7d6c8d808a457d833c2d44ef83f76bffffffff0242582c0a0000"
-         "00001976a914c1b4695d53b6ee57a28647ce63e45665df6762c288ac80d1f008"
-         "000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac0000"
-         "0000");
-
-      rawTx1_ = READHEX(
-         "0100000001f658dbc28e703d86ee17c9a2d3b167a8508b082fa0745f55be5144"
-         "a4369873aa010000008c49304602210041e1186ca9a41fdfe1569d5d807ca7ff"
-         "6c5ffd19d2ad1be42f7f2a20cdc8f1cc0221003366b5d64fe81e53910e156914"
-         "091d12646bc0d1d662b7a65ead3ebe4ab8f6c40141048d103d81ac9691cf13f3"
-         "fc94e44968ef67b27f58b27372c13108552d24a6ee04785838f34624b294afee"
-         "83749b64478bb8480c20b242c376e77eea2b3dc48b4bffffffff0200e1f50500"
-         "0000001976a9141b00a2f6899335366f04b277e19d777559c35bc888ac40aeeb"
-         "02000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac00"
-         "000000");
-
-      rawBlock_ = READHEX(
-         // Header (80 bytes in 6 fields)
-         "01000000"
-         "eb10c9a996a2340a4d74eaab41421ed8664aa49d18538bab5901000000000000"
-         "5a2f06efa9f2bd804f17877537f2080030cadbfa1eb50e02338117cc604d91b9"
-         "b7541a4e"
-         "cfbb0a1a"
-         "64f1ade7"
-         // NumTx (3)
-         "03"
-         // Tx0 (Coinbase)
-         "0100000001000000000000000000000000000000000000000000000000000000"
-         "0000000000ffffffff0804cfbb0a1a02360affffffff0100f2052a0100000043"
-         "4104c2239c4eedb3beb26785753463be3ec62b82f6acd62efb65f452f8806f2e"
-         "de0b338e31d1f69b1ce449558d7061aa1648ddc2bf680834d3986624006a272d"
-         "c21cac00000000"
-         // Tx1 (Regular)
-         "0100000003e8caa12bcb2e7e86499c9de49c45c5a1c6167ea4"
-         "b894c8c83aebba1b6100f343010000008c493046022100e2f5af5329d1244807"
-         "f8347a2c8d9acc55a21a5db769e9274e7e7ba0bb605b26022100c34ca3350df5"
-         "089f3415d8af82364d7f567a6a297fcc2c1d2034865633238b8c014104129e42"
-         "2ac490ddfcb7b1c405ab9fb42441246c4bca578de4f27b230de08408c64cad03"
-         "af71ee8a3140b40408a7058a1984a9f246492386113764c1ac132990d1ffffff"
-         "ff5b55c18864e16c08ef9989d31c7a343e34c27c30cd7caa759651b0e08cae01"
-         "06000000008c4930460221009ec9aa3e0caf7caa321723dea561e232603e0068"
-         "6d4bfadf46c5c7352b07eb00022100a4f18d937d1e2354b2e69e02b18d11620a"
-         "6a9332d563e9e2bbcb01cee559680a014104411b35dd963028300e36e82ee8cf"
-         "1b0c8d5bf1fc4273e970469f5cb931ee07759a2de5fef638961726d04bd5eb4e"
-         "5072330b9b371e479733c942964bb86e2b22ffffffff3de0c1e913e6271769d8"
-         "c0172cea2f00d6d3240afc3a20f9fa247ce58af30d2a010000008c4930460221"
-         "00b610e169fd15ac9f60fe2b507529281cf2267673f4690ba428cbb2ba3c3811"
-         "fd022100ffbe9e3d71b21977a8e97fde4c3ba47b896d08bc09ecb9d086bb5917"
-         "5b5b9f03014104ff07a1833fd8098b25f48c66dcf8fde34cbdbcc0f5f21a8c20"
-         "05b160406cbf34cc432842c6b37b2590d16b165b36a3efc9908d65fb0e605314"
-         "c9b278f40f3e1affffffff0240420f00000000001976a914adfa66f57ded1b65"
-         "5eb4ccd96ee07ca62bc1ddfd88ac007d6a7d040000001976a914981a0c9ae61f"
-         "a8f8c96ae6f8e383d6e07e77133e88ac00000000"
-         // Tx2 (Regular)
-         "010000000138e7586e078428"
-         "0df58bd3dc5e3d350c9036b1ec4107951378f45881799c92a4000000008a4730"
-         "4402207c945ae0bbdaf9dadba07bdf23faa676485a53817af975ddf85a104f76"
-         "4fb93b02201ac6af32ddf597e610b4002e41f2de46664587a379a0161323a853"
-         "89b4f82dda014104ec8883d3e4f7a39d75c9f5bb9fd581dc9fb1b7cdf7d6b5a6"
-         "65e4db1fdb09281a74ab138a2dba25248b5be38bf80249601ae688c90c6e0ac8"
-         "811cdb740fcec31dffffffff022f66ac61050000001976a914964642290c194e"
-         "3bfab661c1085e47d67786d2d388ac2f77e200000000001976a9141486a7046a"
-         "ffd935919a3cb4b50a8a0c233c286c"
-         "88ac00000000");
-
-      rawTxIn_ = READHEX(
-         // Outpoint
-         "0044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe0886779c0ebf6a69324"
-         "01000000"
-         // Script Size
-         "8a"
-         // SigScript
-         "47304402206568144ed5e7064d6176c74738b04c08ca19ca54ddeb480084b77f"
-         "45eebfe57802207927d6975a5ac0e1bb36f5c05356dcda1f521770511ee5e032"
-         "39c8e1eecf3aed0141045d74feae58c4c36d7c35beac05eddddc78b3ce4b0249"
-         "1a2eea72043978056a8bc439b99ddaad327207b09ef16a8910828e805b0cc8c1"
-         "1fba5caea2ee939346d7"
-         // Sequence
-         "ffffffff");
-
-      rawTxOut_ = READHEX(
-         // Value
-         "ac4c8bd500000000"
-         // Script size (var_int)
-         "19"
-         // Script
-         "76""a9""14""8dce8946f1c7763bb60ea5cf16ef514cbed0633b""88""ac");
    }
 
    void TearDown() override
@@ -2421,17 +2467,6 @@ protected:
       FileUtils::removeDirectory(homedir_);
       Armory::Config::reset();
    }
-
-   BinaryData rawHead_;
-   BinaryData headHashLE_;
-   BinaryData headHashBE_;
-
-   BinaryData rawBlock_;
-
-   BinaryData rawTx0_;
-   BinaryData rawTx1_;
-   BinaryData rawTxIn_;
-   BinaryData rawTxOut_;
 
    std::filesystem::path homedir_;
 };
@@ -2449,14 +2484,14 @@ TEST_F(BlockObjTest, HeaderProperties)
    uint32_t   timestamp =        0x4dc8c8d8;
    BinaryData diffBits  = READHEX("b3936a1a");
 
-   BlockHeader bh{rawHead_.getPtr(), rawHead_.getSize()};
+   BlockHeader bh{rawHead.getPtr(), rawHead.getSize()};
 
    EXPECT_EQ(bh.prevHash.getRef(), prevHash);
    EXPECT_EQ(bh.timestamp, timestamp);
    EXPECT_DOUBLE_EQ(bh.difficultyDbl, 157416.40184364893);
 
-   BinaryDataRef bdrThis(headHashLE_);
-   BinaryDataRef bdrPrev(rawHead_.getPtr()+4, 32);
+   BinaryDataRef bdrThis(headHashLE);
+   BinaryDataRef bdrPrev(rawHead.getPtr()+4, 32);
    EXPECT_EQ(bh.thisHash.getRef(), bdrThis);
    EXPECT_EQ(bh.prevHash.getRef(), bdrPrev);
 }
@@ -2509,7 +2544,7 @@ TEST_F(BlockObjTest, OutPointSerialize)
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(BlockObjTest, TxUnserialize)
 {
-   uint32_t len = rawTx0_.getSize();
+   uint32_t len = rawTx0.getSize();
    BinaryData tx0hash = READHEX(
       "aa739836a44451be555f74a02f088b50a867b1d3a2c917ee863d708ec2db58f6");
 
@@ -2518,22 +2553,22 @@ TEST_F(BlockObjTest, TxUnserialize)
    BinaryData tx0_Out1 = READHEX("0e0aec36fe2545fb31a41164fb6954adcd96b342");
    BinaryData tx0_Val0 = READHEX("42582c0a00000000");
    BinaryData tx0_Val1 = READHEX("80d1f00800000000");
-   BinaryRefReader brr(rawTx0_);
+   BinaryRefReader brr(rawTx0);
 
    uint64_t v0 = *(uint64_t*)tx0_Val0.getPtr();
    uint64_t v1 = *(uint64_t*)tx0_Val1.getPtr();
 
    std::vector<Tx> txs {
-      Tx{rawTx0_.getPtr(), len},
+      Tx{rawTx0.getPtr(), len},
       Tx{brr},
-      Tx{rawTx0_},
-      Tx{rawTx0_.getRef()},
-      Tx::createFromStr(rawTx0_)
+      Tx{rawTx0},
+      Tx{rawTx0.getRef()},
+      Tx::createFromStr(rawTx0)
    };
 
-   txs.emplace_back(Tx{rawTx0_.getPtr(), len});
-   txs.emplace_back(Tx{rawTx0_});
-   txs.emplace_back(Tx{rawTx0_.getRef()});
+   txs.emplace_back(Tx{rawTx0.getPtr(), len});
+   txs.emplace_back(Tx{rawTx0});
+   txs.emplace_back(Tx{rawTx0.getRef()});
 
    brr.resetPosition();
    txs.emplace_back(Tx{brr});
@@ -2555,7 +2590,7 @@ TEST_F(BlockObjTest, TxUnserialize)
 
       EXPECT_EQ(   tx.getLockTime(), 0ULL);
 
-      EXPECT_EQ(   tx.serialize(), rawTx0_);
+      EXPECT_EQ(   tx.serialize(), rawTx0);
       EXPECT_EQ(   tx.getTxInCopy(0).getSenderScrAddrIfAvail(), tx0_In0);
       EXPECT_EQ(   tx.getTxOutCopy(0).getScrAddress(), HASH160PREFIX+tx0_Out0);
       EXPECT_EQ(   tx.getTxOutCopy(1).getScrAddress(), HASH160PREFIX+tx0_Out1);
@@ -2570,8 +2605,8 @@ TEST_F(BlockObjTest, TxCalcLength_TooShort)
 {
    //a valid tx still parses to its full length
    std::vector<size_t> offIn, offOut, offWit;
-   EXPECT_EQ(BtcUtils::TxCalcLength(rawTx0_.getPtr(), rawTx0_.getSize(),
-      &offIn, &offOut, &offWit), rawTx0_.getSize());
+   EXPECT_EQ(BtcUtils::TxCalcLength(rawTx0.getPtr(), rawTx0.getSize(),
+      &offIn, &offOut, &offWit), rawTx0.getSize());
 
    //4 and 5 byte txs. The 2 bytes past the version are a segwit marker, so a
    //read past the size handed to the parser would show up as a different error
@@ -2602,187 +2637,7 @@ class StoredBlockObjTest : public ::testing::Test
 {
 protected:
    void SetUp() override
-   {
-      rawHead_ = READHEX(
-         "01000000"
-         "1d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d000000000000"
-         "9762547903d36881a86751f3f5049e23050113f779735ef82734ebf0b4450081"
-         "d8c8c84d"
-         "b3936a1a"
-         "334b035b");
-      headHashLE_ = READHEX(
-         "1195e67a7a6d0674bbd28ae096d602e1f038c8254b49dfe79d47000000000000");
-      headHashBE_ = READHEX(
-         "000000000000479de7df494b25c838f0e102d696e08ad2bb74066d7a7ae69511");
-
-      rawTx0_ = READHEX(
-         "01000000016290dce984203b6a5032e543e9e272d8bce934c7de4d15fa0fe44d"
-         "d49ae4ece9010000008b48304502204f2fa458d439f957308bca264689aa175e"
-         "3b7c5f78a901cb450ebd20936b2c500221008ea3883a5b80128e55c9c6070aa6"
-         "264e1e0ce3d18b7cd7e85108ce3d18b7419a0141044202550a5a6d3bb81549c4"
-         "a7803b1ad59cdbba4770439a4923624a8acfc7d34900beb54a24188f7f0a4068"
-         "9d905d4847cc7d6c8d808a457d833c2d44ef83f76bffffffff0242582c0a0000"
-         "00001976a914c1b4695d53b6ee57a28647ce63e45665df6762c288ac80d1f008"
-         "000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac0000"
-         "0000");
-      rawTx1_ = READHEX(
-         "0100000001f658dbc28e703d86ee17c9a2d3b167a8508b082fa0745f55be5144"
-         "a4369873aa010000008c49304602210041e1186ca9a41fdfe1569d5d807ca7ff"
-         "6c5ffd19d2ad1be42f7f2a20cdc8f1cc0221003366b5d64fe81e53910e156914"
-         "091d12646bc0d1d662b7a65ead3ebe4ab8f6c40141048d103d81ac9691cf13f3"
-         "fc94e44968ef67b27f58b27372c13108552d24a6ee04785838f34624b294afee"
-         "83749b64478bb8480c20b242c376e77eea2b3dc48b4bffffffff0200e1f50500"
-         "0000001976a9141b00a2f6899335366f04b277e19d777559c35bc888ac40aeeb"
-         "02000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac00"
-         "000000");
-
-      rawBlock_ = READHEX(
-         "01000000eb10c9a996a2340a4d74eaab41421ed8664aa49d18538bab59010000"
-         "000000005a2f06efa9f2bd804f17877537f2080030cadbfa1eb50e02338117cc"
-         "604d91b9b7541a4ecfbb0a1a64f1ade703010000000100000000000000000000"
-         "00000000000000000000000000000000000000000000ffffffff0804cfbb0a1a"
-         "02360affffffff0100f2052a01000000434104c2239c4eedb3beb26785753463"
-         "be3ec62b82f6acd62efb65f452f8806f2ede0b338e31d1f69b1ce449558d7061"
-         "aa1648ddc2bf680834d3986624006a272dc21cac000000000100000003e8caa1"
-         "2bcb2e7e86499c9de49c45c5a1c6167ea4b894c8c83aebba1b6100f343010000"
-         "008c493046022100e2f5af5329d1244807f8347a2c8d9acc55a21a5db769e927"
-         "4e7e7ba0bb605b26022100c34ca3350df5089f3415d8af82364d7f567a6a297f"
-         "cc2c1d2034865633238b8c014104129e422ac490ddfcb7b1c405ab9fb4244124"
-         "6c4bca578de4f27b230de08408c64cad03af71ee8a3140b40408a7058a1984a9"
-         "f246492386113764c1ac132990d1ffffffff5b55c18864e16c08ef9989d31c7a"
-         "343e34c27c30cd7caa759651b0e08cae0106000000008c4930460221009ec9aa"
-         "3e0caf7caa321723dea561e232603e00686d4bfadf46c5c7352b07eb00022100"
-         "a4f18d937d1e2354b2e69e02b18d11620a6a9332d563e9e2bbcb01cee559680a"
-         "014104411b35dd963028300e36e82ee8cf1b0c8d5bf1fc4273e970469f5cb931"
-         "ee07759a2de5fef638961726d04bd5eb4e5072330b9b371e479733c942964bb8"
-         "6e2b22ffffffff3de0c1e913e6271769d8c0172cea2f00d6d3240afc3a20f9fa"
-         "247ce58af30d2a010000008c493046022100b610e169fd15ac9f60fe2b507529"
-         "281cf2267673f4690ba428cbb2ba3c3811fd022100ffbe9e3d71b21977a8e97f"
-         "de4c3ba47b896d08bc09ecb9d086bb59175b5b9f03014104ff07a1833fd8098b"
-         "25f48c66dcf8fde34cbdbcc0f5f21a8c2005b160406cbf34cc432842c6b37b25"
-         "90d16b165b36a3efc9908d65fb0e605314c9b278f40f3e1affffffff0240420f"
-         "00000000001976a914adfa66f57ded1b655eb4ccd96ee07ca62bc1ddfd88ac00"
-         "7d6a7d040000001976a914981a0c9ae61fa8f8c96ae6f8e383d6e07e77133e88"
-         "ac00000000010000000138e7586e0784280df58bd3dc5e3d350c9036b1ec4107"
-         "951378f45881799c92a4000000008a47304402207c945ae0bbdaf9dadba07bdf"
-         "23faa676485a53817af975ddf85a104f764fb93b02201ac6af32ddf597e610b4"
-         "002e41f2de46664587a379a0161323a85389b4f82dda014104ec8883d3e4f7a3"
-         "9d75c9f5bb9fd581dc9fb1b7cdf7d6b5a665e4db1fdb09281a74ab138a2dba25"
-         "248b5be38bf80249601ae688c90c6e0ac8811cdb740fcec31dffffffff022f66"
-         "ac61050000001976a914964642290c194e3bfab661c1085e47d67786d2d388ac"
-         "2f77e200000000001976a9141486a7046affd935919a3cb4b50a8a0c233c286c"
-         "88ac00000000");
-      blockHash_ = READHEX(
-         "7d97d862654e03d6c43b77820a40df894e3d6890784528e9cd05000000000000"
-      );
-      rawBlockTx0_ = READHEX("010000000100000000000000000000"
-         "00000000000000000000000000000000000000000000ffffffff0804cfbb0a1a"
-         "02360affffffff0100f2052a01000000434104c2239c4eedb3beb26785753463"
-         "be3ec62b82f6acd62efb65f452f8806f2ede0b338e31d1f69b1ce449558d7061"
-         "aa1648ddc2bf680834d3986624006a272dc21cac00000000"
-      );
-      rawBlockTx1_ = READHEX("0100000003e8caa1"
-         "2bcb2e7e86499c9de49c45c5a1c6167ea4b894c8c83aebba1b6100f343010000"
-         "008c493046022100e2f5af5329d1244807f8347a2c8d9acc55a21a5db769e927"
-         "4e7e7ba0bb605b26022100c34ca3350df5089f3415d8af82364d7f567a6a297f"
-         "cc2c1d2034865633238b8c014104129e422ac490ddfcb7b1c405ab9fb4244124"
-         "6c4bca578de4f27b230de08408c64cad03af71ee8a3140b40408a7058a1984a9"
-         "f246492386113764c1ac132990d1ffffffff5b55c18864e16c08ef9989d31c7a"
-         "343e34c27c30cd7caa759651b0e08cae0106000000008c4930460221009ec9aa"
-         "3e0caf7caa321723dea561e232603e00686d4bfadf46c5c7352b07eb00022100"
-         "a4f18d937d1e2354b2e69e02b18d11620a6a9332d563e9e2bbcb01cee559680a"
-         "014104411b35dd963028300e36e82ee8cf1b0c8d5bf1fc4273e970469f5cb931"
-         "ee07759a2de5fef638961726d04bd5eb4e5072330b9b371e479733c942964bb8"
-         "6e2b22ffffffff3de0c1e913e6271769d8c0172cea2f00d6d3240afc3a20f9fa"
-         "247ce58af30d2a010000008c493046022100b610e169fd15ac9f60fe2b507529"
-         "281cf2267673f4690ba428cbb2ba3c3811fd022100ffbe9e3d71b21977a8e97f"
-         "de4c3ba47b896d08bc09ecb9d086bb59175b5b9f03014104ff07a1833fd8098b"
-         "25f48c66dcf8fde34cbdbcc0f5f21a8c2005b160406cbf34cc432842c6b37b25"
-         "90d16b165b36a3efc9908d65fb0e605314c9b278f40f3e1affffffff0240420f"
-         "00000000001976a914adfa66f57ded1b655eb4ccd96ee07ca62bc1ddfd88ac00"
-         "7d6a7d040000001976a914981a0c9ae61fa8f8c96ae6f8e383d6e07e77133e88"
-         "ac00000000"
-      );
-      rawBlockTx2_ = READHEX(
-         "010000000138e7586e0784280df58bd3dc5e3d350c9036b1ec4107"
-         "951378f45881799c92a4000000008a47304402207c945ae0bbdaf9dadba07bdf"
-         "23faa676485a53817af975ddf85a104f764fb93b02201ac6af32ddf597e610b4"
-         "002e41f2de46664587a379a0161323a85389b4f82dda014104ec8883d3e4f7a3"
-         "9d75c9f5bb9fd581dc9fb1b7cdf7d6b5a665e4db1fdb09281a74ab138a2dba25"
-         "248b5be38bf80249601ae688c90c6e0ac8811cdb740fcec31dffffffff022f66"
-         "ac61050000001976a914964642290c194e3bfab661c1085e47d67786d2d388ac"
-         "2f77e200000000001976a9141486a7046affd935919a3cb4b50a8a0c233c286c"
-         "88ac00000000"
-      );
-
-      rawTxUnfrag_ = READHEX(
-         // Version
-         "01000000"
-         // NumTxIn
-         "02"
-         // Start TxIn0
-         "0044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe0886779c0"
-         "ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c08ca"
-         "19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c05356dc"
-         "da1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35beac"
-         "05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b09ef1"
-         "6a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff"
-         // Start TxIn1
-         "45c866b219b17695"
-         "2508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c493046"
-         "022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df582596"
-         "cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e4619377"
-         "e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff9754"
-         "cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9801f"
-         "6b73ab75947ac339e5ffffffff"
-         // NumTxOut
-         "02"
-         // Start TxOut0
-         "ac4c8bd5000000001976a9148dce8946f1c7763bb60ea5cf16ef514cbed0633b88ac"
-         // Start TxOut1
-         "002f6859000000001976a9146a59ac0e8f553f292dfe5e9f3aaa1da93499c15e88ac"
-         // Locktime
-         "00000000");
-
-      rawTxOut0_ = READHEX(
-         // Value
-         "ac4c8bd500000000"
-         // Script size (var_int)
-         "19"
-         // Script
-         "76""a9""14""8dce8946f1c7763bb60ea5cf16ef514cbed0633b""88""ac");
-      rawTxOut1_ = READHEX(
-         // Value 
-         "002f685900000000"
-         // Script size (var_int)
-         "19"
-         // Script
-         "76""a9""14""6a59ac0e8f553f292dfe5e9f3aaa1da93499c15e""88""ac");
-   }
-
-   BinaryData PREFBYTE(DbPrefix pref)
-   {
-      BinaryWriter bw;
-      bw.put_uint8_t((uint8_t)pref);
-      return bw.getData();
-   }
-
-   BinaryData rawHead_;
-   BinaryData headHashLE_;
-   BinaryData headHashBE_;
-
-   BinaryData rawBlock_;
-   BinaryData blockHash_;
-   BinaryData rawBlockTx0_;
-   BinaryData rawBlockTx1_;
-   BinaryData rawBlockTx2_;
-
-   BinaryData rawTx0_;
-   BinaryData rawTx1_;
-
-   BinaryData rawTxUnfrag_;
-   BinaryData rawTxOut0_;
-   BinaryData rawTxOut1_;
+   {}
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3002,32 +2857,32 @@ TEST_F(StoredBlockObjTest, StoredHeader)
 {
    //deser header from raw header, should fail
    StoredHeader sbh1;
-   sbh1.unserializeHeader(rawHead_);
+   sbh1.unserializeHeader(rawHead);
 
    EXPECT_FALSE(sbh1.isValid());
    EXPECT_FALSE(sbh1.hasFullBlock());
    EXPECT_EQ(sbh1.getNumTx(), UINT32_MAX);
    EXPECT_EQ(sbh1.numBytes, UINT32_MAX);
-   EXPECT_EQ(sbh1.getThisHash(), headHashLE_);
+   EXPECT_EQ(sbh1.getThisHash(), headHashLE);
 
    //deser full block from raw header, should fail
    StoredHeader sbh2;
-   sbh2.unserializeFullBlock(rawHead_);
+   sbh2.unserializeFullBlock(rawHead);
 
    EXPECT_FALSE(sbh1.isValid());
    EXPECT_FALSE(sbh1.hasFullBlock());
    EXPECT_EQ(sbh1.getNumTx(), UINT32_MAX);
    EXPECT_EQ(sbh1.numBytes, UINT32_MAX);
-   EXPECT_EQ(sbh1.getThisHash(), headHashLE_);
+   EXPECT_EQ(sbh1.getThisHash(), headHashLE);
 
    //deser header from raw block, should succeed
    StoredHeader sbh3;
-   sbh3.unserializeHeader(rawBlock_);
+   sbh3.unserializeHeader(rawBlock);
    EXPECT_TRUE(sbh3.isValid());
    EXPECT_FALSE(sbh3.hasFullBlock());
    EXPECT_EQ(sbh3.getNumTx(), 3);
-   EXPECT_EQ(sbh3.getThisHash(), blockHash_);
-   EXPECT_EQ(sbh3.numBytes, rawBlock_.getSize());
+   EXPECT_EQ(sbh3.getThisHash(), blockHash);
+   EXPECT_EQ(sbh3.numBytes, rawBlock.getSize());
    EXPECT_THROW(sbh3.getTx(0), std::runtime_error);
    EXPECT_THROW(sbh3.getTx(1), std::runtime_error);
    EXPECT_THROW(sbh3.getTx(2), std::runtime_error);
@@ -3035,47 +2890,48 @@ TEST_F(StoredBlockObjTest, StoredHeader)
 
    //deser full block from raw block, should succeed
    StoredHeader sbh4;
-   sbh4.unserializeFullBlock(rawBlock_);
+   sbh4.unserializeFullBlock(rawBlock);
    EXPECT_TRUE(sbh4.isValid());
    EXPECT_TRUE(sbh4.hasFullBlock());
    EXPECT_EQ(sbh4.getNumTx(), 3);
-   EXPECT_EQ(sbh4.getThisHash(), blockHash_);
-   EXPECT_EQ(sbh4.numBytes, rawBlock_.getSize());
+   EXPECT_EQ(sbh4.getThisHash(), blockHash);
+   EXPECT_EQ(sbh4.numBytes, rawBlock.getSize());
 
    auto tx0 = sbh4.getTx(0);
-   EXPECT_EQ(tx0.serialize(), rawBlockTx0_);
+   EXPECT_EQ(tx0.serialize(), rawBlockTx0);
    auto tx1 = sbh4.getTx(1);
-   EXPECT_EQ(tx1.serialize(), rawBlockTx1_);
+   EXPECT_EQ(tx1.serialize(), rawBlockTx1);
    auto tx2 = sbh4.getTx(2);
-   EXPECT_EQ(tx2.serialize(), rawBlockTx2_);
+   EXPECT_EQ(tx2.serialize(), rawBlockTx2);
    EXPECT_THROW(sbh4.getTx(3), std::runtime_error);
 
    //mangle the block data, merkle check should fail
-   rawBlock_.getPtr()[150] = 0xFF;
+   auto corruptedRawBlock = rawBlock;
+   corruptedRawBlock.getPtr()[150] = 0xFF;
    StoredHeader sbh5;
-   sbh5.unserializeFullBlock(rawBlock_);
+   sbh5.unserializeFullBlock(corruptedRawBlock);
    EXPECT_FALSE(sbh5.isValid());
    EXPECT_TRUE(sbh5.hasFullBlock());
    EXPECT_EQ(sbh5.getNumTx(), 3);
-   EXPECT_EQ(sbh5.getThisHash(), blockHash_);
-   EXPECT_EQ(sbh5.numBytes, rawBlock_.getSize());
+   EXPECT_EQ(sbh5.getThisHash(), blockHash);
+   EXPECT_EQ(sbh5.numBytes, corruptedRawBlock.getSize());
 
    //shouldn't be able to reuse a valid StoredHeader to deser something else
-   EXPECT_THROW(sbh3.unserializeFullBlock(rawBlock_), std::runtime_error);
-   EXPECT_THROW(sbh4.unserializeHeader(rawBlock_), std::runtime_error);
+   EXPECT_THROW(sbh3.unserializeFullBlock(rawBlock), std::runtime_error);
+   EXPECT_THROW(sbh4.unserializeHeader(rawBlock), std::runtime_error);
 }
 
 TEST_F(StoredBlockObjTest, BlockHeader)
 {
    Types::BlockId blockId = 1000;
 
-   BlockHeader bh0{rawHead_.getPtr(), rawHead_.getSize()};
+   BlockHeader bh0{rawHead.getPtr(), rawHead.getSize()};
    bh0.setUniqueID(blockId);
    bh0.setBlockSize(2000);
    bh0.setBlockFileOffset(0x10FF000001000000);
    bh0.setBlockFileId(0x0567);
    bh0.setNumTx(300);
-   EXPECT_EQ(bh0.thisHash, headHashLE_);
+   EXPECT_EQ(bh0.thisHash, headHashLE);
    EXPECT_FALSE(bh0.parsedBlockData());
    EXPECT_TRUE(bh0.isMerkleValid());
 
@@ -3083,7 +2939,7 @@ TEST_F(StoredBlockObjTest, BlockHeader)
    bh0.serialize(serHeaderW);
    ASSERT_EQ(serHeaderW.getSize(), 99);
    BinaryDataRef serHeaderRef = serHeaderW.getDataRef();
-   EXPECT_EQ(rawHead_, serHeaderRef.getSliceRef(0, 80));
+   EXPECT_EQ(rawHead, serHeaderRef.getSliceRef(0, 80));
 
    try {
       BlockHeader deseredHeader{
@@ -3093,18 +2949,18 @@ TEST_F(StoredBlockObjTest, BlockHeader)
       EXPECT_EQ(deseredHeader.getBlockFileId(), 0x0567);
       EXPECT_EQ(deseredHeader.getOffset(), 0x10FF000001000000);
       EXPECT_EQ(deseredHeader.getNumTx(), 300);
-      EXPECT_EQ(deseredHeader.thisHash, headHashLE_);
+      EXPECT_EQ(deseredHeader.thisHash, headHashLE);
       EXPECT_FALSE(bh0.parsedBlockData());
       EXPECT_TRUE(deseredHeader.isMerkleValid());
    } catch (const std::exception& e) {
       ASSERT_TRUE(false) << e.what();
    }
 
-   bh0.checkMerkleRoot(rawHead_.getSliceCopy(36, 32));
+   bh0.checkMerkleRoot(rawHead.getSliceCopy(36, 32));
    EXPECT_TRUE(bh0.parsedBlockData());
    EXPECT_TRUE(bh0.isMerkleValid());
 
-   bh0.checkMerkleRoot(headHashLE_);
+   bh0.checkMerkleRoot(headHashLE);
    EXPECT_TRUE(bh0.parsedBlockData());
    EXPECT_FALSE(bh0.isMerkleValid());
 
@@ -3120,7 +2976,7 @@ TEST_F(StoredBlockObjTest, BlockHeader)
       EXPECT_EQ(deseredHeader.getBlockFileId(), 0x0567);
       EXPECT_EQ(deseredHeader.getOffset(), 0x10FF000001000000);
       EXPECT_EQ(deseredHeader.getNumTx(), 300);
-      EXPECT_EQ(deseredHeader.thisHash, headHashLE_);
+      EXPECT_EQ(deseredHeader.thisHash, headHashLE);
       EXPECT_TRUE(bh0.parsedBlockData());
       EXPECT_FALSE(deseredHeader.isMerkleValid());
    } catch (const std::exception& e) {
@@ -3147,164 +3003,6 @@ protected:
 
       magic_ = Config::BitcoinSettings::getMagicBytes();
       iface_ = new LMDBBlockDatabase(Config::Pathing::dbDir());
-
-      rawHead_ = READHEX(
-         "01000000"
-         "1d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d000000000000"
-         "9762547903d36881a86751f3f5049e23050113f779735ef82734ebf0b4450081"
-         "d8c8c84d"
-         "b3936a1a"
-         "334b035b");
-      headHashLE_ = READHEX(
-         "1195e67a7a6d0674bbd28ae096d602e1f038c8254b49dfe79d47000000000000");
-      headHashBE_ = READHEX(
-         "000000000000479de7df494b25c838f0e102d696e08ad2bb74066d7a7ae69511");
-
-      rawTx0_ = READHEX(
-         "01000000016290dce984203b6a5032e543e9e272d8bce934c7de4d15fa0fe44d"
-         "d49ae4ece9010000008b48304502204f2fa458d439f957308bca264689aa175e"
-         "3b7c5f78a901cb450ebd20936b2c500221008ea3883a5b80128e55c9c6070aa6"
-         "264e1e0ce3d18b7cd7e85108ce3d18b7419a0141044202550a5a6d3bb81549c4"
-         "a7803b1ad59cdbba4770439a4923624a8acfc7d34900beb54a24188f7f0a4068"
-         "9d905d4847cc7d6c8d808a457d833c2d44ef83f76bffffffff0242582c0a0000"
-         "00001976a914c1b4695d53b6ee57a28647ce63e45665df6762c288ac80d1f008"
-         "000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac0000"
-         "0000");
-      rawTx1_ = READHEX(
-         "0100000001f658dbc28e703d86ee17c9a2d3b167a8508b082fa0745f55be5144"
-         "a4369873aa010000008c49304602210041e1186ca9a41fdfe1569d5d807ca7ff"
-         "6c5ffd19d2ad1be42f7f2a20cdc8f1cc0221003366b5d64fe81e53910e156914"
-         "091d12646bc0d1d662b7a65ead3ebe4ab8f6c40141048d103d81ac9691cf13f3"
-         "fc94e44968ef67b27f58b27372c13108552d24a6ee04785838f34624b294afee"
-         "83749b64478bb8480c20b242c376e77eea2b3dc48b4bffffffff0200e1f50500"
-         "0000001976a9141b00a2f6899335366f04b277e19d777559c35bc888ac40aeeb"
-         "02000000001976a9140e0aec36fe2545fb31a41164fb6954adcd96b34288ac00"
-         "000000");
-
-      rawBlock_ = READHEX(
-         // Header
-         "01000000eb10c9a996a2340a4d74eaab41421ed8664aa49d18538bab59010000"
-         "000000005a2f06efa9f2bd804f17877537f2080030cadbfa1eb50e02338117cc"
-         "604d91b9b7541a4ecfbb0a1a64f1ade7"
-         // 3 transactions
-         "03"
-         ///// Tx0, version
-         "01000000"
-         "01"
-         // Tx0, Txin0
-         "0000000000000000000000000000000000000000000000000000000000000000"
-         "ffffffff"
-         "08""04cfbb0a1a02360a""ffffffff"  
-         // Tx0, 1 TxOut
-         "01"
-         // Tx0, TxOut0
-         "00f2052a01000000"
-         "434104c2239c4eedb3beb26785753463be3ec62b82f6acd62efb65f452f8806f"
-         "2ede0b338e31d1f69b1ce449558d7061aa1648ddc2bf680834d3986624006a27"
-         "2dc21cac"
-         // Tx0, Locktime
-         "00000000"
-         ///// Tx1, Version
-         "01000000"
-         // Tx1, 3 txins
-         "03"
-         // Tx1, TxIn0
-         "e8caa12bcb2e7e86499c9de49c45c5a1c6167ea4b894c8c83aebba1b6100f343"
-         "01000000"
-         "8c493046022100e2f5af5329d1244807f8347a2c8d9acc55a21a5db769e9274e"
-         "7e7ba0bb605b26022100c34ca3350df5089f3415d8af82364d7f567a6a297fcc"
-         "2c1d2034865633238b8c014104129e422ac490ddfcb7b1c405ab9fb42441246c"
-         "4bca578de4f27b230de08408c64cad03af71ee8a3140b40408a7058a1984a9f2"
-         "46492386113764c1ac132990d1""ffffffff" 
-         // Tx1, TxIn1
-         "5b55c18864e16c08ef9989d31c7a343e34c27c30cd7caa759651b0e08cae0106"
-         "00000000"
-         "8c4930460221009ec9aa3e0caf7caa321723dea561e232603e00686d4bfadf46"
-         "c5c7352b07eb00022100a4f18d937d1e2354b2e69e02b18d11620a6a9332d563"
-         "e9e2bbcb01cee559680a014104411b35dd963028300e36e82ee8cf1b0c8d5bf1"
-         "fc4273e970469f5cb931ee07759a2de5fef638961726d04bd5eb4e5072330b9b"
-         "371e479733c942964bb86e2b22""ffffffff" 
-         // Tx1, TxIn2
-         "3de0c1e913e6271769d8c0172cea2f00d6d3240afc3a20f9fa247ce58af30d2a"
-         "01000000"
-         "8c493046022100b610e169fd15ac9f60fe2b507529281cf2267673f4690ba428"
-         "cbb2ba3c3811fd022100ffbe9e3d71b21977a8e97fde4c3ba47b896d08bc09ec"
-         "b9d086bb59175b5b9f03014104ff07a1833fd8098b25f48c66dcf8fde34cbdbc"
-         "c0f5f21a8c2005b160406cbf34cc432842c6b37b2590d16b165b36a3efc9908d"
-         "65fb0e605314c9b278f40f3e1a""ffffffff" 
-         // Tx1, 2 TxOuts
-         "02"
-         // Tx1, TxOut0
-         "40420f0000000000""19""76a914adfa66f57ded1b655eb4ccd96ee07ca62bc1ddfd88ac"
-         // Tx1, TxOut1
-         "007d6a7d04000000""19""76a914981a0c9ae61fa8f8c96ae6f8e383d6e07e77133e88ac"
-         // Tx1 Locktime
-         "00000000"
-         ///// Tx2 Version
-         "01000000"
-         // Tx2 1 TxIn
-         "01"
-         "38e7586e0784280df58bd3dc5e3d350c9036b1ec4107951378f45881799c92a4"
-         "00000000"
-         "8a47304402207c945ae0bbdaf9dadba07bdf23faa676485a53817af975ddf85a"
-         "104f764fb93b02201ac6af32ddf597e610b4002e41f2de46664587a379a01613"
-         "23a85389b4f82dda014104ec8883d3e4f7a39d75c9f5bb9fd581dc9fb1b7cdf7"
-         "d6b5a665e4db1fdb09281a74ab138a2dba25248b5be38bf80249601ae688c90c"
-         "6e0ac8811cdb740fcec31d""ffffffff" 
-         // Tx2, 2 TxOuts
-         "02"
-         // Tx2, TxOut0
-         "2f66ac6105000000""19""76a914964642290c194e3bfab661c1085e47d67786d2d388ac"
-         // Tx2, TxOut1
-         "2f77e20000000000""19""76a9141486a7046affd935919a3cb4b50a8a0c233c286c88ac"
-         // Tx2 Locktime
-         "00000000");
-      blockHash_ = READHEX(
-         "7d97d862654e03d6c43b77820a40df894e3d6890784528e9cd05000000000000"
-      );
-      rawTxUnfrag_ = READHEX(
-         // Version
-         "01000000"
-         // NumTxIn
-         "02"
-         // Start TxIn0
-         "0044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe0886779c0"
-         "ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c08ca"
-         "19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c05356dc"
-         "da1f521770511ee5e03239c8e1eecf3aed0141045d74feae58c4c36d7c35beac"
-         "05eddddc78b3ce4b02491a2eea72043978056a8bc439b99ddaad327207b09ef1"
-         "6a8910828e805b0cc8c11fba5caea2ee939346d7ffffffff"
-         // Start TxIn1
-         "45c866b219b17695"
-         "2508f8e5aea728f950186554fc4a5807e2186a8e1c4009e5000000008c493046"
-         "022100bd5d41662f98cfddc46e86ea7e4a3bc8fe9f1dfc5c4836eaf7df582596"
-         "cfe0e9022100fc459ae4f59b8279d679003b88935896acd10021b6e2e4619377"
-         "e336b5296c5e014104c00bab76a708ba7064b2315420a1c533ca9945eeff9754"
-         "cdc574224589e9113469b4e71752146a10028079e04948ecdf70609bf1b9801f"
-         "6b73ab75947ac339e5ffffffff"
-         // NumTxOut
-         "02"
-         // Start TxOut0
-         "ac4c8bd5000000001976a9148dce8946f1c7763bb60ea5cf16ef514cbed0633b88ac"
-         // Start TxOut1
-         "002f6859000000001976a9146a59ac0e8f553f292dfe5e9f3aaa1da93499c15e88ac"
-         // Locktime
-         "00000000");
-
-      rawTxOut0_ = READHEX(
-         // Value
-         "ac4c8bd500000000"
-         // Script size (var_int)
-         "19"
-         // Script
-         "76""a9""14""8dce8946f1c7763bb60ea5cf16ef514cbed0633b""88""ac");
-      rawTxOut1_ = READHEX(
-         // Value
-         "002f685900000000"
-         // Script size (var_int)
-         "19"
-         // Script
-         "76""a9""14""6a59ac0e8f553f292dfe5e9f3aaa1da93499c15e""88""ac");
    }
 
    /////
@@ -3322,13 +3020,13 @@ protected:
    /////
    void addOutPairH(BinaryData key, BinaryData val)
    { 
-      expectOutH_.push_back( pair<BinaryData,BinaryData>(key,val));
+      expectOutH_.push_back(std::make_pair(key,val));
    }
 
    /////
    void addOutPairB(BinaryData key, BinaryData val)
    { 
-      expectOutB_.push_back( pair<BinaryData,BinaryData>(key,val));
+      expectOutB_.push_back(std::make_pair(key,val));
    }
 
    /////
@@ -3408,24 +3106,13 @@ protected:
    }
 
    LMDBBlockDatabase* iface_;
-   vector<pair<BinaryData, BinaryData> > expectOutH_;
-   vector<pair<BinaryData, BinaryData> > expectOutB_;
+   std::vector<std::pair<BinaryData, BinaryData> > expectOutH_;
+   std::vector<std::pair<BinaryData, BinaryData> > expectOutB_;
 
    BinaryData magic_;
    BinaryData zeros_;
 
    std::filesystem::path homedir_;
-
-   BinaryData rawHead_;
-   BinaryData headHashLE_;
-   BinaryData headHashBE_;
-   BinaryData rawBlock_;
-   BinaryData blockHash_;
-   BinaryData rawTx0_;
-   BinaryData rawTx1_;
-   BinaryData rawTxUnfrag_;
-   BinaryData rawTxOut0_;
-   BinaryData rawTxOut1_;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3529,22 +3216,22 @@ TEST_F(LMDBTest, PutGetHeaders)
    iface_->openDatabases();
    ASSERT_TRUE(iface_->databasesAreOpen());
 
-   BlockHeader bh0{rawHead_.getPtr(), rawHead_.getSize()};
+   BlockHeader bh0{rawHead.getPtr(), rawHead.getSize()};
    bh0.setUniqueID(1000);
    bh0.setBlockSize(2000);
    bh0.setBlockFileOffset(0x10FF000001000000);
    bh0.setBlockFileId(0x0567);
-   EXPECT_EQ(bh0.thisHash, headHashLE_);
+   EXPECT_EQ(bh0.thisHash, headHashLE);
    EXPECT_TRUE(bh0.isMerkleValid());
 
-   BlockHeader bh1{rawBlock_.getPtr(), rawBlock_.getSize()};
+   BlockHeader bh1{rawBlock.getPtr(), rawBlock.getSize()};
    bh1.setUniqueID(0xB0C12300);
    bh1.setBlockSize(50000);
    bh1.setBlockFileOffset(0x8012345612345600);
    bh1.setBlockFileId(0x40F0);
-   EXPECT_EQ(bh1.thisHash, blockHash_);
+   EXPECT_EQ(bh1.thisHash, blockHash);
 
-   bh1.checkMerkleRoot(blockHash_);
+   bh1.checkMerkleRoot(blockHash);
    EXPECT_FALSE(bh1.isMerkleValid());
 
    //put both headers
@@ -3569,7 +3256,7 @@ TEST_F(LMDBTest, PutGetHeaders)
    EXPECT_EQ(bhPtr0->getBlockFileId(), 0x0567);
    //prev hash, merkle root, diff bytes, timestamp and nonce are covered
    //by the hash check
-   EXPECT_EQ(bhPtr0->thisHash, headHashLE_);
+   EXPECT_EQ(bhPtr0->thisHash, headHashLE);
    EXPECT_TRUE(bhPtr0->isMerkleValid());
    EXPECT_FALSE(bhPtr0->parsedBlockData());
 
@@ -3578,7 +3265,7 @@ TEST_F(LMDBTest, PutGetHeaders)
    EXPECT_EQ(bhPtr1->getBlockSize(), 50000);
    EXPECT_EQ(bhPtr1->getOffset(), 0x8012345612345600);
    EXPECT_EQ(bhPtr1->getBlockFileId(), 0x40F0);
-   EXPECT_EQ(bhPtr1->thisHash, blockHash_);
+   EXPECT_EQ(bhPtr1->thisHash, blockHash);
    EXPECT_FALSE(bhPtr1->isMerkleValid());
    EXPECT_TRUE(bhPtr1->parsedBlockData());
 }

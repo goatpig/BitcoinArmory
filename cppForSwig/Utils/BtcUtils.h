@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -170,7 +170,6 @@ namespace Armory
       BinaryData getPushDataHeader(const BinaryData&);
 
       //////////////////////////////////////////////////////////////////////////
-      double convertDiffBitsToDouble(BinaryDataRef);
       double convertDiffBitsToDouble(uint32_t);
       BinaryData convertDoubleToDiffBits(double);
 

@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -1683,16 +1683,6 @@ std::list<bool> BtcUtils::UnpackBits(const BinaryData& bits, uint32_t nBits)
 }
 
 ////
-double BtcUtils::convertDiffBitsToDouble(BinaryDataRef diffBitsBdr)
-{
-   if (diffBitsBdr.getSize() != sizeof(uint32_t)) {
-      throw BlockDeserializingException("invalid diffbits size");
-   }
-   uint32_t diffBitsUInt;
-   memcpy(&diffBitsUInt, diffBitsBdr.getPtr(), sizeof(uint32_t));
-   return convertDiffBitsToDouble(diffBitsUInt);
-}
-
 double BtcUtils::convertDiffBitsToDouble(uint32_t diffBits)
 {
    int nShift = (diffBits >> 24) & 0xff;
