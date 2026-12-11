@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -551,122 +551,6 @@ size_t BtcUtils::TxCalcLength(const uint8_t* ptr, size_t size,
                brr.getCurrPtr(),
                brr.getSizeRemaining())
             );
-         }
-      }
-   } else {
-      if (offsetsWitness != nullptr) {
-         offsetsWitness->resize(1);
-         (*offsetsWitness)[0] = brr.getPosition();
-      }
-   }
-
-   brr.advance(4);
-   return brr.getPosition();
-}
-
-size_t BtcUtils::StoredTxCalcLength(const uint8_t* ptr,
-   size_t len, bool fragged,
-   std::vector<size_t>* offsetsIn,
-   std::vector<size_t>* offsetsOut,
-   std::vector<size_t>* offsetsWitness)
-{
-   BinaryRefReader brr(ptr, len);
-
-   // Tx Version;
-   brr.advance(4);
-
-   // checkSwMarker reads 2 bytes
-   if (brr.getSizeRemaining() < 2) {
-      throw BtcUtils::BlockDeserializingException(std::format(
-         "tx data is too small: {}", len));
-   }
-
-   // Get marker and flag if transaction uses segwit
-   auto usesWitness = checkSwMarker(brr.getCurrPtr());
-   if (usesWitness) {
-      brr.advance(2);
-   }
-
-   // TxIn List
-   size_t nIn = brr.get_var_int();
-   if (nIn > brr.getSizeRemaining()) {
-      throw BtcUtils::BlockDeserializingException(std::format(
-         "txin count too large: {}", nIn));
-   }
-   if (offsetsIn != nullptr) {
-      offsetsIn->resize(nIn+1);
-      for (size_t i = 0; i < nIn; i++) {
-         (*offsetsIn)[i] = brr.getPosition();
-         brr.advance(TxInCalcLength(
-            brr.getCurrPtr(),
-            brr.getSizeRemaining())
-         );
-      }
-      (*offsetsIn)[nIn] = brr.getPosition(); // Get the end of the last
-   } else {
-      // Don't need to track the offsets, just leap over everything
-      for (size_t i = 0; i < nIn; i++) {
-         brr.advance(TxInCalcLength(
-            brr.getCurrPtr(),
-            brr.getSizeRemaining())
-         );
-      }
-   }
-
-   // Now extract the TxOut list
-   size_t nOut = brr.get_var_int();
-   if (fragged) {
-      // fragged txouts aren't in the buffer, but a txout id is 16 bits
-      if (nOut > UINT16_MAX) {
-         throw BtcUtils::BlockDeserializingException(std::format(
-            "txout count too large: {}", nOut));
-      }
-      if (offsetsOut != nullptr) {
-         offsetsOut->resize(nOut+1);
-         for (size_t i = 0; i < nOut + 1; i++) {
-            (*offsetsOut)[i] = brr.getPosition();
-         }
-      }
-   } else {
-      // fragged txouts aren't in the buffer, unfragged ones are
-      if (nOut > brr.getSizeRemaining()) {
-         throw BtcUtils::BlockDeserializingException(std::format(
-            "txout count too large: {}", nOut));
-      }
-
-      // Now extract the TxOut list
-      if (offsetsOut != nullptr) {
-         offsetsOut->resize(nOut+1);
-         for (size_t i = 0; i < nOut; i++) {
-            (*offsetsOut)[i] = brr.getPosition();
-            brr.advance(TxOutCalcLength(
-               brr.getCurrPtr(),
-               brr.getSizeRemaining())
-            );
-         }
-         (*offsetsOut)[nOut] = brr.getPosition();
-      } else {
-         for (size_t i = 0;  i < nOut; i++) {
-            brr.advance(TxOutCalcLength(
-               brr.getCurrPtr(),
-               brr.getSizeRemaining())
-            );
-         }
-      }
-   }
-
-   // Now extract the witnesses
-   if (usesWitness) {
-      if (offsetsWitness != nullptr) {
-         offsetsWitness->resize(nIn + 1);
-         for (size_t i = 0; i < nIn; i++) {
-            (*offsetsWitness)[i] = brr.getPosition();
-            brr.advance(TxWitnessCalcLength(brr.getCurrPtr(), brr.getSizeRemaining()));
-         }
-         (*offsetsWitness)[nIn] = brr.getPosition();
-      } else {
-         for (size_t i = 0; i < nIn; i++) {
-            brr.advance(TxWitnessCalcLength(brr.getCurrPtr(), brr.getSizeRemaining()));
          }
       }
    } else {
@@ -1799,9 +1683,8 @@ std::list<bool> BtcUtils::UnpackBits(const BinaryData& bits, uint32_t nBits)
 }
 
 ////
-double BtcUtils::convertDiffBitsToDouble(const BinaryData& diffBitsBinary)
+double BtcUtils::convertDiffBitsToDouble(uint32_t diffBits)
 {
-   uint32_t diffBits = READ_UINT32_LE(diffBitsBinary);
    int nShift = (diffBits >> 24) & 0xff;
    double dDiff = (double)0x0000ffff / (double)(diffBits & 0x00ffffff);
 

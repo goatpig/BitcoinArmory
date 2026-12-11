@@ -22,21 +22,27 @@
 #include <Utils/Types.h>
 #include "lmdbpp.h"
 
-#define SHARD_FILTER_DBKEY          0xAC28337D
-
+class Tx;
+class StoredHeader;
 class TxFilterPoolWriter;
 struct StoredDBInfo;
 struct TxOutData;
 
-enum class DB_SELECT : int;
-enum class ARMORY_DB_TYPE : int;
-
-////
-struct FilterException : public std::runtime_error
+enum class DB_SELECT : int
 {
-   FilterException(const std::string&);
+   HEADERS,
+   SCRADDR,
+   TXOUTS,
+   TXINS,
+   TXHINTS,
+   TXFILTERS,
+   KNOWNHASHES,
+   ZERO_CONF,
 };
 
+enum class DbPrefix : uint8_t;
+
+////
 struct LmdbWrapperException : public std::runtime_error
 {
    LmdbWrapperException(const std::string&);
@@ -47,20 +53,6 @@ struct LmdbWrapperException : public std::runtime_error
 // Create & manage a bunch of different databases
 //
 ////////////////////////////////////////////////////////////////////////////////
-
-#define KVLIST std::vector<std::pair<BinaryData,BinaryData> > 
-
-class Tx;
-class TxIn;
-class TxOut;
-class TxRef;
-
-struct StoredHeader;
-struct StoredTx;
-struct StoredTxOut;
-
-enum class DbPrefix : uint8_t;
-
 namespace Armory
 {
    class BlockHeader;
@@ -139,6 +131,7 @@ public:
 
    void insert(const LMDB::DataRef&, const LMDB::DataRef&);
    void erase(const LMDB::DataRef&);
+   void drop(void);
    LMDB::DataRef get(const LMDB::DataRef&) const;
    DBIterator getIterator(void) const;
 };
@@ -192,15 +185,24 @@ class LMDBBlockDatabase
 {
 private:
    const std::filesystem::path dbDir_;
+   bool     dbIsOpen_;
+   uint32_t ldbBlockSize_;
 
-   std::shared_ptr<DatabaseContainer> getDbPtr(DB_SELECT) const;
-   std::shared_ptr<DatabaseContainer> getHashTablePtr(DB_SELECT, uint8_t) const;
+   using DBPtr = std::shared_ptr<DatabaseContainer>;
+   std::map<DB_SELECT, DBPtr> dbMap_;
+   std::map<DB_SELECT, std::vector<DBPtr>> dbHashTables_;
+
+private:
+   DBPtr getDbPtr(DB_SELECT) const;
+   DBPtr getHashTablePtr(DB_SELECT, uint8_t) const;
+   void openDB(DB_SELECT);
 
 public:
    LMDBBlockDatabase(const std::filesystem::path&);
    ~LMDBBlockDatabase(void);
 
    /////////////////////////////////////////////////////////////////////////////
+   const std::filesystem::path& baseDir(void) const;
    void openDatabases(void);
    bool databasesAreOpen(void) const;
 
@@ -216,25 +218,21 @@ public:
       DB_SELECT, uint8_t, LMDB::Mode) const;
 
    /////////////////////////////////////////////////////////////////////////////
+   // tx key to tx hash resolution
    Armory::Types::TxKey getDBKeyForHash(const Armory::Types::TxHash&) const;
 
    /////////////////////////////////////////////////////////////////////////////
    // Interface to translate Stored* objects to/from persistent DB storage
-   /////////////////////////////////////////////////////////////////////////////
    StoredDBInfo getStoredDBInfo(DB_SELECT, uint16_t);
    void putStoredDBInfo(DB_SELECT, StoredDBInfo const&, uint16_t);
-
-   /////////////////////////////////////////////////////////////////////////////
-   // BareHeaders are those in the HEADERS DB with no blockdta associated
    void readAllHeaders(
       const std::function<void(std::shared_ptr<Armory::BlockHeader>)>&);
-   void putBareHeader(const StoredHeader&);
+   void putHeader(const Armory::BlockHeader&);
 
    /////////////////////////////////////////////////////////////////////////////
-   // StoredTx Accessors
-   void putStoredZC(StoredTx&, const Armory::Types::TxKey&);
-   bool getStoredZC(StoredTx&, const Armory::Types::TxKey&) const;
-   void putStoredZcTxOut(const StoredTxOut&, const Armory::Types::TxIOKey&);
+   // stored ZC accessors
+   void storeZeroConfTx(const Armory::Types::TxKey&, const Tx&);
+   Tx getZeroConfTx(const Armory::Types::TxKey&) const;
 
    /////////////////////////////////////////////////////////////////////////////
    // TxOut/In history stuff
@@ -248,32 +246,24 @@ public:
       Armory::Types::TxIOKey) const;
 
    /////////////////////////////////////////////////////////////////////////////
+   // for unit tests
+   #define KVLIST std::vector<std::pair<BinaryData, BinaryData>>
    KVLIST getAllDatabaseEntries(DB_SELECT);
    void   printAllDatabaseEntries(DB_SELECT);
 
-   const std::filesystem::path& baseDir(void) const;
-
-   void closeDB(DB_SELECT);
-   void openDB(DB_SELECT);
-
-   ////
+   /////////////////////////////////////////////////////////////////////////////
+   // obsolete tx key to tx hash resolution code
+   // deprecated
    TxFilterPoolWriter getFilterPoolWriter(uint32_t) const;
    BinaryDataRef getFilterPoolDataRef(uint32_t) const;
    void putFilterPoolForFileNum(uint32_t, const TxFilterPoolWriter& pool);
-
    void putMissingHashes(const std::set<BinaryData>&, uint32_t);
    std::set<BinaryData> getMissingHashes(uint32_t) const;
 
-   //// block files flagged for reparsing
+   /////////////////////////////////////////////////////////////////////////////
+   // for self diagnose and repair block data index, needs revisited
+   // depreacted for now
    bool getOrSetFlaggedBlockFile(uint32_t);
    std::vector<uint32_t> getFlaggedFileNums(void) const;
    void clearFlaggedFileNums(void);
-
-public:
-   std::map<DB_SELECT, std::shared_ptr<DatabaseContainer>> dbMap_;
-   std::map<DB_SELECT, std::vector<std::shared_ptr<DatabaseContainer>>> dbHashTables_;
-
-private:
-   bool     dbIsOpen_;
-   uint32_t ldbBlockSize_;
 };

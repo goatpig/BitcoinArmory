@@ -19,51 +19,10 @@
 
 #include <Utils/BinaryData.h>
 #include "BlockObj.h"
+#include "TxClasses.h"
 #include "bdmenums.h"
 
 #define ARMORY_DB_VERSION   0x9702
-#define ARMORY_DB_DEFAULT   ARMORY_DB_FULL
-#define UTXO_STORAGE        SCRIPT_UTXO_VECTOR
-
-enum class DB_SELECT : int
-{
-   HEADERS,
-   SCRADDR,
-   TXOUTS,
-   TXINS,
-   TXHINTS,
-   TXFILTERS,
-   KNOWNHASHES,
-   ZERO_CONF,
-};
-
-enum class TX_SERIALIZE_TYPE : int
-{
-   FULL = 1,
-   FRAGGED,
-   COUNTOUT
-};
-
-enum class SPENTNESS : int
-{
-   UNSPENT = 1,
-   SPENT,
-   SPENTUNK,
-};
-
-class Tx;
-class TxIn;
-class TxOut;
-class TxIOPair;
-
-namespace Armory
-{
-   enum class ScriptPrefix : uint8_t;
-   class BlockHeader;
-}
-
-struct VersionMismatchError
-{};
 
 ////////////////////////////////////////////////////////////////////////////////
 struct StoredDBInfo
@@ -88,40 +47,6 @@ public:
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-struct StoredTxOut
-{
-   StoredTxOut(void);
-
-   bool isInitialized(void) const;
-   void unserialize(const BinaryData&);
-   void unserialize(BinaryDataRef);
-   void unserialize(BinaryRefReader&);
-
-   void unserializeDBValue(BinaryRefReader&);
-   void serializeDBValue(BinaryWriter&) const;
-   void unserializeDBValue(const BinaryData&);
-   void unserializeDBValue(BinaryDataRef);
-
-   static void serializeDBValue(
-      BinaryWriter&, uint16_t, bool,
-      const BinaryDataRef);
-   const BinaryData& getSerializedTxOut(void) const;
-   TxOut getTxOutCopy(void) const;
-   uint64_t getValue(void) const;
-
-   void pprintOneLine(uint32_t = 3) const;
-
-public:
-   uint32_t          txVersion;
-   BinaryData        dataCopy;
-   uint16_t          txIndex;
-   uint16_t          txOutIndex;
-   BinaryData        parentHash;
-   bool              isCoinbase;
-
-   uint32_t          unserArmVer;
-};
-
 struct TxOutData
 {
    const Armory::Types::Amount amount;
@@ -131,92 +56,36 @@ struct TxOutData
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-struct StoredTx
+class StoredHeader
 {
-   bool isInitialized(void) const;
+private:
+   uint32_t numTx_ = UINT32_MAX;
 
-   StoredTx& createFromTx(const Tx&, bool = true, bool = true);
-   StoredTx& createFromTx(BinaryDataRef, bool = true, bool = true);
-   void serializeDBValue(BinaryWriter&, ARMORY_DB_TYPE) const;
-
-   BinaryData getSerializedTxFragged(void) const;
-   void unserialize(const BinaryData&, bool = false);
-   void unserialize(BinaryDataRef, bool = false);
-   void unserialize(BinaryRefReader&, bool = false);
-
-   void unserializeDBValue(BinaryRefReader&);
-   void unserializeDBValue(const BinaryData&);
-   void unserializeDBValue(BinaryDataRef);
-   const BinaryData& getThisHash(void) const;
-
-   BinaryData getSerializedTx(void) const;
-   Tx getTxCopy(Armory::Types::BlockId) const;
-
-   bool haveAllTxOut(void) const;
-   void pprintOneLine(uint32_t = 3) const;
-   void pprintFullTx(uint32_t = 3) const;
+   BinaryData rawHeader_;
+   Armory::Hash32 thisHash_;
+   std::vector<Tx> txs_;
 
 public:
-   BinaryData        dataCopy;
-   BinaryData        thisHash;
-   std::map<uint16_t, StoredTxOut> stxoMap;
+   size_t                  offset = SIZE_MAX;
+   size_t                  numBytes = UINT32_MAX;
+   Armory::Types::BlockId  uniqueID = Armory::Types::INVALID_BLOCK_ID;
+   uint16_t                fileID;
+   bool                    merkleValid = true;
 
-   uint32_t          lockTime = 0;
-   uint32_t          unixTime = 0;
+public:
+   StoredHeader(void);
 
-   uint32_t          version = 0;
-   Armory::Types::TxId txIndex = UINT16_MAX;
-   uint16_t          numTxOut = UINT16_MAX;
-   uint32_t          numBytes = UINT32_MAX;
-   uint32_t          fragBytes = UINT32_MAX;
-   size_t            txInCutOff = SIZE_MAX;
+   bool isValid(void) const;
+   bool hasFullBlock(void) const;
+   uint32_t getNumTx(void) const;
 
-   // We don't actually enforce these members.  They're solely for recording
-   // the values that were unserialized with everything else, so that we can
-   // leter check that it
-   uint32_t          unserArmVer;
-   uint32_t          unserTxVer;
-   TX_SERIALIZE_TYPE unserTxType;
+   void unserializeHeader(BinaryRefReader, bool = false);
+   void unserializeFullBlock(BinaryRefReader, bool = false);
 
-   bool              isFragged = false;
-   bool              rbfFlag = false;
-};
-
-////////////////////////////////////////////////////////////////////////////////
-struct StoredHeader
-{
-   bool isInitialized(void) const;
-   Armory::BlockHeader getBlockHeaderCopy(void) const;
-   BinaryData getSerializedBlockHeader(void) const;
-   void createFromBlockHeader(const Armory::BlockHeader&);
-   uint32_t getNumTx(void);
-   bool haveFullBlock(void) const;
-
-   void setHeaderData(const BinaryData&);
-   void serializeDBValue(BinaryWriter&) const;
+   const Armory::Hash32& getThisHash(void) const;
+   const Tx& getTx(Armory::Types::TxId) const;
+   const BinaryData& getSerializedTx(Armory::Types::TxId) const;
 
    void pprintOneLine(uint32_t = 3) const;
    void pprintFullBlock(uint32_t = 3) const;
-
-   void unserializeSimple(BinaryRefReader);
-   void unserializeFullBlock(BinaryDataRef,
-      bool = true, bool = false);
-   void unserializeFullBlock(BinaryRefReader,
-      bool = true, bool = false);
-
-   Tx getTxCopy(Armory::Types::TxId);
-   BinaryData getSerializedTx(Armory::Types::TxId);
-
-public:
-   BinaryData dataCopy;
-   BinaryData thisHash;
-   std::map<Armory::Types::TxId, StoredTx> stxMap;
-
-   size_t                  offset = SIZE_MAX;
-   size_t                  numBytes = UINT32_MAX;
-   uint32_t                numTx = UINT32_MAX;
-   Armory::Types::BlockId  uniqueID = Armory::Types::INVALID_BLOCK_ID;
-   uint32_t                unserArmVer;
-   uint16_t                fileID;
-   bool                    merkleValid = true;
 };

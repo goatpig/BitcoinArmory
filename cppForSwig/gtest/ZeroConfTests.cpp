@@ -2354,40 +2354,41 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrB, bdm), 20 * COIN);
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 65 * COIN);
 
-   //pull ZC from DB, verify it's carrying the proper data
    /*
+   Pull zc from DB, verify it's carrying the proper data
+
    The zc is written to the db on its own thread (updateZCinDB), and the
    new zc notification doesn't wait on that write. Wait for it to land
-   before opening the read transaction below: it would pin the snapshot
+   while cycling the read transaction, otherwise it would pin the snapshot
    this loop is waiting on. The checks below report a timeout.
    */
-   for (unsigned i = 0; i < 500; i++) {
-      StoredTx stx;
-      if (iface_->getStoredZC(stx, Types::constructZCKey(0))) {
-         break;
-      }
-      std::this_thread::sleep_for(10ms);
-   }
-   auto dbtx = iface_->beginTransaction(
-      DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
-   StoredTx zcStx;
    auto zcKey = Types::constructZCKey(0);
+   unsigned readAttemptCounter = 0;
+   uint32_t zcTime = UINT32_MAX;
+   for (; readAttemptCounter < 500; readAttemptCounter++) {
+      try {
+         auto zcTx = iface_->getZeroConfTx(zcKey);
+         EXPECT_EQ(zcTx.getThisHash(), ZChash1);
+         ASSERT_EQ(zcTx.getSize() , TestChain::zcTxSize);
+         ASSERT_EQ(zcTx.getNumTxOut(), 2U);
+         auto txOut0 = zcTx.getTxOutCopy(0);
+         EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
+         EXPECT_EQ(zcTx.getDBKey(), zcKey);
+         zcTime = zcTx.getTxTime();
+         break;
+      } catch (const std::out_of_range& e) {
+         std::this_thread::sleep_for(10ms);
+      }
+   }
+   ASSERT_NE(readAttemptCounter, 500);
+   EXPECT_NE(zcTime, UINT32_MAX);
+   EXPECT_GE(zcTime + 10, time(0));
 
-   ASSERT_TRUE(iface_->getStoredZC(zcStx, zcKey));
-   EXPECT_EQ(zcStx.thisHash, ZChash1);
-   EXPECT_EQ(zcStx.numBytes , TestChain::zcTxSize);
-   EXPECT_EQ(zcStx.fragBytes, 190U);
-   EXPECT_EQ(zcStx.numTxOut, 2U);
-   ASSERT_FALSE(zcStx.stxoMap.empty());
-   EXPECT_EQ(zcStx.stxoMap.begin()->second.getValue(), 10 * COIN);
-
-   //check ZChash in DB
+   //check ZChash in mempool
    {
       auto ss = theBDMt_->bdm()->zeroConfCont()->getSnapshot();
       EXPECT_EQ(ss->getHashForKey(zcKey), ZChash1);
    }
-
-   dbtx.reset();
 
    //restart bdm
    bdvPtr.reset();
@@ -2427,18 +2428,19 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrB, bdm), 20 * COIN);
    EXPECT_EQ(DBTestUtils::getScrAddrBalance(TestChain::scrAddrC, bdm), 20 * COIN);
 
-   dbtx = move(
-      iface_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly));
-   StoredTx zcStx3;
+   try {
+      auto zcTx3 = iface_->getZeroConfTx(zcKey);
+      EXPECT_EQ(zcTx3.getThisHash(), ZChash1);
+      EXPECT_EQ(zcTx3.getSize(), TestChain::zcTxSize);
+      EXPECT_EQ(zcTx3.getDBKey(), zcKey);
+      EXPECT_EQ(zcTx3.getTxTime(), zcTime);
+      EXPECT_EQ(zcTx3.getNumTxOut(), 2U);
 
-   EXPECT_EQ(iface_->getStoredZC(zcStx3, zcKey), true);
-   EXPECT_EQ(zcStx3.thisHash, ZChash1);
-   EXPECT_EQ(zcStx3.numBytes, TestChain::zcTxSize);
-   EXPECT_EQ(zcStx3.fragBytes, 190U);
-   EXPECT_EQ(zcStx3.numTxOut, 2U);
-   EXPECT_EQ(zcStx3.stxoMap.begin()->second.getValue(), 10 * COIN);
-
-   dbtx.reset();
+      auto txOut0 = zcTx3.getTxOutCopy(0);
+      EXPECT_EQ(txOut0.getAmount(), 10 * COIN);
+   } catch (const std::out_of_range& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
 
    //add 6th block
    TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
@@ -2458,20 +2460,16 @@ TEST_F(ZeroConfTests_FullNode, Load3Blocks_ZC_Plus3)
    The mined zc is deleted from the db on that same thread, and the new
    block notification doesn't wait on the delete either.
    */
-   for (unsigned i = 0; i < 500; i++) {
-      StoredTx stx;
-      if (!iface_->getStoredZC(stx, zcKey)) {
+   readAttemptCounter = 0;
+   for (; readAttemptCounter < 500; readAttemptCounter++) {
+      try {
+         iface_->getZeroConfTx(zcKey);
+         std::this_thread::sleep_for(10ms);
+      } catch (const std::out_of_range&) {
          break;
       }
-      std::this_thread::sleep_for(10ms);
    }
-   dbtx = move(
-      iface_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite));
-   StoredTx zcStx4;
-
-   EXPECT_EQ(iface_->getStoredZC(zcStx4, zcKey), false);
-   dbtx.reset();
-
+   ASSERT_NE(readAttemptCounter, 500);
    EXPECT_GE(theBDMt_->bdm()->zeroConfCont()->getMergeCount(), 1U);
 }
 
@@ -4513,10 +4511,12 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
       auto zcKey2 = Types::constructZCKey(zc2Id);
       bool inDb = false;
       for (unsigned i = 0; i < 500 && !inDb; i++) {
-         StoredTx stx;
-         inDb = bdm->getIFace()->getStoredZC(stx, zcKey2) &&
-            stx.getSerializedTx() == mockZC2;
-         if (!inDb) {
+         try {
+            auto txFromDb = bdm->getIFace()->getZeroConfTx(zcKey2);
+            if (txFromDb.serialize() == mockZC2) {
+               inDb = true;
+            }
+         } catch (const std::out_of_range&) {
             std::this_thread::sleep_for(10ms);
          }
       }
@@ -4530,22 +4530,22 @@ TEST_F(ZeroConfTests_FullNode, DBBloat)
 
       //zc db should have entries
       auto dbIter = tx->getIterator();
-      ASSERT_TRUE(dbIter.seekToStartsWith(DbPrefix::ZCDATA));
+      ASSERT_TRUE(dbIter.seekToFirst());
 
       //check all keys in zc db
       do {
          auto keyRef = dbIter.getKeyRef();
-         if (keyRef.getSize() == 9) {
+         if (keyRef.getSize() == sizeof(Types::TxKey)) {
             Types::TxKey zckey;
-            std::memcpy(&zckey, keyRef.getPtr() + 1, sizeof(Types::TxKey));
+            std::memcpy(&zckey, keyRef.getPtr(), sizeof(Types::TxKey));
             ASSERT_TRUE(Types::isThisAZCKey(zckey));
             auto zcId = Types::getZcIdFromTxKey(zckey);
             ASSERT_EQ(zcId, zc2Id);
          } else {
-            ASSERT_EQ(keyRef.getSize(), 32);
-            ASSERT_EQ(keyRef, mockZC2Hash);
+            EXPECT_TRUE(false) << std::format(
+               "invalid key size: {}", keyRef.getSize());
          }
-      } while (dbIter.advanceAndRead(DbPrefix::ZCDATA));
+      } while (dbIter.advanceAndRead());
    }
 }
 
@@ -4586,7 +4586,6 @@ namespace {
    };
 }
 
-////////////////////////////////////////////////////////////////////////////////
 TEST(ZcActionQueueDeathTest, TwoRejectsForOneBatch)
 {
    /*

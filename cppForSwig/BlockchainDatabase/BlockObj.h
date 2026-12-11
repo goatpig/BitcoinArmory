@@ -20,6 +20,7 @@
 
 class BinaryData;
 class BinaryDataRef;
+class BinaryWriter;
 
 namespace Armory
 {
@@ -87,7 +88,8 @@ namespace Armory
       friend class Blockchain;
 
    private:
-      BlockHeader(Hash32&, Hash32&, Hash32&, double, uint32_t, uint32_t);
+      BlockHeader(Hash32&, Hash32&, Hash32&, double,
+         uint32_t, uint32_t, uint64_t);
       static BlockHeader unserialize(const uint8_t*, size_t);
 
    public:
@@ -112,64 +114,58 @@ namespace Armory
          bool operator()(const BinaryDataRef&, const HeaderPtr&) const;
       };
 
-      enum class MerkleState : int
+      enum class MerkleState : uint8_t
       {
-         Unchecked = 0,
-         Valid,
-         Invalid
+         Invalid = 0,
+         Valid = 1,
+         Unchecked = 2
       };
 
    public:
       explicit BlockHeader(const uint8_t*, size_t);
-      explicit BlockHeader(BinaryDataRef);
+      explicit BlockHeader(Types::BlockKey, BinaryDataRef);
 
-      //native header data getters
-      uint32_t getVersion(void) const;
-      const Hash32& getThisHash(void) const;
+      //chain data getters
       const Hash32* getNextHash(void) const;
-      const Hash32& getPrevHash(void) const;
-      const Hash32& getMerkleRoot(void) const;
-
-      uint32_t getTimestamp(void) const;
+      double getDifficultySum(void) const;
       bool isMainBranch(void) const;
       bool isOrphan(void) const;
-      double getDifficulty(void) const;
-      double getDifficultySum(void) const;
+      Types::BlockId getUniqueID(void) const;
 
-      //optional header data getters
+      //block data getters
       uint32_t getBlockHeight(void) const;
       uint32_t getNumTx(void) const;
       size_t getOffset(void) const;
       Types::FileId getBlockFileId(void) const;
       uint32_t getBlockSize(void) const;
-      BinaryDataRef getRawData(void) const;
-      Types::BlockId getUniqueID(void) const;
 
-      //setters for optional data
+      //setters
       void setBlockHeight(unsigned);
       void setBlockSize(uint32_t);
       void setNumTx(uint32_t);
       void setBlockFileId(Types::FileId);
       void setBlockFileOffset(size_t);
-      void setRawData(BinaryData);
       void setUniqueID(Types::BlockId);
 
       //merkle checks
       void checkMerkleRoot(const BinaryData&);
-      void setMerkleValid(bool);
       bool parsedBlockData(void) const;
       bool isMerkleValid(void) const;
 
+      //helpers
+      void serialize(BinaryWriter&) const;
       void pprintAlot(std::ostream&);
 
-   private:
-      const Hash32      thisHash_;
-      const Hash32      prevHash_;
-      const Hash32      merkleRoot_;
-      const double      difficultyDbl_;
-      const uint32_t    timestamp_;
-      const uint32_t    version_;
+   public:
+      const Hash32      thisHash;
+      const Hash32      prevHash;
+      const Hash32      merkleRoot;
+      const double      difficultyDbl;
+      const uint64_t    diffBitsAndNonce;
+      const uint32_t    version;
+      const uint32_t    timestamp;
 
+   private:
       // Specific to the DB storage
       double            difficultySum_ = -1.0;
       size_t            blkFileOffset_ = SIZE_MAX;
@@ -179,9 +175,6 @@ namespace Armory
       uint32_t          numBlockBytes_; // includes header + nTx + sum(Tx)
       Types::FileId     blkFileId_ = Types::INVALID_FILE_ID;
       MerkleState       checkState_ = MerkleState::Unchecked;
-
-      //only useful to write header on disk the one time
-      std::vector<uint8_t> rawData_;
 
       // Need to compute these later
       const Hash32*     nextHash_ = nullptr;

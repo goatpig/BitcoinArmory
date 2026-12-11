@@ -233,6 +233,18 @@ void Transaction::erase(
    }
 }
 
+void Transaction::drop()
+{
+   int rc = mdb_drop(mdbTxn_, dbi_, 0);
+   if (rc != MDB_SUCCESS) {
+      std::cout << "failed to drop db, returned following error string: "
+         << errorString(rc) << std::endl;
+      throw Exception(std::format(
+         "Drop operation failed with error: {}", errorString(rc)
+      ));
+   }
+}
+
 DataRef Transaction::get(const DataRef& key) const
 {
    MDB_val mkey{ key.len, const_cast<char*>(key.data) };

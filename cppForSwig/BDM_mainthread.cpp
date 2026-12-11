@@ -110,7 +110,7 @@ void BlockDataManagerThread::run()
          bdm->notificationQueue->push_back(std::move(notifPtr));
 
          LOGINFO << std::format("found new top!\n  hash: {}\n  height: {}",
-            reorgState.newTop->getThisHash().toHexStr(),
+            reorgState.newTop->thisHash.toHexStr(),
             reorgState.newTop->getBlockHeight());
       }
    };

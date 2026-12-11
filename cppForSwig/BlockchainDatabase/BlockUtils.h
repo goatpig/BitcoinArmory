@@ -27,8 +27,6 @@
 class BlockFiles;
 struct BDV_Notification;
 struct BDVNotificationHook;
-struct StoredHeader;
-class ScannerContext;
 
 namespace Armory
 {

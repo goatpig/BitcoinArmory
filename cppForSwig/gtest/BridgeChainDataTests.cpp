@@ -741,7 +741,7 @@ TEST_F(BridgeChainDataTests, GetTxsByHash_DbFallback)
       EXPECT_EQ(txPair.second.height, heights[txPair.first]);
       EXPECT_EQ(txPair.second.height, header->getBlockHeight());
       EXPECT_EQ(txPair.second.txIndex, Types::getTxIndexFromTxKey(txKey));
-      EXPECT_EQ(txPair.second.timestamp, header->getTimestamp());
+      EXPECT_EQ(txPair.second.timestamp, header->timestamp);
    }
 
    //a fresh bridge with no wallet has nothing cached, the db still has
@@ -931,7 +931,7 @@ TEST_F(BridgeChainDataTests, GetTxsByHash_ZcThenMined)
    EXPECT_NE(Types::getTxIndexFromTxKey(minedKey), 0U); //not the coinbase
    EXPECT_EQ(asMined.begin()->second.txIndex,
       Types::getTxIndexFromTxKey(minedKey));
-   EXPECT_EQ(asMined.begin()->second.timestamp, minedHeader->getTimestamp());
+   EXPECT_EQ(asMined.begin()->second.timestamp, minedHeader->timestamp);
 
    bridge_.reset();
    walletBridge.reset();
@@ -977,7 +977,7 @@ TEST_F(BridgeChainDataTests, GetTxsByHash_DoubleReorg)
             }
             result.emplace(tx.getThisHash(), FetchedTx{
                BinaryData(tx.getPtr(), tx.getSize()),
-               height, i, header->getTimestamp()});
+               height, i, header->timestamp});
          }
       }
       return result;
@@ -3907,9 +3907,9 @@ TEST_F(BridgeChainDataTests, Reorg_SpendBeforeBranchPoint)
    ASSERT_EQ(waitOnNewBlock(), 6);
 
    auto topB = theBDMt_->bdm()->blockchain()->top();
-   ASSERT_NE(topA->getThisHash(), topB->getThisHash());
-   ASSERT_EQ(topA->getPrevHash(), branchPoint->getThisHash());
-   ASSERT_EQ(topB->getPrevHash(), branchPoint->getThisHash());
+   ASSERT_NE(topA->thisHash, topB->thisHash);
+   ASSERT_EQ(topA->prevHash, branchPoint->thisHash);
+   ASSERT_EQ(topB->prevHash, branchPoint->thisHash);
    ASSERT_FALSE(topA->isMainBranch());
 
    //check ledgers

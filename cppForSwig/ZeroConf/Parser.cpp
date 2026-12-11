@@ -243,7 +243,7 @@ ZeroConfContainer::purgeToBranchpoint(
             keysToDelete.emplace(opid.second);
          }
       }
-      currentHeader = bc_->getHeaderByHash(currentHeader->getPrevHash());
+      currentHeader = bc_->getHeaderByHash(currentHeader->prevHash);
    }
 
    //drop the ZC from the mempool
@@ -312,7 +312,6 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::purge(
    }
 
    //get all txhashes for the new blocks
-   ZcUpdateBatch batch;
    auto currentHeader = reorgState.prevTop;
    if (!reorgState.prevTopStillValid) {
       currentHeader = reorgState.reorgBranchPoint;
@@ -349,7 +348,7 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::purge(
       resolveInvalidatedZCs(spentOutpoints);
 
       //next block
-      if (currentHeader->getThisHash() == reorgState.newTop->getThisHash()) {
+      if (currentHeader->thisHash == reorgState.newTop->thisHash) {
          break;
       }
       nextHashPtr = currentHeader->getNextHash();
@@ -423,15 +422,15 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::dropZC(
 }
 
 std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::dropZCs(
-   std::shared_ptr<MempoolSnapshot> ss, const std::set<Types::TxKey>& zcKeys)
+   std::shared_ptr<MempoolSnapshot> ss, const std::set<Types::TxKey>& keysToDelete)
 {
-   if (zcKeys.empty()) {
+   if (keysToDelete.empty()) {
       return {};
    }
 
    std::map<Types::TxKey, std::shared_ptr<ParsedTx>> droppedZCs;
-   auto rIter = zcKeys.rbegin();
-   while (rIter != zcKeys.rend()) {
+   auto rIter = keysToDelete.rbegin();
+   while (rIter != keysToDelete.rend()) {
       auto keyToDrop = *rIter++;
       auto dropped = dropZC(ss, keyToDrop);
       dropped.erase(keyToDrop);
@@ -440,9 +439,8 @@ std::map<Types::TxKey, std::shared_ptr<ParsedTx>> ZeroConfContainer::dropZCs(
 
    //TODO: drop invalidated zc and children from DB *after* reparsing
 
-   ZcUpdateBatch batch;
-   batch.keysToDelete = zcKeys;
-   updateBatch_.push_back(std::move(batch));
+   DbUpdateBatch batch{ {}, keysToDelete };
+   dbUpdateQueue_.push_back(std::move(batch));
    return droppedZCs;
 }
 
@@ -564,7 +562,7 @@ void ZeroConfContainer::parseNewZC(
    std::map<Types::TxHash, std::shared_ptr<WatcherTxBody>>& watcherMap)
 {
    std::unique_lock<std::mutex> lock(parserMutex_);
-   ZcUpdateBatch batch;
+   DbUpdateBatch batch;
 
    std::set<Types::TxKey> droppedZcKeys;
    auto iter = zcMap.begin();
@@ -596,7 +594,7 @@ void ZeroConfContainer::parseNewZC(
             continue;
          }
       }
-      batch.zcToWrite.emplace(newZCPair.second->getKey(), newZCPair.second);
+      batch.zcsToWrite.emplace(newZCPair.second->getKey(), newZCPair.second);
    }
 
    bool hasChanges = false;
@@ -659,7 +657,7 @@ void ZeroConfContainer::parseNewZC(
          }
          //in bare/full node, zcs that cannot be resolved do not affect
          //our list of addresses, do not track them
-         batch.zcToWrite.erase(zcKey);
+         batch.zcsToWrite.erase(zcKey);
       }
    }
 
@@ -668,7 +666,7 @@ void ZeroConfContainer::parseNewZC(
 
    if (updateDB && batch.hasData()) {
       //post new zc for writing to db, no need to wait on it
-      updateBatch_.push_back(std::move(batch));
+      dbUpdateQueue_.push_back(std::move(batch));
    }
 
    //find BDVs affected by invalidated keys
@@ -882,66 +880,26 @@ std::vector<TxOut> ZeroConfContainer::getZcTxOutsForKey(
 void ZeroConfContainer::updateZCinDB()
 {
    while (true) {
-      ZcUpdateBatch batch;
+      DbUpdateBatch batch;
       try {
-         batch = std::move(updateBatch_.pop_front());
+         batch = std::move(dbUpdateQueue_.pop_front());
+         if (!batch.hasData()) {
+            continue;
+         }
       } catch (const Threading::StopBlockingLoop&) {
          break;
       }
-      updateZCinDB(std::move(batch));
-   }
-}
 
-void ZeroConfContainer::updateZCinDB(ZcUpdateBatch batch)
-{
-   if (!batch.hasData()) {
-      return;
-   }
-   auto tx = db_->beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
-
-   for (auto& zcPair : batch.zcToWrite) {
-      /*TODO: speed this up*/
-      StoredTx zcTx;
-      auto txObj = zcPair.second->getTxObj();
-      zcTx.createFromTx(txObj, true, true);
-      db_->putStoredZC(zcTx, zcPair.first);
-   }
-
-   for (const auto& txhash : batch.txHashes) {
-      tx->insert(
-         LMDB::DataRef{txhash.getSize(), txhash.getPtr()},
-         LMDB::DataRef{0, (const char*)nullptr}
-      );
-   }
-
-   for (auto& key : batch.keysToDelete) {
-      BinaryData keyWithPrefix;
-      keyWithPrefix.resize(7);
-      keyWithPrefix[0] = (uint8_t)DbPrefix::ZCDATA;
-      std::memcpy(keyWithPrefix.getPtr() + 1, &key, 6);
-      auto dbIter = tx->getIterator();
-      if (!dbIter.seekToStartsWith(keyWithPrefix.getRef())) {
-         continue;
+      auto tx = db_->beginTransaction(
+         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
+      for (const auto& zcPair : batch.zcsToWrite) {
+         db_->storeZeroConfTx(zcPair.first, zcPair.second->getTxObj());
       }
-
-      std::set<BinaryData> ktd;
-      do {
-         auto thisKey = dbIter.getKeyRef();
-         if (!thisKey.startsWith(keyWithPrefix.getRef())) {
-            break;
-         }
-         ktd.emplace(thisKey);
-      } while (dbIter.advanceAndRead(DbPrefix::ZCDATA));
-
-      for (const auto& _key : ktd) {
-         tx->erase(LMDB::DataRef{_key.getSize(), _key.getPtr()});
+      for (const auto& key : batch.txKeysToDelete) {
+         LMDB::DataRef keyRef{ sizeof(Types::TxKey), (const uint8_t*)&key };
+         tx->erase(keyRef);
       }
    }
-
-   for (const auto& _hash : batch.txHashesToDelete) {
-      tx->erase(LMDB::DataRef{_hash.getSize(), _hash.getPtr()});
-   }
-   batch.setCompleted(true);
 }
 
 ////////
@@ -950,62 +908,50 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
    unsigned topId = 0;
    std::map<Types::TxKey, std::shared_ptr<ParsedTx>> zcMap;
 
-   {
+   if (!clearMempool) {
+      size_t invalidKeyCount = 0;
       auto tx = db_->beginTransaction(
          DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
       auto dbIter = tx->getIterator();
-      if (!dbIter.seekToStartsWith(DbPrefix::ZCDATA)) {
+      if (!dbIter.seekToFirst()) {
          return topId;
       }
 
       do {
          BinaryDataRef keyRef = dbIter.getKeyRef();
-         if (keyRef.getSize() == 9) {
+         if (keyRef.getSize() == sizeof(Types::TxKey)) {
             Types::TxKey zckey;
-            std::memcpy(&zckey, keyRef.getPtr() + 1, sizeof(Types::TxKey));
-            if (Types::isThisATxIOKey(zckey)) {
-               //TxOut, ignore it
+            std::memcpy(&zckey, keyRef.getPtr(), sizeof(Types::TxKey));
+            if (Types::isThisATxIOKey(zckey) || !Types::isThisAZCKey(zckey)) {
+               //not a relevant key, ignore it
                continue;
             }
-            //Tx, grab it from DB
-            StoredTx zcStx;
-            if (!db_->getStoredZC(zcStx, zckey)) {
-               LOGDEBUG << std::format("failed to grab zc {:x}", zckey);
+            try {
+               auto parsedTx = std::make_shared<ParsedTx>(zckey);
+               parsedTx->setFromRawDbValue(dbIter.getValueRef());
+               zcMap.emplace(parsedTx->getKey(), std::move(parsedTx));
+            } catch (const std::exception& e) {
+               LOGWARN << std::format("failed to load zc {:x} with error: {}",
+                  zckey, e.what());
                continue;
             }
-            if (!zcStx.isInitialized()) {
-               LOGDEBUG << std::format("zc {:x} is invalid", zckey);
-               continue;
-            }
-
-            //add to newZCMap_
-            auto parsedTx = std::make_shared<ParsedTx>(zckey);
-            auto serializedTxData = zcStx.getSerializedTx();
-            if (serializedTxData.empty()) {
-               LOGWARN << std::format("mangled zc in db: {:x}", zckey);
-               continue;
-            }
-            parsedTx->setTx(serializedTxData, zcStx.unixTime);
-            zcMap.emplace(parsedTx->getKey(), std::move(parsedTx));
-         } else if (keyRef.getSize() == 32) {
-            //tx hash
-            allZcTxHashes_.emplace(keyRef);
          } else {
-            //shouldn't hit this
-            LOGERR << "Unknown key found in ZC mempool";
-            break;
+            ++invalidKeyCount;
+            continue;
          }
-      } while (dbIter.advanceAndRead(DbPrefix::ZCDATA));
+      } while (dbIter.advanceAndRead());
+      if (invalidKeyCount > 0) {
+         LOGWARN << std::format("found {} invalid keys in the mempool",
+            invalidKeyCount);
+      }
+   } else {
+      LOGWARN << "mempool was flagged for deletion!";
+      auto tx = db_->beginTransaction(
+         DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
+      tx->drop();
    }
 
-   if (clearMempool == true) {
-      LOGWARN << "Mempool was flagged for deletion!";
-      ZcUpdateBatch batch;
-      for (const auto& zcTx : zcMap) {
-         batch.keysToDelete.emplace(zcTx.first);
-      }
-      updateZCinDB(std::move(batch));
-   } else if (!zcMap.empty()) {
+   if (!zcMap.empty()) {
       LOGDEBUG << "parsing " << zcMap.size() << " txns from mempool";
       preprocessZcMap(zcMap, db_, bd_);
 
@@ -1028,6 +974,8 @@ unsigned ZeroConfContainer::loadMempool(bool clearMempool)
          emptyWatcherMap);
       auto thisSnapshot = snapshot_.load(std::memory_order_acquire);
       thisSnapshot->mergeWithParents();
+   } else {
+      LOGDEBUG << "mempool is empty";
    }
    return topId;
 }
@@ -1493,7 +1441,7 @@ void ZeroConfContainer::shutdown()
 
    //let the db writer thread finish the batches already queued (zc mined
    //by the last block are deleted that way) instead of dropping them
-   updateBatch_.completed();
+   dbUpdateQueue_.completed();
 
    for (auto& parser : parserThreads_) {
       if (parser.joinable()) {
@@ -1975,31 +1923,10 @@ uint32_t ZcActionQueue::getTopZcID() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// ZcUpdateBatch
-std::shared_future<bool> ZcUpdateBatch::getCompletedFuture()
+// DbUpdateBatch
+bool DbUpdateBatch::hasData() const
 {
-   if (completed_ == nullptr) {
-      completed_ = std::make_unique<std::promise<bool>>();
-   }
-   return completed_->get_future();
-}
-
-void ZcUpdateBatch::setCompleted(bool val)
-{
-   if (completed_ == nullptr) {
-      return;
-   }
-   completed_->set_value(val);
-}
-
-bool ZcUpdateBatch::hasData() const
-{
-   if (!zcToWrite.empty() ||
-      !txHashes.empty() ||
-      !keysToDelete.empty()) {
-      return true;
-   }
-   return false;
+   return !zcsToWrite.empty() || !txKeysToDelete.empty();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -22,14 +22,8 @@
 
 #define HEADER_SIZE 80
 #define COIN 100000000ULL
-#define NBLOCKS_REGARDED_AS_RESCAN 144
 #define MIN_CONFIRMATIONS   6
-
 #define COINBASE_MATURITY 100
-
-#define TX_0_UNCONFIRMED    0
-#define TX_NOT_EXIST       -1
-#define TX_OFF_MAIN_BRANCH -2
 
 class BinaryData;
 class BinaryDataRef;
@@ -73,10 +67,6 @@ public:
 #define BIP32_SER_VERSION_MAIN_PUB 0x0488B21E
 #define BIP32_SER_VERSION_TEST_PRV 0x043587CF
 #define BIP32_SER_VERSION_TEST_PUB 0x04358394
-
-// This class holds only static methods.
-// NOTE:  added default ctor and a few non-static, to support SWIG
-//        (-classic SWIG doesn't support static methods)
 
 class TxOutScriptRef;
 
@@ -129,8 +119,6 @@ namespace Armory
       bool checkSwMarker(const uint8_t*);
       size_t TxCalcLength(const uint8_t*, size_t,
          std::vector<size_t>*, std::vector<size_t>*, std::vector<size_t>*);
-      size_t StoredTxCalcLength(const uint8_t*, size_t, bool,
-         std::vector<size_t>*, std::vector<size_t>*, std::vector<size_t>*);
 
       //////////////////////////////////////////////////////////////////////////
       TxOutScriptType getTxOutScriptType(BinaryDataRef);
@@ -182,7 +170,7 @@ namespace Armory
       BinaryData getPushDataHeader(const BinaryData&);
 
       //////////////////////////////////////////////////////////////////////////
-      double convertDiffBitsToDouble(const BinaryData&);
+      double convertDiffBitsToDouble(uint32_t);
       BinaryData convertDoubleToDiffBits(double);
 
       //////////////////////////////////////////////////////////////////////////

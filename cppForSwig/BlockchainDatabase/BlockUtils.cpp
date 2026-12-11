@@ -100,7 +100,7 @@ BlockDataManager::BlockDataManager()
 {
    BDMstate_.store((int)BDMState::Uninitialized, std::memory_order_relaxed);
    blockchain_ = std::make_shared<Blockchain>(
-      Config::BitcoinSettings::getGenesisBlockHash());
+      Config::BitcoinSettings::getGenesisHeader());
    blockchainData_ = std::make_shared<BlockchainData>(blockchain_);
    blockFiles_ = std::make_shared<BlockFiles>(Config::Pathing::blkFilePath());
    iface_ = new LMDBBlockDatabase(Config::Pathing::dbDir());
