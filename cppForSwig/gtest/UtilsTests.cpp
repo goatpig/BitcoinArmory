@@ -4678,14 +4678,24 @@ TEST_F(KdfTests, Romix_KnownAnswer)
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(KdfTests, Romix_TargetTime)
 {
-   auto targetUnlock = 2000ms;
+   const auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
+
+   //0 iterations Romix params is an infraction
+   EXPECT_THROW(Wallets::Encryption::KdfRomix::deriveKey(
+      { 1024, 0, Cryptography::PRNG::fortuna.generateRandom(32) }, keyToDerive),
+      std::runtime_error);
+
+   //memReq < DEFAULT_KDF_START_MEMORY_B is an infraction
+   EXPECT_THROW(Wallets::Encryption::KdfRomix::deriveKey(
+      { 1023, 10, Cryptography::PRNG::fortuna.generateRandom(32) }, keyToDerive),
+      std::runtime_error);
 
    //create a KDF object
+   auto targetUnlock = 2000ms;
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom(targetUnlock, 0);
    EXPECT_GE(kdfRom.memTarget(), 8092);
 
    //derive key with it, check it meets the 2sec target
-   auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
    auto derivedKey = TestUtils::checkKdfTarget(
       kdfRom, targetUnlock, keyToDerive);
    kdfRom.prettyPrint();

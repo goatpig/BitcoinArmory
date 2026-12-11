@@ -22,83 +22,54 @@ using namespace std::chrono_literals;
 using namespace std::string_view_literals;
 
 namespace {
-   constexpr std::string_view hashFunctionName = "sha512"sv;
-   constexpr uint32_t hashOutputBytes = 64;
-   constexpr uint32_t kdfOutputBytes = 32;
+   constexpr std::string_view HASH_FUNCTION_NAME = "sha512"sv;
+   constexpr uint32_t HASH_OUTPUT_BYTES = 64;
+   constexpr uint32_t KDF_OUTPUT_BYTES = 32;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-//// KdfRomix
-////////////////////////////////////////////////////////////////////////////////
-KdfRomix::KdfRomix(void) :
-   numIterations_(0)
-{}
-
-////////
-KdfRomix::KdfRomix(uint32_t memReqts, uint32_t numIter,
-   const SecureBinaryData& salt)
-{
-   usePrecomputedKdfParams(memReqts, numIter, salt);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-uint32_t KdfRomix::getMemoryReqtBytes() const
-{
-   return memoryReqtBytes_;
-}
-
-uint32_t KdfRomix::getNumIterations() const
-{
-   return numIterations_;
-}
-
-const SecureBinaryData& KdfRomix::getSalt() const
-{
-   return salt_;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void KdfRomix::computeKdfParams(
+//// namespace KdfRomix
+KdfRomix::Params KdfRomix::computeKdfParams(
    std::chrono::milliseconds targetCompute,
    uint32_t minMemReqtsB, bool verbose)
 {
    // Create a random salt, even though this is probably unnecessary;
    // the variation in numIter and memReqts is probably effective enough
-   salt_ = Cryptography::PRNG::generateRandomStrong(32);
+   SecureBinaryData salt = Cryptography::PRNG::generateRandomStrong(32);
 
    //12 bytes test key
    auto testKey = SecureBinaryData::fromString("- Test Key -");
 
    // Start the search for a memory value at 1kB or higher
-   memoryReqtBytes_ = std::max(minMemReqtsB, uint32_t(DEFAULT_KDF_START_MEMORY_B));
-   memoryReqtBytes_ = std::min(memoryReqtBytes_, uint32_t(KDF_MAX_MEMORY_B));
+   uint32_t memoryReqtBytes = std::max(minMemReqtsB, uint32_t(DEFAULT_KDF_START_MEMORY_B));
+   memoryReqtBytes = std::min(memoryReqtBytes, uint32_t(KDF_MAX_MEMORY_B));
 
    std::chrono::milliseconds approx{0};
    while (true) {
-      sequenceCount_ = memoryReqtBytes_ / hashOutputBytes;
       auto start = std::chrono::system_clock::now();
-      testKey = DeriveKey_OneIter(testKey);
+      SecureBinaryData lookupTable;
+      lookupTable.resize(memoryReqtBytes);
+      testKey = oneIter(testKey, memoryReqtBytes, salt, lookupTable);
       auto end = std::chrono::system_clock::now();
 
-      if ((end-start) >= targetCompute / 4 || memoryReqtBytes_ >= KDF_MAX_MEMORY_B) {
+      if ((end-start) >= targetCompute / 4 || memoryReqtBytes >= KDF_MAX_MEMORY_B) {
          break;
       }
-      memoryReqtBytes_ *= 2;
+      memoryReqtBytes *= 2;
    }
-
-   // Recompute here, in case we didn't enter the search above
-   sequenceCount_ = memoryReqtBytes_ / hashOutputBytes;
 
    // Depending on the search above (or if a low max memory was chosen,
    // we may need to do multiple iterations to achieve the desired compute
    // time on this system.
    std::chrono::milliseconds allIters{0};
    uint32_t numTest = 1;
+   SecureBinaryData lookupTable;
+   lookupTable.resize(memoryReqtBytes);
    while (true) {
       auto _testKey = testKey;
       auto start = std::chrono::system_clock::now();
       for (uint32_t i = 0; i < numTest; i++) {
-         _testKey = DeriveKey_OneIter(_testKey);
+         _testKey = oneIter(_testKey, memoryReqtBytes, salt, lookupTable);
       }
       auto end = std::chrono::system_clock::now();
       allIters = std::chrono::duration_cast<std::chrono::milliseconds>(end-start);
@@ -110,71 +81,55 @@ void KdfRomix::computeKdfParams(
    }
 
    uint64_t perIterMSec = allIters.count() / numTest;
-   numIterations_ = (uint32_t)(targetCompute.count() / (perIterMSec + 1));
-   numIterations_ = (numIterations_ < 1 ? 1 : numIterations_ + 1);
+   uint32_t numIterations = (uint32_t)(targetCompute.count() / (perIterMSec + 1));
+   numIterations = (numIterations < 1 ? 1 : numIterations + 1);
    if (verbose) {
       std::cout << "System speed test results    : " << std::endl;
       std::cout << "   Total test of the KDF took: " << allIters.count() << " ms" << std::endl;
       std::cout << "                   to execute: " << numTest << " iterations" << std::endl;
       std::cout << "   Target computation time is: " << targetCompute.count() << " ms" << std::endl;
-      std::cout << "    Lookup tabke mem usage is: " << memoryReqtBytes_ << " bytes" << std::endl;
-      std::cout << "   Setting numIterations to  : " << numIterations_ << std::endl << std::endl;
+      std::cout << "    Lookup tabke mem usage is: " << memoryReqtBytes << " bytes" << std::endl;
+      std::cout << "   Setting numIterations to  : " << numIterations << std::endl << std::endl;
    }
+   return Params{memoryReqtBytes, numIterations, std::move(salt)};
 }
 
-////////////////////////////////////////////////////////////////////////////////
-void KdfRomix::usePrecomputedKdfParams(uint32_t memReqts, uint32_t numIter,
-   const SecureBinaryData& salt)
-{
-   memoryReqtBytes_ = memReqts;
-   sequenceCount_ = memoryReqtBytes_ / hashOutputBytes;
-   numIterations_ = numIter;
-   salt_ = salt;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void KdfRomix::printKdfParams(void)
-{
-   // SHA512 computes 64-byte outputs
-   std::cout << "KDF Parameters:" << std::endl;
-   std::cout << "   HashFunction : " << hashFunctionName << std::endl;
-   std::cout << "   Memory/thread: " << memoryReqtBytes_ << " bytes" << std::endl;
-   std::cout << "   SequenceCount: " << sequenceCount_ << std::endl;
-   std::cout << "   NumIterations: " << numIterations_ << std::endl;
-   std::cout << "   Salt         : " << salt_.toHexStr() << std::endl;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-SecureBinaryData KdfRomix::DeriveKey_OneIter(SecureBinaryData const & password)
+////////
+SecureBinaryData KdfRomix::oneIter(const SecureBinaryData& password,
+   uint32_t memReqtBytes, const SecureBinaryData& salt,
+   SecureBinaryData& lookupTable)
 {
    // Concatenate the salt/IV to the password
-   SecureBinaryData saltedPassword = password + salt_;
+   SecureBinaryData saltedPassword = password + salt;
 
    // Prepare the lookup table
-   lookupTable_.resize(memoryReqtBytes_);
-   lookupTable_.fill(0);
-   uint32_t const HSZ = hashOutputBytes;
-   uint8_t* frontOfLUT = lookupTable_.getPtr();
+   lookupTable.fill(0);
+   const uint32_t sequenceCount = memReqtBytes / HASH_OUTPUT_BYTES;
+   uint8_t* frontOfLUT = lookupTable.getPtr();
    uint8_t* nextRead = NULL;
    uint8_t* nextWrite = NULL;
 
    // First hash to seed the lookup table, input is variable length anyway
    Cryptography::Hash::getSha512(saltedPassword.getRef(), frontOfLUT);
 
-   // Compute <sequenceCount_> consecutive hashes of the passphrase
+   // Compute sequenceCount consecutive hashes of the passphrase
    // Every iteration is stored in the next 64-bytes in the Lookup table
-   for (uint32_t nByte = 0; nByte < memoryReqtBytes_ - HSZ; nByte += HSZ) {
+   for (uint32_t nByte = 0;
+      nByte < memReqtBytes - HASH_OUTPUT_BYTES;
+      nByte += HASH_OUTPUT_BYTES) {
       // Compute hash of slot i, put result in slot i+1
       nextRead = frontOfLUT + nByte;
-      nextWrite = nextRead + hashOutputBytes;
-      BinaryDataRef bdr_next(nextRead, hashOutputBytes);
-      Cryptography::Hash::getSha512(bdr_next, nextWrite);
+      nextWrite = nextRead + HASH_OUTPUT_BYTES;
+      BinaryDataRef nextReadRef(nextRead, HASH_OUTPUT_BYTES);
+      Cryptography::Hash::getSha512(nextReadRef, nextWrite);
    }
 
    // LookupTable should be complete, now start lookup sequence.
    // Start with the last hash from the previous step
-   SecureBinaryData X(frontOfLUT + memoryReqtBytes_ - HSZ, HSZ);
-   SecureBinaryData Y(HSZ);
+   SecureBinaryData X(
+      frontOfLUT + memReqtBytes - HASH_OUTPUT_BYTES,
+      HASH_OUTPUT_BYTES);
+   SecureBinaryData Y(HASH_OUTPUT_BYTES);
 
    // We "integerize" a hash value by taking the last 4 bytes of
    // as a uint32_t, and take modulo sequenceCount
@@ -182,7 +137,7 @@ SecureBinaryData KdfRomix::DeriveKey_OneIter(SecureBinaryData const & password)
    uint64_t* Y64ptr = (uint64_t*)(Y.getPtr());
    uint64_t* V64ptr = NULL;
    uint32_t newIndex;
-   uint32_t const nXorOps = HSZ / sizeof(uint64_t);
+   uint32_t const nXorOps = HASH_OUTPUT_BYTES / sizeof(uint64_t);
 
    // Pure ROMix would use sequenceCount_ for the number of lookups.
    // We divide by 2 to reduce computation time RELATIVE to the memory usage
@@ -190,13 +145,13 @@ SecureBinaryData KdfRomix::DeriveKey_OneIter(SecureBinaryData const & password)
    // memory in the same amount of time (and this is the justification for
    // the scrypt algorithm -- it is basically ROMix, modified for more
    // flexibility in controlling compute-time vs memory-usage).
-   uint32_t const nLookups = sequenceCount_ / 2;
+   uint32_t const nLookups = sequenceCount / 2;
    for (uint32_t nSeq = 0; nSeq < nLookups; nSeq++) {
       // Interpret last 4 bytes of last result (mod seqCt) as next LUT index
-      newIndex = *(uint32_t*)(X.getPtr() + HSZ - 4) % sequenceCount_;
+      newIndex = *(uint32_t*)(X.getPtr() + HASH_OUTPUT_BYTES - 4) % sequenceCount;
 
       // V represents the hash result at <newIndex>
-      V64ptr = (uint64_t*)(frontOfLUT + HSZ * newIndex);
+      V64ptr = (uint64_t*)(frontOfLUT + HASH_OUTPUT_BYTES * newIndex);
 
       // xor X with V, and store the result in X
       for (uint32_t i = 0; i < nXorOps; i++) {
@@ -204,28 +159,54 @@ SecureBinaryData KdfRomix::DeriveKey_OneIter(SecureBinaryData const & password)
       }
 
       // Hash the xor'd data to get the next index for lookup
-      BinaryDataRef bdrY(Y.getPtr(), HSZ);
+      BinaryDataRef bdrY(Y.getPtr(), HASH_OUTPUT_BYTES);
       Cryptography::Hash::getSha512(bdrY, X.getPtr());
    }
 
    // Truncate the final result to get the final key
-   lookupTable_.destroy();
-   return X.getSliceCopy(0, kdfOutputBytes);
+   return X.getSliceCopy(0, KDF_OUTPUT_BYTES);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-SecureBinaryData KdfRomix::DeriveKey(const SecureBinaryData& password)
+SecureBinaryData KdfRomix::deriveKey(const Params& params,
+   const SecureBinaryData& password)
 {
+   //sanity check
+   if (params.numIterations == 0 ||
+      params.memoryReqtBytes < DEFAULT_KDF_START_MEMORY_B) {
+      throw std::runtime_error("invalid KDF params");
+   }
+
    SecureBinaryData masterKey = password;
-   for (uint32_t i = 0; i < numIterations_; i++) {
-      masterKey = DeriveKey_OneIter(masterKey);
+   SecureBinaryData lookupTable;
+   lookupTable.resize(params.memoryReqtBytes);
+   for (uint32_t i = 0; i < params.numIterations; i++) {
+      masterKey = oneIter(masterKey,
+         params.memoryReqtBytes, params.salt, lookupTable);
    }
    return masterKey;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-//// KeyDerivationFunction
+bool KdfRomix::Params::operator==(const Params& rhs) const
+{
+   return memoryReqtBytes == rhs.memoryReqtBytes &&
+      numIterations == rhs.numIterations &&
+      salt == rhs.salt;
+}
+
+void KdfRomix::printParams(const Params& params)
+{
+   // SHA512 computes 64-byte outputs
+   std::cout << "KDF Parameters:" << std::endl;
+   std::cout << "   HashFunction : " << HASH_FUNCTION_NAME << std::endl;
+   std::cout << "   Memory/thread: " << params.memoryReqtBytes << " bytes" << std::endl;
+   std::cout << "   NumIterations: " << params.numIterations << std::endl;
+   std::cout << "   Salt         : " << params.salt.toHexStr() << std::endl;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
+//// KeyDerivationFunction
 KeyDerivationFunction::KeyDerivationFunction()
 {}
 
@@ -237,7 +218,6 @@ bool KeyDerivationFunction::operator<(const KeyDerivationFunction& rhs)
    return getId() < rhs.getId();
 }
 
-////////////////////////////////////////////////////////////////////////////////
 std::shared_ptr<KeyDerivationFunction> KeyDerivationFunction::deserialize(
    const BinaryDataRef& data)
 {
@@ -291,17 +271,16 @@ std::shared_ptr<KeyDerivationFunction> KeyDerivationFunction::deserialize(
 
 ////////////////////////////////////////////////////////////////////////////////
 // KeyDerivationFunction_Romix
-////////////////////////////////////////////////////////////////////////////////
 KeyDerivationFunction_Romix::KeyDerivationFunction_Romix(
    const std::chrono::milliseconds& unlockTime, uint32_t memTargetMB) :
-   KeyDerivationFunction(), salt_(initialize(unlockTime, memTargetMB))
+   KeyDerivationFunction(),
+   params_{KdfRomix::computeKdfParams(unlockTime, memTargetMB * 1024 * 1024)}
 {}
 
 ////
 KeyDerivationFunction_Romix::KeyDerivationFunction_Romix(
    unsigned iterations, unsigned memTargetBytes, SecureBinaryData salt) :
-   KeyDerivationFunction(),
-   iterations_(iterations), memTargetBytes_(memTargetBytes), salt_(std::move(salt))
+   KeyDerivationFunction(), params_{memTargetBytes, iterations, std::move(salt)}
 {}
 
 ////
@@ -312,9 +291,9 @@ KeyDerivationFunction_Romix::~KeyDerivationFunction_Romix()
 KdfId KeyDerivationFunction_Romix::computeID() const
 {
    BinaryWriter bw;
-   bw.put_BinaryData(salt_);
-   bw.put_uint32_t(iterations_);
-   bw.put_uint32_t(memTargetBytes_);
+   bw.put_BinaryDataRef(params_.salt.getRef());
+   bw.put_uint32_t(params_.numIterations);
+   bw.put_uint32_t(params_.memoryReqtBytes);
 
    BinaryData bd;
    bd.resize(32);
@@ -322,44 +301,6 @@ KdfId KeyDerivationFunction_Romix::computeID() const
    return KdfId::fromBinaryData(bd);
 }
 
-////////////////////////////////////////////////////////////////////////////////
-BinaryData KeyDerivationFunction_Romix::initialize(
-   const std::chrono::milliseconds& unlockTime, uint32_t memTargetMB)
-{
-   KdfRomix kdf;
-   kdf.computeKdfParams(unlockTime, memTargetMB * 1024 * 1024);
-   iterations_ = kdf.getNumIterations();
-   memTargetBytes_ = kdf.getMemoryReqtBytes();
-   return kdf.getSalt();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-SecureBinaryData KeyDerivationFunction_Romix::deriveKey(
-   const SecureBinaryData& rawKey) const
-{
-   KdfRomix kdfObj{memTargetBytes_, iterations_, salt_.getRef()};
-   return kdfObj.DeriveKey(rawKey);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-BinaryData KeyDerivationFunction_Romix::serialize() const
-{
-   BinaryWriter bw;
-   bw.put_uint32_t(KDF_ROMIX_VERSION);
-   bw.put_uint16_t(KDF_ROMIX_PREFIX);
-   bw.put_uint32_t(iterations_);
-   bw.put_uint32_t(memTargetBytes_);
-   bw.put_var_int(salt_.getSize());
-   bw.put_BinaryData(salt_);
-
-   BinaryWriter finalBw;
-   finalBw.put_var_int(bw.getSize());
-   finalBw.put_BinaryDataRef(bw.getDataRef());
-
-   return finalBw.getData();
-}
-
-////////////////////////////////////////////////////////////////////////////////
 const KdfId& KeyDerivationFunction_Romix::getId() const
 {
    if (!id_.isValid()) {
@@ -368,10 +309,34 @@ const KdfId& KeyDerivationFunction_Romix::getId() const
    return id_;
 }
 
-////////////////////////////////////////////////////////////////////////////////
 std::string KeyDerivationFunction_Romix::getDisplayName() const
 {
    return "ROMIX";
+}
+
+////////////////////////////////////////////////////////////////////////////////
+SecureBinaryData KeyDerivationFunction_Romix::deriveKey(
+   const SecureBinaryData& rawKey) const
+{
+   return KdfRomix::deriveKey(params_, rawKey);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+BinaryData KeyDerivationFunction_Romix::serialize() const
+{
+   BinaryWriter bw;
+   bw.put_uint32_t(KDF_ROMIX_VERSION);
+   bw.put_uint16_t(KDF_ROMIX_PREFIX);
+   bw.put_uint32_t(params_.numIterations);
+   bw.put_uint32_t(params_.memoryReqtBytes);
+   bw.put_var_int(params_.salt.getSize());
+   bw.put_BinaryDataRef(params_.salt.getRef());
+
+   BinaryWriter finalBw;
+   finalBw.put_var_int(bw.getSize());
+   finalBw.put_BinaryDataRef(bw.getDataRef());
+
+   return finalBw.getData();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -382,10 +347,7 @@ bool KeyDerivationFunction_Romix::isSame(
    if (kdfromix == nullptr) {
       return false;
    }
-
-   return iterations_ == kdfromix->iterations_ &&
-      memTargetBytes_ == kdfromix->memTargetBytes_ &&
-      salt_ == kdfromix->salt_;
+   return params_ == kdfromix->params_;
 }
 
 bool KeyDerivationFunction_Romix::isSimilar(
@@ -396,35 +358,30 @@ bool KeyDerivationFunction_Romix::isSimilar(
       return false;
    }
 
-   return iterations_ == kdfromix->iterations_ &&
-      memTargetBytes_ == kdfromix->memTargetBytes_;
+   return params_.numIterations == kdfromix->params_.numIterations &&
+      params_.memoryReqtBytes == kdfromix->params_.memoryReqtBytes;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 unsigned KeyDerivationFunction_Romix::memTarget() const
 {
-   return memTargetBytes_;
+   return params_.memoryReqtBytes;
 }
 
 ////////
 unsigned KeyDerivationFunction_Romix::iterations() const
 {
-   return iterations_;
+   return params_.numIterations;
 }
 
 ////////
 void KeyDerivationFunction_Romix::prettyPrint() const
 {
-   std::cout << "KDF Parameters:" << std::endl;
-   std::cout << "   HashFunction : " << "sha512" << std::endl;
-   std::cout << "   Memory/thread: " << memTargetBytes_ << " bytes" << std::endl;
-   std::cout << "   NumIterations: " << iterations_ << std::endl;
-   std::cout << "   Salt         : " << salt_.toHexStr() << std::endl;
+   KdfRomix::printParams(params_);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // KeyDerivationFunction_Passthrough
-////////////////////////////////////////////////////////////////////////////////
 KeyDerivationFunction_Passthrough::KeyDerivationFunction_Passthrough() :
    KeyDerivationFunction(), id_{passthroughKdfId}
 {}
