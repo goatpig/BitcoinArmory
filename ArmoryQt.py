@@ -1,12 +1,10 @@
-#! /usr/bin/python
-# -*- coding: UTF-8 -*-
 ################################################################################
 #                                                                              #
 # Copyright (C) 2011-2015, Armory Technologies, Inc.                           #
 # Distributed under the GNU Affero General Public License (AGPL v3)            #
 # See LICENSE or http://www.gnu.org/licenses/agpl.html                         #
 #                                                                              #
-# Copyright (C) 2016-2025, goatpig                                             #
+# Copyright (C) 2016-2026, goatpig                                             #
 #  Distributed under the MIT license                                           #
 #  See LICENSE-MIT or https://opensource.org/licenses/MIT                      #
 #                                                                              #
@@ -23,6 +21,7 @@ import threading
 import time
 import traceback
 import glob
+import html
 from struct import pack
 import qtpy
 from qtpy import QtCore, QtGui, QtWidgets
@@ -48,7 +47,9 @@ from armoryengine.ArmoryUtils import HMAC256, \
    unixTimeToFormatStr, binary_to_hex, BTC_HOME_DIR, secondsToHumanTime, \
    LEVELDB_BLKDATA, LOGPPRINT, hex_to_binary, \
    getRandomHexits_NotSecure, coin2strNZS, bytesToHumanSize, hash256, \
-   DEFAULT_ADDR_TYPE, hex_switchEndian, BLOCKEXPLORE_NAME, getBridgeArgList
+   DEFAULT_ADDR_TYPE, hex_switchEndian, BLOCKEXPLORE_NAME, getBridgeArgList, \
+   getLastBytesOfFile, ARMORY_LOG_FILE, ARMCPP_LOG_FILE, ARMDB_LOG_FILE, \
+   BIGENDIAN, BLOCKEXPLORE_URL_TX
 from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import base58_to_binary, Hash160ToScrAddr, \
    hash160_to_addrStr, addrStr_to_hash160, scrAddr_to_script, \
@@ -56,21 +57,14 @@ from armoryengine.AddressUtils import base58_to_binary, Hash160ToScrAddr, \
 
 from armoryengine.Block import PyBlock
 from armoryengine.Decorators import RemoveRepeatingExtensions
-from armoryengine.CppBridge import TheBridge, ServerPush
+from armoryengine.CppBridge import TheBridge
 from armoryengine.UserAddressUtils import getScriptForUserStringImpl, \
    getDisplayStringForScriptImpl
 from armoryengine.BDM import TheBDM, \
-   BDM_BLOCKCHAIN_READY, BDM_SCANNING, BDM_UNINITIALIZED, BDM_OFFLINE, \
-   NEW_ZC_ACTION, NEW_BLOCK_ACTION, \
-   REFRESH_ACTION, WARNING_ACTION, WARNING_ACTION, SCAN_ACTION, \
-   NODESTATUS_UPDATE, BDM_SCAN_PROGRESS, BDV_ERROR, BDV_DISCONNECTED, \
-   INIT_DB_CONNECTED, INIT_WALLETS_REGISTERED, INIT_DB_READY, \
-   BDMPhase_DBHeaders, BDMPhase_OrganizingChain, \
-   BDMPhase_BlockHeaders, BDMPhase_BlockData, BDMPhase_Rescan, \
-   BDMPhase_Balance, BDMPhase_SearchHashes, BDMPhase_ResolveHashes
+   BDM_BLOCKCHAIN_READY, BDM_SCANNING, BDM_UNINITIALIZED, BDM_OFFLINE
 
 from armoryengine.PyBtcWallet import PyBtcWallet
-from armoryengine.Transaction import PyTx
+from armoryengine.Transaction import getTxsByHash
 from armoryengine.WalletUtils import WalletTypes, WalletFilter, \
    determineWalletType, loadWalletsForMainApp
 
@@ -107,6 +101,7 @@ from qtdialogs.DlgUniversalRestoreSelect import DlgUniversalRestoreSelect
 from qtdialogs.DlgWalletMigration import DlgWalletMigration
 from qtdialogs.setupmanager import DlgSetupManager, DlgAutomations, \
    SCENARIO_DB_OFFLINE
+from qtdialogs.DlgMisc import DlgECDSACalc, DlgBroadcastBlindTx
 
 from ui.QtExecuteSignal import TheSignalExecution
 from armorymodels import AllWalletsDispModel, AllWalletsCheckboxDelegate, \
@@ -116,15 +111,6 @@ from armorymodels import AllWalletsDispModel, AllWalletsCheckboxDelegate, \
 NodeStatus_Offline = 0
 NodeStatus_Online = 1
 NodeStatus_OffSync = 2
-
-RpcStatus_Disabled = 0
-RpcStatus_BadAuth = 1
-RpcStatus_Online = 2
-RpcStatus_Error_28 = 3
-
-ChainStatus_Unknown = 0
-ChainStatus_Syncing = 1
-ChainStatus_Ready = 2
 
 ####
 if sys.version_info < (3,0):
@@ -140,9 +126,15 @@ handler = URLHandler()
 QtGui.QDesktopServices.setUrlHandler("http", handler, "handleURL")
 QtGui.QDesktopServices.setUrlHandler("https", handler, "handleURL")
 
-# Load our framework with OS X-specific code.
+# Load our framework with OS X-specific code. The ArmoryMac helper is only
+# built by the old Qt4/sip OS X build; without it, plain Qt handles the dock
+# icon and tray messages.
+ArmoryMac = None
 if OS_MACOSX:
-   import ArmoryMac
+   try:
+      import ArmoryMac
+   except ImportError:
+      ArmoryMac = None
 
 # HACK ALERT: QtCore.Qt has a bug in OS X where the system font settings will override
 # the app's settings when a window is activated (e.g., Armory starts, the user
@@ -193,7 +185,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       # OS X requires some Objective-C code if we're switching to the testnet
       # (green) icon. We should also use a larger icon. Otherwise, Info.plist
       # takes care of everything.
-      if not OS_MACOSX:
+      if ArmoryMac is None:
          self.setWindowIcon(QtGui.QIcon(self.iconfile))
       else:
          if USE_TESTNET or USE_REGTEST:
@@ -235,6 +227,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.wallets = wallets
 
       self.nodeStatus = None
+      self.bdmStatus = None
       self.numHeartBeat = 0
 
       # Error and exit on both regtest and testnet
@@ -271,10 +264,13 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       '''
 
       #push model BDM notify signal
-      def cppNotifySignal(action, arglist):
-         TheSignalExecution.executeMethod(self.handleCppNotification,
-            action, arglist)
+      def cppNotifySignal(protoNotif):
+         TheSignalExecution.executeMethod(
+            self.handleCppNotification, protoNotif)
 
+      #notifications are held until the UI is built, see
+      #processQueuedCppNotifications
+      self.queuedCppNotifications = []
       TheBDM.registerCppNotification(cppNotifySignal)
       self.progressCallbacks = {}
 
@@ -634,8 +630,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             return
          DlgBroadcastBlindTx(self,self).exec_()
 
-
-
       actOpenSigner = self.createAction(self.tr('&Message Signing/Verification...'), openMsgSigning)
       if currmode=='Expert':
          actOpenTools  = self.createAction(self.tr('&EC Calculator...'),   lambda: DlgECDSACalc(self,self, 1).exec_())
@@ -729,7 +723,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       # Restore any main-window geometry saved in the settings file
       hexgeom   = TheSettings.get('MainGeometry')
-
       hexwltsz  = TheSettings.get('MainWalletCols')
       if len(hexgeom)>0:
          #QtCore.QByteArray is weak sauce, have to deser the hexit on our own
@@ -748,8 +741,12 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       if CLI_ARGS:
          TheSignalExecution.callLater(1, self.uriLinkClicked, CLI_ARGS[0])
 
-      if OS_MACOSX:
+      if ArmoryMac is not None:
          self.macNotifHdlr = ArmoryMac.MacNotificationHandler()
+
+      # The widgets the notification handlers use exist now, process the
+      # notifications that came in while the UI was being built
+      self.processQueuedCppNotifications()
 
       # Now that construction of the UI is done
       # Check for warnings to be displayed
@@ -1491,7 +1488,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       return True
 
    #############################################################################
-   def createAction(self,  txt, slot, isCheckable=False, \
+   def createAction(self, txt, slot, isCheckable=False,
       ttip=None, iconpath=None, shortcut=None):
       """
       Modeled from the "Rapid GUI Programming with Python and QtCore.Qt" book, page 174
@@ -1621,16 +1618,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          if manageSatoshi == True:
             self.satoshiHomePath = str(TheSettings.get('SatoshiDatadir'))
             LOGINFO('Setting satoshi datadir = %s' % self.satoshiHomePath)
-
-      TheBDM.setSatoshiDir(self.satoshiHomePath)
-      TheSDM.setSatoshiDir(self.satoshiHomePath)
-
-   ############################################################################
-   # This version of online mode is possible doesn't check the internet everytime
-   def isOnlineModePossible(self):
-      return self.internetStatus != INTERNET_STATUS.Unavailable and \
-               TheSDM.satoshiIsAvailable() and \
-               os.path.exists(os.path.join(TheBDM.btcdir, 'blocks'))
 
    ############################################################################
    def loadBlockchainIfNecessary(self):
@@ -1856,17 +1843,10 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       # issue of some sort. Some experimental code under ArmoryMac that directly
       # calls a dialog produces better results but still freezes under some
       # circumstances.
-      fullPath = str(QtWidgets.QFileDialog.getSaveFileName(
+      # getSaveFileName returns a (path, selected filter) tuple
+      filePath = QtWidgets.QFileDialog.getSaveFileName(
          self, title, startPath, typesStr,
-         options=QtWidgets.QFileDialog.DontUseNativeDialog))
-
-      '''
-      With PySide2, QtWidgets.QFileDialog.getSaveFileName return the user selection as
-      str("('file name', 'filter1'; 'filter2')")
-      '''
-      pathStripped = fullPath.strip('(')
-      pathList = pathStripped.split(',')
-      filePath = pathList[0].strip('\'')
+         options=QtWidgets.QFileDialog.DontUseNativeDialog)[0]
 
       fdir,fname = os.path.split(filePath)
       if fdir:
@@ -1898,21 +1878,14 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       # issue of some sort. Some experimental code under ArmoryMac that directly
       # calls a dialog produces better results but still freezes under some
       # circumstances.
+      # getOpenFileName returns a (path, selected filter) tuple
       if not OS_MACOSX:
-         fullPath = str(QtWidgets.QFileDialog.getOpenFileName(
-            self, title, defaultDir, typeStr))
+         filePath = QtWidgets.QFileDialog.getOpenFileName(
+            self, title, defaultDir, typeStr)[0]
       else:
-         fullPath = str(QtWidgets.QFileDialog.getOpenFileName(
+         filePath = QtWidgets.QFileDialog.getOpenFileName(
             self, title, defaultDir, typeStr,
-            options=QtWidgets.QFileDialog.DontUseNativeDialog))
-
-      '''
-      With PySide2, QtWidgets.QFileDialog.getOpenFileName return the user selection as
-      str("('file name', 'filter1'; 'filter2')")
-      '''
-      pathStripped = fullPath.strip('(')
-      pathList = pathStripped.split(',')
-      filePath = pathList[0].strip('\'')
+            options=QtWidgets.QFileDialog.DontUseNativeDialog)[0]
 
       TheSettings.set('LastDirectory', os.path.split(filePath)[0])
       return filePath
@@ -2625,64 +2598,62 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          newTxHash = binary_to_hex(pytx.getHash())
          self.broadcasting[newTxHash] = pytx
 
+         #through the node's RPC when it is available, P2P otherwise
+         viaRPC = self.nodeStatus is not None and self.nodeStatus.rpc == 'online'
          #try:
-         LOGINFO('Sending Tx, %s', newTxHash)
-         TheBridge.service.broadcastTx([rawTxData])
+         LOGINFO('Sending Tx, %s, via %s', newTxHash, 'RPC' if viaRPC else 'P2P')
+         TheBridge.service.broadcastTx([rawTxData], viaRPC=viaRPC)
          #except:
          #   QtWidgets.QMessageBox.warning(self, self.tr('Broadcast failed'), self.tr(
          #         'The broadcast process failed unexpectedly. Report this error to '
          #         'the development team if this issue occurs repeatedly'), QtWidgets.QMessageBox.Ok)
 
    #############################################################################
-   def zcBroadcastError(self, txHash, errorMsg):
-      try:
-         pytx = self.broadcasting[txHash]
-      except:
+   def zcBroadcastError(self, txHash, errCode, errMsg):
+      #ArmoryDB error codes for a broadcast (ArmoryErrors.h)
+      ALREADY_IN_MEMPOOL = 30001
+      TIMED_OUT = 30000
+      reasons = {
+         -27: self.tr('already in the chain'),
+         -26: self.tr('rejected by the node (failed verification)'),
+         -25: self.tr('rejected by the node'),
+         18: self.tr('conflicts with a transaction in the mempool'),
+         66: self.tr('fee too low'),
+         TIMED_OUT: self.tr('timed out'),
+      }
+
+      txHashHex = binary_to_hex(txHash)
+      pytx = self.broadcasting.pop(txHashHex, None)
+      if pytx is None:
+         LOGWARN('Broadcast error %d for a tx this session did not send: %s, %s' %
+            (errCode, txHashHex, errMsg))
          return
 
-      LOGINFO("Failed to broadcast Tx through P2P")
-      isTimeoutError = False
+      if errCode == ALREADY_IN_MEMPOOL:
+         LOGINFO('Tx %s is already in the mempool' % txHashHex)
+         return
 
-      errorMsgFromRPC = None
-      if errorMsg.startswith("tx broadcast timed out"):
-         isTimeoutError = True
-         try:
-            errorMsgFromRPC = TheBDM.bdv().broadcastThroughRPC(pytx.serialize())
-            if errorMsgFromRPC == "success":
-               QtWidgets.QMessageBox.warning(self, self.tr('Transaction Broadcast'), self.tr(
-                  'Your Transaction failed to broadcast through the P2P layer but '
-                  'successfully broadcasted through the RPC. This can be a symptom '
-                  'of bad node connectivity to the Bitcoin network, or that your '
-                  'node is overwhelmed by network traffic. If you consistently get '
-                  'this warning, report to the developers for assistance with node '
-                  'maintenance.'),
-                  QtWidgets.QMessageBox.Ok)
-               return
-         except:
-            LOGERROR("Node RPC is disabled")
-
+      errorMsg = errMsg or reasons.get(errCode, self.tr('error code %d') % errCode)
       LOGERROR('Transaction was not accepted by the Satoshi client')
       LOGERROR('Raw transaction:')
       LOGRAWDATA(pytx.serialize(), logging.ERROR)
       LOGERROR('Transaction details')
       LOGPPRINT(pytx, logging.ERROR)
-      LOGERROR('Failure message: %s' % (errorMsg))
+      LOGERROR('Failure message: %s (code %d)' % (errorMsg, errCode))
       searchstr  = binary_to_hex(txHash, BIGENDIAN)
 
       supportURL       = 'https://github.com/goatpig/BitcoinArmory/issues'
       blkexplURL       = BLOCKEXPLORE_URL_TX % searchstr
       blkexplURL_short = BLOCKEXPLORE_URL_TX % searchstr[:20]
 
-      if not isTimeoutError:
+      if errCode != TIMED_OUT:
          QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
             'The transaction that you just executed failed with '
             'the following error message: <br><br> '
             '<b>%s</b>'
             '<br><br>'
-            '<br><br>On time out errors, the transaction may have actually succeeded '
-            'and this message is displayed prematurely.  To confirm whether the '
-            'the transaction actually succeeded, you can try this direct link '
-            'to %s: '
+            'To confirm whether the transaction actually succeeded, you can try '
+            'this direct link to %s: '
             '<br><br>'
             '<a href="%s">%s...</a>'
             '<br><br>'
@@ -2696,26 +2667,23 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             'is too low. Try again with a higher fee. '
             'If the problem persists, go to "<i>File</i>" -> '
             '"<i>Export Log File</i>" and then attach it to a support '
-            'ticket at <a href="%s">%s</a>' % (errorMsg, BLOCKEXPLORE_NAME, blkexplURL, \
+            'ticket at <a href="%s">%s</a>' % (html.escape(errorMsg), BLOCKEXPLORE_NAME, blkexplURL, \
             blkexplURL_short, supportURL, supportURL)), QtWidgets.QMessageBox.Ok)
       else:
-         if errorMsgFromRPC == None:
-            LOGERROR('Broadcast error: %s' % errorMsg)
-            QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
-               'The transaction that you just attempted to broadcast has timed out. '
-               '<br><br>'
-               'The RPC interface of your node is disabled, therefor Armory cannot '
-               'use it to gather more information about the timeout. It is '
-               'recommended that you enable the RPC and try again.'
-               ), QtWidgets.QMessageBox.Ok)
-         else:
-            LOGERROR('Broadcast error: %s' % errorMsgFromRPC)
-            QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
-               'The transaction that you just attempted to broadcast has failed with '
-               'the following error: '
-               '<br><br><b>%s</b>' % errorMsgFromRPC), QtWidgets.QMessageBox.Ok)
-
-
+         #only P2P broadcasts time out: Armory uses the node's RPC whenever it
+         #is available
+         QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
+            'The transaction that you just attempted to broadcast has timed out: '
+            'your node did not relay it back. It may still have gone through, '
+            'you can check with this direct link to %s: '
+            '<br><br>'
+            '<a href="%s">%s...</a>'
+            '<br><br>'
+            'Armory broadcasts through the RPC interface of your node when it is '
+            'available, which gives the reason a transaction is refused. It is '
+            'recommended that you enable the RPC and try again.'
+            % (BLOCKEXPLORE_NAME, blkexplURL, blkexplURL_short)),
+            QtWidgets.QMessageBox.Ok)
 
    #############################################################################
    def warnNoImportWhileScan(self):
@@ -2848,14 +2816,12 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       pytx = None
       txHashBin = hex_to_binary(txHash)
-      txProto = TheBridge.service.getTxsByHash([txHashBin])
-      if not txProto or len(txProto) == 0:
+      bridgeTxs = getTxsByHash([txHashBin])
+      if txHashBin not in bridgeTxs:
          QtWidgets.QMessageBox.critical(self, self.tr('Error'), self.tr(
-         f"Could not find a transaction for hash {txHash}!", QtWidgets.QMessageBox.Ok))
+         f"Could not find a transaction for hash {txHash}!"), QtWidgets.QMessageBox.Ok)
          return
-      txData = txProto[txHashBin]
-      pytx = PyTx().unserialize(txData.body.raw)
-      pytx.setRBF(txData.body.isRbf)
+      pytx = bridgeTxs[txHashBin].pytx
 
       if pytx==None:
          QtWidgets.QMessageBox.critical(self, self.tr('Invalid Tx'), self.tr(
@@ -3468,91 +3434,75 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.barProgressScan.setVisible(True)
          self.lblTimeLeftScan.setVisible(False)
 
-         phase,pct,tleft,numericProgress = TheBDM.predictLoadTime()
-         if phase==BDMPhase_DBHeaders:
-            self.lblDashModeBuild.setText( self.tr('Loading Database Headers'), \
-                                        size=4, bold=True, color='Foreground')
-            self.lblDashModeScan.setText( self.tr('Scan Transaction History'), \
-                                        size=4, bold=True, color='DisableFG')
+         if self.bdmStatus == None:
+            LOGWARN("updateSyncProgress was called with an empty bdmStatus")
+            return
+         phase = str(self.bdmStatus.phase)
+         pct = self.bdmStatus.progress
+         tleft = self.bdmStatus.etaSec
+
+         if phase == 'loadHeaders':
+            self.lblDashModeBuild.setText(
+               self.tr('Loading Database Headers'),
+               size=4, bold=True, color='Foreground')
+            self.lblDashModeScan.setText(
+               self.tr('Scan Transaction History'),
+               size=4, bold=True, color='DisableFG')
             self.barProgressBuild.setFormat('%p%')
             self.barProgressScan.setFormat('')
             self.barProgressBuild.setRange(0,100)
 
-         elif phase==BDMPhase_OrganizingChain:
-            self.lblDashModeBuild.setText( self.tr('Organizing Blockchain'), \
-                                        size=4, bold=True, color='Foreground')
-            self.lblDashModeScan.setText( self.tr('Scan Transaction History'), \
-                                        size=4, bold=True, color='DisableFG')
+         elif phase == 'organizeHeaders':
+            self.lblDashModeBuild.setText(
+               self.tr('Organizing Blockchain'),
+               size=4, bold=True, color='Foreground')
+            self.lblDashModeScan.setText(
+               self.tr('Scan Transaction History'),
+               size=4, bold=True, color='DisableFG')
             self.barProgressBuild.setFormat('')
             self.barProgressScan.setFormat('')
             self.barProgressBuild.setValue(0)
             self.barProgressBuild.setRange(0,0)
             self.lblTimeLeftBuild.setVisible(False)
             self.lblTimeLeftScan.setVisible(False)
-         elif phase==BDMPhase_BlockHeaders:
-            self.lblDashModeBuild.setText( self.tr('Reading New Block Headers'), \
-                                        size=4, bold=True, color='Foreground')
-            self.lblDashModeScan.setText( self.tr('Scan Transaction History'), \
-                                        size=4, bold=True, color='DisableFG')
+
+         elif phase == 'parseNewHeaders':
+            self.lblDashModeBuild.setText(
+               self.tr('Reading New Block Headers'),
+               size=4, bold=True, color='Foreground')
+            self.lblDashModeScan.setText(
+               self.tr('Scan Transaction History'),
+               size=4, bold=True, color='DisableFG')
             self.barProgressBuild.setFormat('%p%')
             self.barProgressScan.setFormat('')
             self.barProgressBuild.setRange(0,100)
-         elif phase==BDMPhase_BlockData:
-            self.lblDashModeBuild.setText( self.tr('Building Databases'), \
-                                        size=4, bold=True, color='Foreground')
-            self.lblDashModeScan.setText( self.tr('Scan Transaction History'), \
-                                        size=4, bold=True, color='DisableFG')
+
+         elif phase == 'parseNewBlocks':
+            self.lblDashModeBuild.setText(
+               self.tr('Building Databases'),
+               size=4, bold=True, color='Foreground')
+            self.lblDashModeScan.setText(
+               self.tr('Scan Transaction History'),
+               size=4, bold=True, color='DisableFG')
             self.barProgressBuild.setFormat('%p%')
             self.barProgressScan.setFormat('')
             self.barProgressBuild.setRange(0,100)
-         elif phase==BDMPhase_Rescan:
-            self.lblDashModeBuild.setText( self.tr('Build Databases'), \
-                                        size=4, bold=True, color='DisableFG')
-            self.lblDashModeScan.setText( self.tr('Scanning Transaction History'), \
-                                        size=4, bold=True, color='Foreground')
+
+         elif phase == 'scanBlocks':
+            self.lblDashModeBuild.setText(
+               self.tr('Build Databases'),
+               size=4, bold=True, color='DisableFG')
+            self.lblDashModeScan.setText(
+               self.tr('Scanning Transaction History'),
+               size=4, bold=True, color='Foreground')
             self.lblTimeLeftBuild.setVisible(False)
             self.barProgressBuild.setFormat('')
             self.barProgressBuild.setValue(100)
             self.barProgressBuild.setRange(0,100)
             self.barProgressScan.setFormat('%p%')
-         elif phase==BDMPhase_Balance:
-            self.lblDashModeBuild.setText( self.tr('Build Databases'), \
-                                        size=4, bold=True, color='DisableFG')
-            self.lblDashModeScan.setText( self.tr('Computing Balances'), \
-                                        size=4, bold=True, color='Foreground')
-            self.barProgressBuild.setFormat('')
-            self.barProgressScan.setFormat('')
-            self.barProgressBuild.setValue(0)
-            self.barProgressBuild.setRange(0,0)
-            self.lblTimeLeftBuild.setVisible(False)
-         elif phase==BDMPhase_SearchHashes:
-            self.lblDashModeBuild.setText( self.tr('Build Databases'), \
-                                        size=4, bold=True, color='DisableFG')
-            self.lblDashModeScan.setText( self.tr('Parsing Tx Hashes'), \
-                                        size=4, bold=True, color='Foreground')
-            self.lblTimeLeftBuild.setVisible(False)
-            self.barProgressBuild.setFormat('')
-            self.barProgressBuild.setValue(100)
-            self.barProgressBuild.setRange(0,100)
-            self.lblTimeLeftScan.setVisible(False)
-            self.barProgressScan.setFormat('')
-            self.barProgressScan.setValue(0)
-            self.barProgressScan.setRange(0,0)
-            self.lblTimeLeftScan.setVisible(False)
-         elif phase==BDMPhase_ResolveHashes:
-            self.lblDashModeBuild.setText( self.tr('Build Databases'), \
-                                        size=4, bold=True, color='DisableFG')
-            self.lblDashModeScan.setText( self.tr('Resolving Tx Hashes'), \
-                                        size=4, bold=True, color='Foreground')
-            self.lblTimeLeftBuild.setVisible(False)
-            self.barProgressBuild.setFormat('')
-            self.barProgressBuild.setValue(100)
-            self.barProgressBuild.setRange(0,100)
-            self.lblTimeLeftBuild.setVisible(False)
-            self.barProgressScan.setFormat('')
-            self.barProgressScan.setValue(100)
-            self.barProgressScan.setRange(0,100)
-            self.barProgressScan.setFormat('%p%')
+
+         else:
+            LOGWARN(f"unknown bdm phase: {phase}")
 
          showPct = True
          if tleft != 2**32 - 1:
@@ -3563,16 +3513,15 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          pvalue = pct*100
 
          if showPct:
-            if phase==BDMPhase_BlockHeaders or phase==BDMPhase_BlockData or phase==BDMPhase_DBHeaders:
+            if phase in ['loadHeaders', 'parseNewHeader', 'parseNewBlocks']:
                self.lblTimeLeftBuild.setText(tstring)
                self.barProgressBuild.setValue(int(pvalue))
-            elif phase==BDMPhase_Rescan or BDMPhase_ResolveHashes:
+            elif phase == 'scanBlocks':
                self.lblTimeLeftScan.setText(tstring)
                self.barProgressScan.setValue(int(pvalue))
                self.lblTimeLeftScan.setVisible(True)
 
       elif sdmStr in ['NodeStatus_Initializing','NodeStatus_Syncing']:
-
          self.lblDashModeSync.setVisible(True)
          self.barProgressSync.setVisible(True)
          self.lblTimeLeftSync.setVisible(True)
@@ -3608,6 +3557,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             return ('UNKNOWN','UNKNOWN', 'UNKNOWN')
 
          self.barProgressSync.setValue(sdmPercent)
+
       else:
          LOGWARN('Called updateSyncProgress while not sync\'ing')
 
@@ -4024,7 +3974,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       descr1 = ''
       descr2 = ''
 
-
       # Methods for showing/hiding groups of widgets on the dashboard
       def setBtnRowVisible(r, visBool):
          for c in range(3):
@@ -4198,8 +4147,9 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             self.lblTimeLeftSync.setVisible(True)
             self.lblDashModeSync.setVisible(True)
             self.lblTimeLeftSync.setText('')
-            self.lblDashModeSync.setText( self.tr('Synchronizing with Network'), \
-                                    size=4, bold=True, color='DisableFG')
+            self.lblDashModeSync.setText(
+               self.tr('Synchronizing with Network'),
+               size=4, bold=True, color='DisableFG')
          else:
             self.barProgressSync.setVisible(False)
             self.lblTimeLeftSync.setVisible(False)
@@ -4225,6 +4175,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.lblDashDescr1.setText(descr)
          self.lblDashDescr2.setText('')
          self.mainDisplayTabs.setCurrentIndex(self.MAINTABS.Dash)
+
       elif bdmState == BDM_OFFLINE:
          self.mainDisplayTabs.setTabEnabled(self.MAINTABS.Ledger, False)
          setOnlyDashModeVisible()
@@ -4242,6 +4193,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          descr2 += self.GetDashFunctionalityText('Offline')
          self.lblDashDescr1.setText(descr1)
          self.lblDashDescr2.setText(descr2)
+
       else:
          LOGERROR('What the heck blockchain mode are we in?  %s', bdmState)
 
@@ -4257,8 +4209,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       if self.lblBusy.isVisible():
          self.numHeartBeat += 1
-         self.lblBusy.setPixmap(QtGui.QPixmap('./img/loadicon_%d.png' % \
-                                             (self.numHeartBeat%6)))
+         self.lblBusy.setPixmap(
+            QtGui.QPixmap('./img/loadicon_%d.png' % (self.numHeartBeat%6)))
 
    #############################################################################
    def createAddressEntryWidgets(self, parent, initString='', maxDetectLen=128,
@@ -4395,8 +4347,28 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.lblArmoryStatus.setToolTipLambda(getToolTipTextOffline)
 
    #############################################################################
-   def handleCppNotification(self, action, args):
-      if action == INIT_DB_READY:
+   def processQueuedCppNotifications(self):
+      queue = self.queuedCppNotifications
+      self.queuedCppNotifications = None
+      for notifProto in queue:
+         #an exception in a Qt slot only gets reported, do the same here
+         #rather than abort the main window construction
+         try:
+            self.handleCppNotification(notifProto)
+         except Exception:
+            LOGEXCEPT(f"Error processing queued notification: {notifProto}")
+
+   #############################################################################
+   def handleCppNotification(self, notifProto):
+      if self.queuedCppNotifications is not None:
+         #The main window is still being built. Modal dialogs shown from
+         #__init__ (e.g. the EULA) run their own event loop, which delivers
+         #notifications before the widgets the handlers below use exist.
+         self.queuedCppNotifications.append(notifProto)
+         return
+
+      which = notifProto.which()
+      if which == 'ready':
          #Blockchain just finished loading, finish initializing UI and render
          #the ledgers
          self.nodeStatus = TheBridge.service.getNodeStatus()
@@ -4407,7 +4379,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.setDashboardDetails()
          self.updateStatusBarText()
 
-      elif action == NEW_ZC_ACTION and not CLI_OPTIONS.ignoreZC:
+      elif which == 'zeroConfs' and not CLI_OPTIONS.ignoreZC:
          #A zero conf Tx conerns one of the address Armory is tracking, pull the
          #updated ledgers from the BDM and create the related notifications.
 
@@ -4417,10 +4389,10 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             LOGERROR("Failed update wallet data with error: %s" % e)
             return
 
-         self.notifyNewZeroConf(args)
+         self.notifyNewZeroConf(notifProto.zeroConfs)
          self.createCombinedLedger()
 
-      elif action == NEW_BLOCK_ACTION:
+      elif which == 'newBlock':
          #A new block has appeared, pull updated ledgers from the BDM, display
          #the new block height in the status bar and note the block received time
 
@@ -4430,23 +4402,23 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             LOGERROR("Failed update wallet data with error: %s" % e)
             return
 
-         if args > 0:
+         newHeight = notifProto.newBlock
+         if newHeight > 0:
             self.ledgerModel.reset()
-            LOGINFO('New Block! : %d', TheBDM.getTopBlockHeight())
+            LOGINFO('New Block! : %d', newHeight)
 
             self.createCombinedLedger()
             self.blkReceived = RightNow()
             TheSettings.set('LastBlkRecvTime', self.blkReceived)
-            TheSettings.set('LastBlkRecv', TheBDM.getTopBlockHeight())
+            TheSettings.set('LastBlkRecv', newHeight)
 
             # Update the wallet view to immediately reflect new balances
             self.walletModel.reset()
             self.updateStatusBarText()
 
-      elif action == REFRESH_ACTION:
-         for dbId in args:
-            if dbId == "wallet_filter_changed":
-               continue
+      elif which == 'refresh':
+         refreshIds = notifProto.refresh
+         for dbId in refreshIds:
             self.wallets.syncWalletData(dbId)
 
          #skip the balance update step until the bdm_ready notification
@@ -4462,19 +4434,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             LOGERROR("Failed update wallet data with error: %s" % e)
             return
 
-         reset = False
-         if len(args) == 0:
-            self.createCombinedLedger()
-            return
-
-         for dbId in args:
-            if not dbId:
-               continue
-
-            if dbId == "wallet_filter_changed":
-               reset = True
-               continue
-
+         for dbId in refreshIds:
             try:
                wlt = self.wallets.get(dbId)
                wlt.isEnabled = True
@@ -4504,36 +4464,56 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
             if dbId in self.walletSideScanProgress:
                del self.walletSideScanProgress[dbId]
+         self.createCombinedLedger()
 
-         self.createCombinedLedger(reset)
+      elif which == 'updateWalletFilters':
+         self.createCombinedLedger(True)
 
-      elif action == WARNING_ACTION:
+      elif which == 'broadcastError':
+         #a broadcast failed: report it, Armory keeps running
+         bcastError = notifProto.broadcastError
+         self.zcBroadcastError(bytes(bcastError.txHash), bcastError.code,
+            bcastError.message)
+
+      elif which == 'error':
          #something went wrong on the C++ side, create a message box to report
          #it to the user
-         if 'rescan' in args.lower() or 'rebuild' in args.lower():
-            result = MsgBoxWithDNAA(self, self, MSGBOX.Critical, self.tr('BDM error!'), args,
+         bdmError = notifProto.error
+         if 'rescan' in bdmError.lower() or 'rebuild' in bdmError.lower():
+            result = MsgBoxWithDNAA(self, self, MSGBOX.Critical,
+               self.tr('BDM error!'), bdmError,
                self.tr("Rebuild and rescan on next start"), dnaaStartChk=False)
             if result[1] == True:
                touchFile( os.path.join(ARMORY_HOME_DIR, 'rebuild.flag') )
 
-         elif 'factory reset' in args.lower():
-            result = MsgBoxWithDNAA(self, self, MSGBOX.Critical, self.tr('BDM error!'), args,
+         elif 'factory reset' in bdmError.lower():
+            result = MsgBoxWithDNAA(self, self, MSGBOX.Critical,
+               self.tr('BDM error!'), bdmError,
                self.tr("Factory reset on next start"), dnaaStartChk=False)
             if result[1] == True:
                DlgFactoryReset(self, self).exec_()
 
          else:
             QtWidgets.QMessageBox.critical(self, self.tr('BlockDataManager Warning'),
-               args, QtWidgets.QMessageBox.Ok)
+               bdmError, QtWidgets.QMessageBox.Ok)
 
          #this is a critical error reporting channel, should kill the app right
          #after
          os._exit(0)
 
-      elif action == SCAN_ACTION:
-         idList, prog, phase = args
+      elif which == 'scanProgress':
+         idList = notifProto.scanProgress.ids
+         prog = notifProto.scanProgress.progress
+         phase = notifProto.scanProgress.phase
          hasWallet = False
          hasLockbox = False
+
+         if not idList:
+            #no explicit scan ids, this is a BDM scan notif
+            self.bdmStatus = notifProto.scanProgress
+            self.setDashboardDetails()
+            self.updateSyncProgress()
+            return
 
          for progId in idList:
             self.walletSideScanProgress[progId] = prog*100
@@ -4559,11 +4539,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
                self.lbDialog.resetLBSelection()
                self.lbDialog.changeLBFilter()
 
-      elif action == NODESTATUS_UPDATE:
+      elif which == 'nodeStatus':
          prevStatus = None
          if self.nodeStatus is not None:
             prevStatus = self.nodeStatus.node
-         self.nodeStatus = args
+         self.nodeStatus = notifProto.nodeStatus
 
          if prevStatus != self.nodeStatus.node:
             if self.nodeStatus.node == 'offline':
@@ -4581,25 +4561,14 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             self.updateStatusBarText()
          self.updateSyncProgress()
 
-      elif action == BDM_SCAN_PROGRESS:
-         self.setDashboardDetails()
-         self.updateSyncProgress()
-
-      elif action == BDV_ERROR:
-         errorStruct = args
-         if errorStruct.errType_ == Cpp.Error_ZC:
-            errorMsg = errorStruct.errorStr_
-            txHash = errorStruct.extraMsg_
-            self.zcBroadcastError(txHash, errorMsg)
-
-      elif action == BDV_DISCONNECTED:
+      elif which == 'disconnected':
          self.setDashboardDetails()
          self.updateStatusBarText()
 
       #setup notifs
-      elif action == INIT_DB_CONNECTED:
+      elif which == 'setupDone':
          self.registerWalletsWithService()
-      elif action == INIT_WALLETS_REGISTERED:
+      elif which == 'registerDone':
          self.finalizeBlockchainSetup()
 
    #############################################################################
@@ -4797,14 +4766,13 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          else:
             LOGINFO('BDM is safe for clean shutdown')
 
-         TheBDM.shutdown()
          # Remove Temp Modules Directory if it exists:
          if self.tempModulesDirName:
             shutil.rmtree(self.tempModulesDirName)
 
          automationDlg = DlgAutomations(self, self, False)
          TheBridge.dbSetup.cleanup(
-            automationDlg.callbackId,
+            automationDlg.promptId,
             completeCloseForReal)
 
       except Exception as e:
@@ -4833,7 +4801,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
    # System tray notifications require specific code for OS X. We'll handle
    # messages here to hide the ugliness.
    def showTrayMsg(self, dispTitle, dispText, dispIconType, dispTime):
-      if not OS_MACOSX:
+      if ArmoryMac is None:
          self.sysTray.showMessage(dispTitle, dispText, dispIconType, dispTime)
       else:
          # Code supporting Growl (OSX 10.7) is buggy, and no one seems to care.
@@ -5005,9 +4973,12 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       #grab ZC from DB
       txHashBin = hex_to_binary(txHash)
-      result = TheBridge.service.getTxsByHash([txHashBin])
-      zctx = result[txHashBin]
-      pytx = PyTx().unserialize(zctx.body.raw)
+      result = getTxsByHash([txHashBin])
+      if txHashBin not in result:
+         QtWidgets.QMessageBox.critical(self, self.tr('Error'), self.tr(
+         f"Could not find a transaction for hash {txHash}!"), QtWidgets.QMessageBox.Ok)
+         return
+      pytx = result[txHashBin].pytx
 
       #init tx prefill data
       prefill = {

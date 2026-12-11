@@ -15,16 +15,16 @@
 #include <future>
 
 #include <Utils/ArmoryErrors.h>
+#include <Utils/ThreadSafeClasses.h>
 #include "BlockDataViewer.h"
 #include "BDV_Notification.h"
 
 #define MAX_CONTENT_LENGTH 1024*1024*1024
 #define CALLBACK_EXPIRE_COUNT 5
 
-class BDV_Server_Object;
-using BdvPtr = std::shared_ptr<BDV_Server_Object>;
+class BdvClient;
+using BdvPtr = std::shared_ptr<BdvClient>;
 
-struct btc_pubkey_;
 namespace Armory
 {
    namespace ZeroConf
@@ -35,15 +35,17 @@ namespace Armory
    namespace Network
    {
       class WebSocketMessagePartial;
+      class Socket_WritePayload;
    }
 }
+
+struct RegistrationBatch;
 
 ///////////////////////////////////////////////////////////////////////////////
 struct RpcBroadcastPacket
 {
    BdvPtr bdvPtr_;
    std::shared_ptr<BinaryData> rawTx_;
-   std::set<BdvPtr> extraRequestors_;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -72,10 +74,10 @@ public:
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-class Callback
+class PushToClient
 {
 public:
-   virtual ~Callback() = 0;
+   virtual ~PushToClient() = 0;
 
    virtual void push(std::unique_ptr<Armory::Network::Socket_WritePayload>) = 0;
    virtual bool isValid(void) = 0;
@@ -83,13 +85,13 @@ public:
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-class WS_Callback : public Callback
+class PushToWSClient : public PushToClient
 {
 private:
    const Armory::Types::BdvId bdvID_;
 
 public:
-   WS_Callback(const uint64_t& bdvid) :
+   PushToWSClient(const uint64_t& bdvid) :
       bdvID_(bdvid)
    {}
 
@@ -99,7 +101,7 @@ public:
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-class UnitTest_Callback : public Callback
+class PushToTestClient : public PushToClient
 {
 private:
    Armory::Threading::BlockingQueue<
@@ -114,44 +116,50 @@ public:
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-class BDV_Server_Object : public BlockDataViewer
+class BdvClient : public BlockDataViewer
 {
+   using NotifQueue = Armory::Threading::BlockingQueue<
+      std::shared_ptr<BDV_Notification>>;
    friend class Clients;
 
 private:
-   std::atomic<unsigned> started_;
+   const std::shared_ptr<NotifQueue> notifQueue_;
+   std::atomic<int> running_;
    std::thread initT_;
+   std::condition_variable bdmReadyCV_;
+   std::mutex cvMutex_;
 
    const Armory::Types::BdvId bdvID_;
    std::mutex registerWalletMutex_;
    std::mutex processPacketMutex_;
    std::deque<WalletRegistrationRequest> walletRegistrationQueue_;
+   std::shared_ptr<RegistrationBatch> registrationBatch_;
 
-   std::shared_ptr<std::promise<bool>> isReadyPromise_;
-   std::shared_future<bool> isReadyFuture_;
+   std::promise<void> isReadyPromise_;
+   std::shared_future<void> isReadyFuture_;
 
-   std::function<void(std::unique_ptr<BDV_Notification>)> notifLambda_;
-   std::atomic<unsigned> packetProcess_threadLock_;
-   std::atomic<unsigned> notificationProcess_threadLock_;
+   std::atomic<unsigned> notificationProcessSpinLock_;
 
    std::map<unsigned, Armory::Network::WebSocketMessagePartial> messageMap_;
    unsigned lastValidMessageId_ = 0;
    std::vector<uint8_t> scratchPad_;
 
 public:
-   std::unique_ptr<Callback> notifications_;
+   std::atomic<unsigned> packetProcessSpinLock;
+   std::unique_ptr<PushToClient> pushToClient;
 
 private:
-   BDV_Server_Object(BDV_Server_Object&) = delete; //no copies
+   BdvClient(BdvClient&) = delete; //no copies
    void setup(void);
-   Armory::Network::WebSocketMessagePartial
-   preparePayload(std::shared_ptr<BDV_Payload>);
    std::unique_ptr<BDV_Notification_ZC> createZcNotification(
       const std::set<Armory::Types::ScrAddr>&);
+   bool waitOnBDMReady(void);
 
 public:
-   BDV_Server_Object(Armory::Types::BdvId, std::shared_ptr<BlockDataManager>);
-   ~BDV_Server_Object(void);
+   BdvClient(Armory::Types::BdvId,
+      std::shared_ptr<BlockDataManager>,
+      std::shared_ptr<NotifQueue>);
+   ~BdvClient(void);
 
    void startThreads(void);
    Armory::Types::BdvId getID(void) const;
@@ -161,6 +169,8 @@ public:
    void haltThreads(void);
    std::vector<uint8_t>& getScratchPad(void);
    void flagRefresh(BDV_refresh, const std::string&);
+   Armory::Network::WebSocketMessagePartial preparePayload(
+      std::shared_ptr<BDV_Payload>);
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -185,26 +195,25 @@ private:
    mutable Armory::Threading::BlockingQueue<bool> gcCommands_;
    std::shared_ptr<BlockDataManager> bdm_;
    std::atomic<bool> run_;
-   std::atomic<bool> masterIsConnected_;
 
-   std::vector<std::thread> controlThreads_;
+   std::unordered_map<std::string, std::thread> controlThreads_;
    std::thread unregThread_;
 
-   mutable Armory::Threading::BlockingQueue<std::shared_ptr<BDV_Notification>> outerBDVNotifStack_;
+   std::shared_ptr<BdvClient::NotifQueue> outerBDVNotifStack_;
    Armory::Threading::BlockingQueue<std::shared_ptr<BDV_Notification_Packet>> innerBDVNotifStack_;
-   Armory::Threading::BlockingQueue<std::shared_ptr<BDV_Payload>> packetQueue_;
+   Armory::Threading::BlockingQueue<std::shared_ptr<BDV_Payload>> payloadQueue_;
    Armory::Threading::BlockingQueue<Armory::Types::BdvId> unregBDVQueue_;
    Armory::Threading::BlockingQueue<RpcBroadcastPacket> rpcBroadcastQueue_;
 
    std::mutex shutdownMutex_;
 
 private:
-   void notificationThread(void);
-   void unregisterAllBDVs(void);
-   void bdvMaintenanceLoop(void);
-   void bdvMaintenanceThread(void);
+   void bdmNotificationLoop(void);
+   void bdvOuterNotificationLoop(void);
+   void bdvInnerNotificationLoop(void);
    void messageParserThread(void);
    void unregisterBDVThread(void);
+   void unregisterAllBDVs(void);
 
    void broadcastThroughRPC(void);
    void parseStandAlonePayload(std::shared_ptr<BDV_Payload>);
@@ -214,15 +223,16 @@ public:
 
    void init(void);
    BdvPtr get(Armory::Types::BdvId) const;
+   std::set<Armory::Types::BdvId> getBdvIds(void) const;
    bool registerBDV(const std::string&, Armory::Types::BdvId);
    void unregisterBDV(Armory::Types::BdvId);
    void shutdown(void);
    std::shared_ptr<BlockDataManager> bdm(void) const;
 
+   std::shared_ptr<BDV_Payload> snoopOnPayloadQueue(void);
    void queuePayload(std::shared_ptr<BDV_Payload>&);
    std::unique_ptr<Armory::Network::Socket_WritePayload> processCommand(
       std::shared_ptr<BDV_Payload>);
    void rpcBroadcast(RpcBroadcastPacket&);
    void p2pBroadcast(Armory::Types::BdvId, std::vector<BinaryDataRef>&);
-   void setMasterIsConnected(bool);
 };

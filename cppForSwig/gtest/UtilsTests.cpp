@@ -20,6 +20,14 @@
 #include <filesystem>
 #include <cstring>
 
+#ifndef _WIN32
+#include <pwd.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <poll.h>
+#endif
 #include "TestUtils.h"
 #include <Utils/ArmoryConfig.h>
 #include <Utils/varint.h>
@@ -27,11 +35,19 @@
 #include <Utils/FileUtils.h>
 #include <Utils/UniversalTimer.h>
 #include <Utils/JSON_codec.cpp>
-#include <Ledgers/LedgerEntry.h>
-#include <BlockchainDatabase/TxHashFilters.h>
+#include <Utils/BCTX.h>
+#include <Utils/TxOutScrRef.h>
+#include <Utils/BIP15x_Handshake.h>
+
 #include <Wallets/KDF.h>
-#include <hkdf.h>
 #include <Wallets/AuthorizedPeers.h>
+#include <hkdf.h>
+#include "Server.h"
+#include <Node/RPC.h>
+
+#include <capnp/message.h>
+#include <capnp/serialize.h>
+#include "capnp/BDV.capnp.h"
 
 using namespace std;
 using namespace Armory;
@@ -56,11 +72,28 @@ TEST(SettingsUtilsTest, GetKeyValsFromLines_SkipsEmptyLines)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(SettingsUtilsTest, StripQuotes)
+{
+   namespace SettingsUtils = Config::SettingsUtils;
+   EXPECT_EQ(SettingsUtils::stripQuotes("abc"), "abc");
+   EXPECT_EQ(SettingsUtils::stripQuotes("\"abc\""), "abc");
+   EXPECT_EQ(SettingsUtils::stripQuotes("'abc'"), "abc");
+   EXPECT_EQ(SettingsUtils::stripQuotes("\"abc"), "abc");
+   EXPECT_EQ(SettingsUtils::stripQuotes("abc\""), "abc");
+   EXPECT_EQ(SettingsUtils::stripQuotes("\"\""), "");
+   EXPECT_EQ(SettingsUtils::stripQuotes(""), "");
+
+   //a lone quote is both the first and the last character
+   EXPECT_EQ(SettingsUtils::stripQuotes("\"").size(), 0ULL);
+   EXPECT_EQ(SettingsUtils::stripQuotes("'").size(), 0ULL);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // RFC 5869 (HKDF) unit tests for SHA-256.
 class HKDF256Test : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
       // Official SHA-256 test vector data from RFC 5869.
       string ikm1_hexstr = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
@@ -123,7 +156,7 @@ TEST_F(HKDF256Test, RFC5869Vectors)
 class BinaryDataTest : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void) 
+   void SetUp() override
    {
       str0_ = "";
       str4_ = "1234abcd";
@@ -674,7 +707,7 @@ TEST_F(BinaryDataTest, DISABLED_CompareBench)
 class BinaryDataRefTest : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
       str0_ = "";
       str4_ = "1234abcd";
@@ -1373,11 +1406,25 @@ TEST(BinaryReadWriteTest, ReaderEndian)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(BinaryReadWriteTest, Reader_DataRefPastEnd)
+{
+   //get_BinaryDataRef moved the position past the end when there weren't
+   //enough bytes left, the next read then started out of bounds
+   BinaryData in = READHEX("0102030405");
+   BinaryReader br(in);
+   EXPECT_EQ(br.get_uint8_t(), 1);
+   EXPECT_THROW(br.get_BinaryDataRef(8), std::runtime_error);
+   EXPECT_EQ(br.getSizeRemaining(), 4U);
+   EXPECT_EQ(br.get_BinaryDataRef(4), READHEX("02030405"));
+   EXPECT_EQ(br.getSizeRemaining(), 0U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 class BtcUtilsTest : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void) 
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -1797,6 +1844,80 @@ TEST_F(BtcUtilsTest, TxOutScriptID_MultiList)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, TxOutScriptID_TruncatedMultisig)
+{
+   /*
+   OP_1 <33 bytes> that ends in OP_2 OP_CHECKMULTISIG: consensus valid, not
+   standard. It looks like a 1-of-2 multisig with a single key, the scanner
+   gets its scrAddr for every output of every block it scans.
+   */
+   BinaryData script = READHEX(
+      "5121021111111111111111111111111111111111111111111111111111111111"
+      "1152ae");
+
+   vector<BinaryData> pkList;
+   EXPECT_EQ(BtcUtils::getMultisigPubKeyList(script, pkList), 0);
+   EXPECT_TRUE(pkList.empty());
+   EXPECT_FALSE(BtcUtils::isMultisigScript(script));
+
+   //classified as non-standard, with a scrAddr like any other
+   //non-standard output
+   auto scrType = BtcUtils::getTxOutScriptType(script);
+   EXPECT_EQ(scrType, TxOutScriptType::NONSTANDARD);
+   BinaryData scrAddr;
+   EXPECT_NO_THROW(scrAddr = BtcUtils::getTxOutScrAddr(script));
+   EXPECT_EQ(scrAddr, BtcUtils::getTxOutScrAddr(script, scrType));
+   ASSERT_FALSE(scrAddr.empty());
+   EXPECT_EQ(scrAddr[0], (uint8_t)ScriptPrefix::NONSTD);
+
+   //in a tx output
+   BinaryWriter txout;
+   txout.put_uint64_t(1000);
+   txout.put_var_int(script.getSize());
+   txout.put_BinaryData(script);
+   TxOut txOut(txout.getData().getRef());
+   EXPECT_EQ(txOut.getScriptType(), TxOutScriptType::NONSTANDARD);
+   EXPECT_EQ(txOut.getScript(), script);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, TxInScriptID_TruncatedMultisig)
+{
+   /*
+   getTxInScriptType runs the last push of a txin script through
+   getTxOutScriptType: a scriptSig whose last push is the script above
+   threw the same way, from any TxIn copy of such a txin
+   */
+   BinaryData scriptSig = READHEX("23"
+      "5121021111111111111111111111111111111111111111111111111111111111"
+      "1152ae");
+   EXPECT_EQ(BtcUtils::getTxInScriptType(scriptSig, prevHashReg_),
+      TxInScriptType::NONSTANDARD);
+
+   BinaryWriter txin;
+   txin.put_BinaryData(prevHashReg_);
+   txin.put_uint32_t(0);
+   txin.put_var_int(scriptSig.getSize());
+   txin.put_BinaryData(scriptSig);
+   txin.put_uint32_t(UINT32_MAX);
+   TxIn txIn(txin.getData().getRef(), txin.getSize());
+   EXPECT_EQ(txIn.getScriptType(), TxInScriptType::NONSTANDARD);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, MultisigPubKeyList_ShortScript)
+{
+   //scripts too short to hold M, N and OP_CHECKMULTISIG
+   for (const auto& hexStr : { "", "ae", "52ae" }) {
+      vector<BinaryData> pkList;
+      BinaryData script = READHEX(hexStr);
+      EXPECT_EQ(BtcUtils::getMultisigPubKeyList(script, pkList), 0)
+         << "script: " << hexStr;
+      EXPECT_TRUE(pkList.empty());
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BtcUtilsTest, TxInScriptID_StdUncompr)
 {
    BinaryData script = READHEX(
@@ -1929,6 +2050,105 @@ TEST_F(BtcUtilsTest, TxInScriptID_SpendP2SH)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, TxInScriptID_ShortScript)
+{
+   //getTxInScriptType read script[1] to script[4] whatever the size
+   for (uint8_t opcode : {0x00, 0x51, 0x76}) {
+      BinaryData script;
+      script.append(opcode);
+      EXPECT_EQ(BtcUtils::getTxInScriptType(script, prevHashReg_),
+         TxInScriptType::NONSTANDARD);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, TxCalcLength_ScriptLengthWrap)
+{
+   //txin script length 2^64-28: 36 + 9 + len + 4 wrapped around to 21
+   auto txin = READHEX(
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "ffe4ffffffffffffff" "ffffffff");
+   EXPECT_THROW(BtcUtils::TxInCalcLength(txin.getPtr(), txin.getSize()),
+      BtcUtils::BlockDeserializingException);
+
+   //txout script length 2^64-16: 8 + 9 + len wrapped around to 1
+   auto txout = READHEX("e803000000000000" "fff0ffffffffffffff" "51");
+   EXPECT_THROW(BtcUtils::TxOutCalcLength(txout.getPtr(), txout.getSize()),
+      BtcUtils::BlockDeserializingException);
+
+   //a tx from the fuzzer with such a txin, TxCalcLength took it for a
+   //21 byte txin
+   auto rawTx = READHEX(
+      "0000503001000000cb2b2e7e8649e49c9d9c45c5a1ffff900d0000300100"
+      "0000ffe4ffffffffffffffffe4ffffffffffffff");
+   vector<size_t> offsetsIn, offsetsOut, offsetsWit;
+   EXPECT_THROW(BtcUtils::TxCalcLength(rawTx.getPtr(), rawTx.getSize(),
+      &offsetsIn, &offsetsOut, &offsetsWit),
+      BtcUtils::BlockDeserializingException);
+
+   //same tx as the unsigned tx of a PSBT
+   BinaryWriter psbt;
+   psbt.put_BinaryData(READHEX("70736274ff0100"));
+   psbt.put_var_int(rawTx.getSize());
+   psbt.put_BinaryData(rawTx);
+   psbt.put_uint8_t(0);
+   EXPECT_ANY_THROW(Signing::Signer::fromPSBT(psbt.getData().getRef()));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, TxCalcLength_WitnessLengthWrap)
+{
+   /*
+   2^64-1 stack items, a 0 byte item, then an item of 2^64-10 bytes: adding
+   that length and its 9 byte varint brought the witness length back to
+   where the 0 byte item started, and the loop never ended
+   */
+   auto witness = READHEX("ffffffffffffffffff" "00" "fff6ffffffffffffff");
+   EXPECT_THROW(
+      BtcUtils::TxWitnessCalcLength(witness.getPtr(), witness.getSize()),
+      BtcUtils::BlockDeserializingException);
+
+   //a stack item count larger than what's left
+   auto witnessCount = READHEX("fd0001" "00" "00");
+   EXPECT_THROW(BtcUtils::TxWitnessCalcLength(
+      witnessCount.getPtr(), witnessCount.getSize()),
+      BtcUtils::BlockDeserializingException);
+
+   //in a segwit tx
+   auto rawTx = READHEX("02000000" "0001" "01"
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "00" "ffffffff" "00"
+      "ffffffffffffffffff" "00" "fff6ffffffffffffff" "00000000");
+   vector<size_t> offsetsIn, offsetsOut, offsetsWit;
+   EXPECT_THROW(BtcUtils::TxCalcLength(rawTx.getPtr(), rawTx.getSize(),
+      &offsetsIn, &offsetsOut, &offsetsWit),
+      BtcUtils::BlockDeserializingException);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, StoredTxCalcLength_FraggedTxOutCount)
+{
+   //the txouts of a fragged stored tx aren't in the buffer, their count
+   //sized a vector unchecked
+   auto raw = READHEX("0200000001"
+      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      "0000000000ffffffff" "ff0010080068686868" "00000000");
+   vector<size_t> offsetsIn, offsetsOut, offsetsWit;
+   EXPECT_THROW(BtcUtils::StoredTxCalcLength(raw.getPtr(), raw.getSize(),
+      true, &offsetsIn, &offsetsOut, &offsetsWit),
+      BtcUtils::BlockDeserializingException);
+
+   //the largest count a txout id allows is fine
+   auto rawMax = READHEX("0200000001"
+      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      "0000000000ffffffff" "fdffff" "00000000");
+   EXPECT_NO_THROW(BtcUtils::StoredTxCalcLength(
+      rawMax.getPtr(), rawMax.getSize(),
+      true, &offsetsIn, &offsetsOut, &offsetsWit));
+   EXPECT_EQ(offsetsOut.size(), 0x10000U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BtcUtilsTest, BitsToDifficulty)
 {
    double a = BtcUtils::convertDiffBitsToDouble(READHEX("ffff001d"));
@@ -2008,12 +2228,109 @@ TEST_F(BtcUtilsTest, RpcAuthString)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, TxIn_ScriptPastCopy)
+{
+   //a 21 byte txin, what TxInCalcLength made of a script length of
+   //2^64-28: unserialize_checked read the script length past the copy
+   auto rawTx = READHEX(
+      "0000503001000000cb2b2e7e8649e49c9d9c45c5a1ffff900d0000300100"
+      "0000ffe4ffffffffffffffffe4ffffffffffffff");
+   EXPECT_THROW({ TxIn txin(rawTx.getSliceRef(5, 21), 21); },
+      BtcUtils::BlockDeserializingException);
+
+   //44 bytes: outpoint, a script length of 0xffff, a 1 byte script and the
+   //sequence: the script length was used without checking it against the copy
+   auto shortTxIn = READHEX(
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "fdffff" "51" "ffffffff");
+   EXPECT_THROW({ TxIn txin(shortTxIn.getRef(), shortTxIn.getSize()); },
+      BtcUtils::BlockDeserializingException);
+
+   //the same txin with its 1 byte script fits
+   auto goodTxIn = READHEX(
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "01" "51" "ffffffff");
+   TxIn txin(goodTxIn.getRef(), goodTxIn.getSize());
+   EXPECT_EQ(txin.getScript(), READHEX("51"));
+   EXPECT_EQ(txin.getSequence(), UINT32_MAX);
+
+   //that tx as the unsigned tx of a PSBT: Signer::fromPSBT makes a TxIn
+   //copy of each txin
+   BinaryWriter psbt;
+   psbt.put_BinaryData(READHEX("70736274ff0100"));
+   psbt.put_var_int(rawTx.getSize());
+   psbt.put_BinaryData(rawTx);
+   psbt.put_uint8_t(0);
+   EXPECT_ANY_THROW(Signing::Signer::fromPSBT(psbt.getData().getRef()));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, Tx_IsCoinbase_NoInputs)
+{
+   //isCoinbase read the outpoint hash of txin 0 of a tx without txins
+   auto rawTx = READHEX("02000000" "00" "00" "00000000");
+   Tx tx(rawTx.getPtr(), rawTx.getSize());
+   EXPECT_EQ(tx.getNumTxIn(), 0U);
+   EXPECT_FALSE(tx.isCoinbase());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, BCTX_SegWitNoTxOut)
+{
+   //getHash found the witness data after txouts_.back()
+   auto rawTx = READHEX("02000000" "0001" "01"
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "00" "ffffffff" "00" "0101aa" "00000000");
+   auto noWitness = READHEX("02000000" "01"
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "00" "ffffffff" "00" "00000000");
+   auto bctx = BCTX::parse(rawTx.getPtr(), rawTx.getSize());
+   ASSERT_NE(bctx, nullptr);
+   EXPECT_EQ(bctx->getHash(), BtcUtils::getHash256(noWitness));
+
+   //and with a txout, the hash is still that of the tx without witness
+   auto rawTx2 = READHEX("02000000" "0001" "01"
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "00" "ffffffff" "01" "e803000000000000" "0151"
+      "0101aa" "00000000");
+   auto noWitness2 = READHEX("02000000" "01"
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000" "00" "ffffffff" "01" "e803000000000000" "0151"
+      "00000000");
+   auto bctx2 = BCTX::parse(rawTx2.getPtr(), rawTx2.getSize());
+   ASSERT_NE(bctx2, nullptr);
+   EXPECT_EQ(bctx2->getHash(), BtcUtils::getHash256(noWitness2));
+   Tx tx2(rawTx2.getPtr(), rawTx2.getSize());
+   EXPECT_EQ(bctx2->getHash(), tx2.getThisHash());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, TxOutScriptRef_EmptyScrAddr)
+{
+   //fromScrAddr read the prefix of an empty scrAddr
+   EXPECT_ANY_THROW(TxOutScriptRef::fromScrAddr(BinaryDataRef{}));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 class BlockObjTest : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
+      homedir_ = std::filesystem::path("./fakehomedir");
+      FileUtils::removeDirectory(homedir_);
+      std::filesystem::create_directory(homedir_);
+
+      Config::reset();
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs({
+         "--datadir=./fakehomedir",
+         "--offline",
+         "--db-type=DB_BARE",
+         "--disable-zc"},
+         Config::ProcessType::DB);
+
       rawHead_ = READHEX(
          "01000000"
          "1d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d000000000000"
@@ -2123,6 +2440,12 @@ protected:
          "76""a9""14""8dce8946f1c7763bb60ea5cf16ef514cbed0633b""88""ac");
    }
 
+   void TearDown() override
+   {
+      FileUtils::removeDirectory(homedir_);
+      Armory::Config::reset();
+   }
+
    BinaryData rawHead_;
    BinaryData headHashLE_;
    BinaryData headHashBE_;
@@ -2135,6 +2458,7 @@ protected:
    BinaryData rawTxOut_;
 
    std::unique_ptr<Armory::BlockHeader> bh_;
+   std::filesystem::path homedir_;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2265,11 +2589,48 @@ TEST_F(BlockObjTest, TxUnserialize)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockObjTest, TxCalcLength_TooShort)
+{
+   //a valid tx still parses to its full length
+   std::vector<size_t> offIn, offOut, offWit;
+   EXPECT_EQ(BtcUtils::TxCalcLength(rawTx0_.getPtr(), rawTx0_.getSize(),
+      &offIn, &offOut, &offWit), rawTx0_.getSize());
+   EXPECT_EQ(BtcUtils::StoredTxCalcLength(rawTx0_.getPtr(), rawTx0_.getSize(),
+      false, &offIn, &offOut, &offWit), rawTx0_.getSize());
+
+   //4 and 5 byte txs. The 2 bytes past the version are a segwit marker, so a
+   //read past the size handed to the parser would show up as a different error
+   auto data = READHEX("01000000" "0001");
+   for (size_t len : {4, 5}) {
+      std::vector<size_t> in, out, wit;
+      EXPECT_THROW(BtcUtils::TxCalcLength(data.getPtr(), len,
+         &in, &out, &wit), BtcUtils::BlockDeserializingException);
+      EXPECT_THROW(BtcUtils::StoredTxCalcLength(data.getPtr(), len,
+         false, &in, &out, &wit), BtcUtils::BlockDeserializingException);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockObjTest, TxCalcLength_TxInCountTooLarge)
+{
+   //txin count of 2^32, then 2^64-1, with no txin data behind it
+   for (auto hex : {"01000000" "ff0000000001000000",
+      "01000000" "ffffffffffffffffff"}) {
+      auto data = READHEX(hex);
+      std::vector<size_t> in, out, wit;
+      EXPECT_THROW(BtcUtils::TxCalcLength(data.getPtr(), data.getSize(),
+         &in, &out, &wit), BtcUtils::BlockDeserializingException);
+      EXPECT_THROW(BtcUtils::StoredTxCalcLength(data.getPtr(), data.getSize(),
+         false, &in, &out, &wit), BtcUtils::BlockDeserializingException);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 class StoredBlockObjTest : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
       rawHead_ = READHEX(
          "01000000"
@@ -2460,48 +2821,6 @@ TEST_F(StoredBlockObjTest, StoredObjNoInit)
    EXPECT_FALSE( sbh.isInitialized() );
    EXPECT_FALSE( stx.isInitialized() );
    EXPECT_FALSE( stxo.isInitialized() );
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, GetDBKeys)
-{
-   StoredHeader        sbh;
-   StoredTx            stx;
-   StoredTxOut         stxo;
-
-   BinaryData key    = READHEX("aaaaffff");
-   uint32_t   hgt    = 123000;
-   uint8_t    dup    = 15;
-   uint8_t    txi    = 7;
-   uint8_t    txo    = 1;
-   BinaryData hgtx   = READHEX("01e0780f");
-   BinaryData txidx  = WRITE_UINT16_BE(txi);
-   BinaryData txoidx = WRITE_UINT16_BE(txo);
-
-   sbh.blockHeight  = hgt;
-   sbh.duplicateID  = dup;
-
-   stx.blockHeight  = hgt;
-   stx.duplicateID  = dup;
-   stx.txIndex      = txi;
-
-   stxo.blockHeight = hgt;
-   stxo.txIndex     = txi;
-   stxo.txOutIndex  = txo;
-
-
-   BinaryData TXB = PREFBYTE(DbPrefix::TXDATA);
-   BinaryData SSB = PREFBYTE(DbPrefix::SCRIPT);
-   BinaryData UDB = PREFBYTE(DbPrefix::UNDODATA);
-   BinaryData HHB = PREFBYTE(DbPrefix::HEADHGT);
-   BinaryData THB = PREFBYTE(DbPrefix::TXHINTS);
-   EXPECT_EQ(sbh.getDBKey(  true ),   TXB + hgtx);
-   EXPECT_EQ(stx.getDBKey(  true ),   TXB + hgtx + txidx);
-   EXPECT_EQ(stxo.getDBKey( true ),   TXB + hgtx + txidx + txoidx);
-
-   EXPECT_EQ(sbh.getDBKey(  false ),        hgtx);
-   EXPECT_EQ(stx.getDBKey(  false ),        hgtx + txidx);
-   EXPECT_EQ(stxo.getDBKey( false ),        hgtx + txidx + txoidx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2755,128 +3074,23 @@ TEST_F(StoredBlockObjTest, SHeaderUnserialize)
 {
    // SetUp already contains sbh_.unserialize(rawHead_);
    EXPECT_TRUE( sbh_.isInitialized());
-   EXPECT_FALSE(sbh_.isMainBranch);
    EXPECT_FALSE(sbh_.haveFullBlock());
    EXPECT_EQ(   sbh_.numTx,       UINT32_MAX);
    EXPECT_EQ(   sbh_.numBytes,    UINT32_MAX);
-   EXPECT_EQ(   sbh_.blockHeight, UINT32_MAX);
-   EXPECT_EQ(   sbh_.duplicateID, UINT8_MAX);
    EXPECT_EQ(   sbh_.stxMap.size(), 0ULL);
 }
 
-////////////////////////////////////////////////////////////////////////////////
 TEST_F(StoredBlockObjTest, SHeaderDBSerFull_H)
 {
-   sbh_.blockHeight     = 65535;
-   sbh_.duplicateID     = 1;
-   sbh_.isMainBranch    = true;
+   // SetUp already contains sbh_.unserialize(rawHead_);
    sbh_.numTx           = 15;
    sbh_.numBytes        = 0xdeadbeef;
    sbh_.fileID          = 25;
    sbh_.offset          = 0xffffeeee;
 
-   // SetUp already contains sbh_.unserialize(rawHead_);
-   BinaryData last4 = READHEX("00ffff01efbeadde" "0f000000" "1900eeeeffff00000000" "ffffffff");
-   EXPECT_EQ(serializeDBValue(sbh_), rawHead_ + last4);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, SHeaderDBSerFull_B1)
-{
-   // ARMORY_DB_TYPE::Full means no merkle string (cause all Tx are in the DB
-   // so the merkle tree would be redundant.
-   sbh_.blockHeight      = 65535;
-   sbh_.duplicateID      = 1;
-   sbh_.isMainBranch     = true;
-   sbh_.numTx            = 15;
-   sbh_.numBytes         = 65535;
-
-   // SetUp already contains sbh_.unserialize(rawHead_);
-   BinaryData flags = READHEX("97011100");
-   BinaryData ntx   = READHEX("0f000000");
-   BinaryData nbyte = READHEX("ffff0000");
-
-   BinaryData headBlkData = flags + rawHead_ + ntx + nbyte;
-   EXPECT_EQ(serializeDBValue(sbh_), headBlkData);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, SHeaderDBUnserFull_H)
-{
-   BinaryData dbval = READHEX(
-      "010000001d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5bb5d0000"
-      "000000009762547903d36881a86751f3f5049e23050113f779735ef82734ebf0"
-      "b4450081d8c8c84db3936a1a334b035b00ffff01ee110000"
-      "0000000000000000000000000000000000000000000000000000");
-
-   BinaryRefReader brr(dbval);
-   sbh_.unserializeDBValue(brr);
-
-   EXPECT_EQ(sbh_.blockHeight, 65535ULL);
-   EXPECT_EQ(sbh_.numBytes, 0x11eeULL);
-   EXPECT_EQ(sbh_.duplicateID, 1);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, SHeaderDBUnserFull_B1)
-{
-   BinaryData dbval = READHEX(
-      "97011100010000001d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5"
-      "bb5d0000000000009762547903d36881a86751f3f5049e23050113f779735ef8"
-      "2734ebf0b4450081d8c8c84db3936a1a334b035b0f000000ffff0000");
-
-   BinaryRefReader brr(dbval);
-   sbh_.unserializeDBValue(brr);
-   sbh_.setHeightAndDup(65535, 1);
-
-   EXPECT_EQ(sbh_.blockHeight,  65535ULL);
-   EXPECT_EQ(sbh_.duplicateID,  1);
-   EXPECT_EQ(sbh_.numTx      ,  15ULL);
-   EXPECT_EQ(sbh_.numBytes   ,  65535ULL);
-   EXPECT_EQ(sbh_.unserArmVer,  0x9701ULL);
-   EXPECT_EQ(sbh_.unserBlkVer,  1ULL);
-   EXPECT_EQ(sbh_.unserDbType,  ARMORY_DB_TYPE::Full);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, SHeaderDBUnserFull_B2)
-{
-   BinaryData dbval = READHEX(
-      "97011180010000001d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5"
-      "bb5d0000000000009762547903d36881a86751f3f5049e23050113f779735ef8"
-      "2734ebf0b4450081d8c8c84db3936a1a334b035b0f000000ffff0000deadbeef");
-
-   BinaryRefReader brr(dbval);
-   sbh_.unserializeDBValue(brr);
-   sbh_.setHeightAndDup(65535, 1);
-
-   EXPECT_EQ(sbh_.blockHeight, 65535ULL);
-   EXPECT_EQ(sbh_.duplicateID, 1);
-   EXPECT_EQ(sbh_.numTx      , 15ULL);
-   EXPECT_EQ(sbh_.numBytes   , 65535ULL);
-   EXPECT_EQ(sbh_.unserArmVer,  0x9701ULL);
-   EXPECT_EQ(sbh_.unserBlkVer,  1ULL);
-   EXPECT_EQ(sbh_.unserDbType,  ARMORY_DB_TYPE::Full);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, SHeaderDBUnserFull_B3)
-{
-   BinaryData dbval = READHEX(
-      "97011100010000001d8f4ec0443e1f19f305e488c1085c95de7cc3fd25e0d2c5"
-      "bb5d0000000000009762547903d36881a86751f3f5049e23050113f779735ef8"
-      "2734ebf0b4450081d8c8c84db3936a1a334b035b0f000000ffff0000");
-
-   BinaryRefReader brr(dbval);
-   sbh_.unserializeDBValue(brr);
-   sbh_.setHeightAndDup(65535, 1);
-
-   EXPECT_EQ(sbh_.blockHeight,  65535ULL);
-   EXPECT_EQ(sbh_.duplicateID,  1);
-   EXPECT_EQ(sbh_.numTx      ,  15ULL);
-   EXPECT_EQ(sbh_.numBytes   ,  65535ULL);
-   EXPECT_EQ(sbh_.unserArmVer,  0x9701ULL);
-   EXPECT_EQ(sbh_.unserBlkVer,  1ULL);
+   // numBytes | numTx | offset | fileID | isMerkleValid
+   BinaryData last3 = READHEX("efbeadde0f000000" "eeeeffff000000001900" "01");
+   EXPECT_EQ(serializeDBValue(sbh_), rawHead_ + last3);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2891,8 +3105,6 @@ TEST_F(StoredBlockObjTest, STxUnserUnfrag)
    EXPECT_TRUE( stx.haveAllTxOut());
    EXPECT_FALSE(stx.isFragged);
    EXPECT_EQ(   stx.version, 1ULL);
-   EXPECT_EQ(   stx.blockHeight, UINT32_MAX);
-   EXPECT_EQ(   stx.duplicateID, UINT8_MAX);
    EXPECT_EQ(   stx.txIndex, UINT16_MAX);
    EXPECT_EQ(   stx.dataCopy.getSize(), 258ULL);
    EXPECT_EQ(   stx.numBytes, 258ULL);
@@ -2919,8 +3131,6 @@ TEST_F(StoredBlockObjTest, STxUnserFragged)
    EXPECT_TRUE( stx.haveAllTxOut());
    EXPECT_TRUE( stx.isFragged);
    EXPECT_EQ(   stx.version, 1ULL);
-   EXPECT_EQ(   stx.blockHeight, UINT32_MAX);
-   EXPECT_EQ(   stx.duplicateID, UINT8_MAX);
    EXPECT_EQ(   stx.txIndex, UINT16_MAX);
    EXPECT_EQ(   stx.dataCopy.getSize(), 190ULL);
 
@@ -2942,7 +3152,7 @@ TEST_F(StoredBlockObjTest, STxReconstruct)
    Tx regTx{rawTx0_};
    stx.createFromTx(regTx, false);
 
-   auto reconTx = stx.getTxCopy();
+   auto reconTx = stx.getTxCopy(Types::INVALID_BLOCK_ID);
    EXPECT_EQ(reconTx.serialize(),   rawTx0_);
    EXPECT_EQ(stx.getSerializedTx(), rawTx0_);
 
@@ -2950,7 +3160,7 @@ TEST_F(StoredBlockObjTest, STxReconstruct)
    Tx regTx2{rawTx0_};
    stx.createFromTx(regTx2, true);
 
-   auto reconTx2 = stx.getTxCopy();
+   auto reconTx2 = stx.getTxCopy(Types::INVALID_BLOCK_ID);
    EXPECT_EQ(reconTx2.serialize(),   rawTx0_);
    EXPECT_EQ(stx.getSerializedTx(), rawTx0_);
 }
@@ -2973,7 +3183,7 @@ TEST_F(StoredBlockObjTest, STxSerDBValue_1)
    StoredTx stx;
    stx.unserialize(rawTxUnfrag_);
 
-   BinaryData  first2  = READHEX("97014400"); // little-endian, of course
+   BinaryData  first2  = READHEX("97024800"); // little-endian, of course
    BinaryData  txHash  = origTx.getThisHash();
    BinaryData  fragged = stx.getSerializedTxFragged();
    BinaryData  output  = first2 + txHash + fragged;
@@ -2986,7 +3196,7 @@ TEST_F(StoredBlockObjTest, STxUnserDBValue_1)
    Tx origTx(rawTxUnfrag_);
 
    BinaryData toUnser = READHEX(
-      "97014400e471262336aa67391e57c8c6fe03bae29734079e06ff75c7fa4d0a873c83"
+      "97024800e471262336aa67391e57c8c6fe03bae29734079e06ff75c7fa4d0a873c83"
       "f03c01000000020044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe08867"
       "79c0ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c"
       "08ca19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c053"
@@ -3011,8 +3221,6 @@ TEST_F(StoredBlockObjTest, STxUnserDBValue_1)
    EXPECT_EQ(   stx.dataCopy,    rawTxFragged_);
    EXPECT_TRUE( stx.isFragged);
    EXPECT_EQ(   stx.version,     1ULL);
-   EXPECT_EQ(   stx.blockHeight, UINT32_MAX);
-   EXPECT_EQ(   stx.duplicateID, UINT8_MAX);
    EXPECT_EQ(   stx.txIndex,     UINT16_MAX);
    EXPECT_EQ(   stx.numTxOut,    origTx.getNumTxOut());
    EXPECT_EQ(   stx.numBytes,    UINT32_MAX);
@@ -3025,7 +3233,7 @@ TEST_F(StoredBlockObjTest, STxUnserDBValue_2)
    Tx origTx(rawTxUnfrag_);
 
    BinaryData toUnser = READHEX(
-      "97010040e471262336aa67391e57c8c6fe03bae29734079e06ff75c7fa4d0a873c83"
+      "97024400e471262336aa67391e57c8c6fe03bae29734079e06ff75c7fa4d0a873c83"
       "f03c01000000020044fbc929d78e4203eed6f1d3d39c0157d8e5c100bbe08867"
       "79c0ebf6a69324010000008a47304402206568144ed5e7064d6176c74738b04c"
       "08ca19ca54ddeb480084b77f45eebfe57802207927d6975a5ac0e1bb36f5c053"
@@ -3052,12 +3260,42 @@ TEST_F(StoredBlockObjTest, STxUnserDBValue_2)
    EXPECT_EQ(   stx.dataCopy,    rawTxUnfrag_);
    EXPECT_FALSE(stx.isFragged);
    EXPECT_EQ(   stx.version,     1ULL);
-   EXPECT_EQ(   stx.blockHeight, UINT32_MAX);
-   EXPECT_EQ(   stx.duplicateID, UINT8_MAX);
    EXPECT_EQ(   stx.txIndex,     UINT16_MAX);
    EXPECT_EQ(   stx.numTxOut,    origTx.getNumTxOut());
    EXPECT_EQ(   stx.numBytes,    origTx.getSize());
    EXPECT_EQ(   stx.fragBytes,   370ULL);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(StoredBlockObjTest, STxUnserDBValue_Truncated)
+{
+   /*
+   Full tx db value (flags, hash, tx) that announces 1 txout but ends
+   right after the txout count. The value is read from a larger buffer:
+   the parser has to stop at the end of the value, not run into the
+   bytes that follow it.
+   */
+   BinaryData dbVal = READHEX(
+      "97024400"
+      "0000000000000000000000000000000000000000000000000000000000000000"
+      "01000000"
+      "01"
+      "1111111111111111111111111111111111111111111111111111111111111111"
+      "00000000"
+      "00"
+      "ffffffff"
+      "01");
+
+   BinaryData buffer = dbVal;
+   buffer.append(READHEX(
+      "0000000000000000000000000000000000000000000000000000000000000000"
+      "0000000000000000000000000000000000000000000000000000000000000000"));
+
+   StoredTx stx;
+   EXPECT_THROW(
+      stx.unserializeDBValue(BinaryDataRef(buffer.getPtr(), dbVal.getSize())),
+      BtcUtils::BlockDeserializingException);
+   EXPECT_FALSE(stx.isInitialized());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3090,62 +3328,15 @@ TEST_F(StoredBlockObjTest, STxOutSerDBValue_1)
 {
    StoredTxOut stxo0;
    stxo0.unserialize(rawTxOut0_);
-
    stxo0.txVersion = 1;
-   stxo0.spentness = SPENTNESS::UNSPENT;
-
-   //   0123   45    67   0  123 4567 
-   //  |----| |--|  |--| |-|
-   //   DBVer TxVer Spnt  CB
-   //
-   // For this example:  DBVer=0, TxVer=1, TxSer=FRAGGED[1]
-   //   0000   01    00   0  --- ----
    EXPECT_EQ(serializeDBValue(stxo0),
-      READHEX("1400") + rawTxOut0_);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxOutSerDBValue_2)
-{
-   StoredTxOut stxo0;
-   stxo0.unserialize(rawTxOut0_);
-   stxo0.txVersion = 1;
-   stxo0.spentness = SPENTNESS::UNSPENT;
-
-   // Test a spent TxOut
-   //   0000   01    01   0  --- ----
-   BinaryData spentStr = DBUtils::getBlkDataKeyNoPrefix( 100000, 1, 127, 15);
-   stxo0.spentness = SPENTNESS::SPENT;
-   stxo0.spentByTxInKey = spentStr;
-   EXPECT_EQ(
-      serializeDBValue(stxo0),
-      READHEX("1500")+rawTxOut0_+spentStr
-   );
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxOutSerDBValue_3)
-{
-   StoredTxOut stxo0;
-   stxo0.unserialize(rawTxOut0_);
-   stxo0.txVersion = 1;
-   stxo0.isCoinbase = true;
-
-   // Test a spent TxOut but in lite mode where we don't record spentness
-   //   0000   01    01   1  --- ----
-   BinaryData spentStr = DBUtils::getBlkDataKeyNoPrefix( 100000, 1, 127, 15);
-   stxo0.spentness = SPENTNESS::SPENT;
-   stxo0.spentByTxInKey = spentStr;
-   EXPECT_EQ(
-      serializeDBValue(stxo0),
-      READHEX("1580") + rawTxOut0_ + spentStr
-   );
+      READHEX("97024000") + rawTxOut0_);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(StoredBlockObjTest, STxOutUnserDBValue_1)
 {
-   BinaryData input = READHEX( "0400ac4c8bd5000000001976a9148dce8946f1c7763b"
+   BinaryData input = READHEX( "97024000ac4c8bd5000000001976a9148dce8946f1c7763b"
       "b60ea5cf16ef514cbed0633b88ac");
    StoredTxOut stxo;
    stxo.unserializeDBValue(input);
@@ -3153,79 +3344,41 @@ TEST_F(StoredBlockObjTest, STxOutUnserDBValue_1)
    EXPECT_TRUE( stxo.isInitialized());
    EXPECT_EQ(   stxo.txVersion, 1ULL);
    EXPECT_EQ(   stxo.dataCopy, rawTxOut0_);
-   EXPECT_EQ(   stxo.blockHeight, UINT32_MAX);
    EXPECT_EQ(   stxo.txIndex, UINT16_MAX);
    EXPECT_EQ(   stxo.txOutIndex, UINT16_MAX);
-   EXPECT_EQ(   stxo.spentness, SPENTNESS::UNSPENT);
-   EXPECT_EQ(   stxo.spentByTxInKey.getSize(), 0ULL);
    EXPECT_FALSE(stxo.isCoinbase);
-   EXPECT_EQ(   stxo.unserArmVer, 0ULL);
+   EXPECT_EQ(   stxo.unserArmVer, 0x9702);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(StoredBlockObjTest, STxOutUnserDBValue_2)
 {
-   BinaryData input = READHEX("0500ac4c8bd5000000001976a9148dce8946f1c7763b"
+   BinaryData input = READHEX("9702a000ac4c8bd5000000001976a9148dce8946f1c7763b"
       "b60ea5cf16ef514cbed0633b88ac01a086017f000f00");
    StoredTxOut stxo;
    stxo.unserializeDBValue(input);
 
    EXPECT_TRUE( stxo.isInitialized());
-   EXPECT_EQ(   stxo.txVersion, 1ULL);
+   EXPECT_EQ(   stxo.txVersion, 2ULL);
    EXPECT_EQ(   stxo.dataCopy, rawTxOut0_);
-   EXPECT_EQ(   stxo.blockHeight, UINT32_MAX);
    EXPECT_EQ(   stxo.txIndex, UINT16_MAX);
    EXPECT_EQ(   stxo.txOutIndex, UINT16_MAX);
-   EXPECT_EQ(   stxo.spentness, SPENTNESS::SPENT);
-   EXPECT_FALSE(stxo.isCoinbase);
-   EXPECT_EQ(   stxo.spentByTxInKey, READHEX("01a086017f000f00"));
-   EXPECT_EQ(   stxo.unserArmVer, 0ULL);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, STxOutUnserDBValue_3)
-{
-   BinaryData input = READHEX("0680ac4c8bd5000000001976a9148dce8946f1c7763b"
-      "b60ea5cf16ef514cbed0633b88ac");
-   StoredTxOut stxo;
-   stxo.unserializeDBValue(input);
-
-   EXPECT_TRUE( stxo.isInitialized());
-   EXPECT_EQ(   stxo.txVersion, 1ULL);
-   EXPECT_EQ(   stxo.dataCopy, rawTxOut0_);
-   EXPECT_EQ(   stxo.blockHeight, UINT32_MAX);
-   EXPECT_EQ(   stxo.txIndex, UINT16_MAX);
-   EXPECT_EQ(   stxo.txOutIndex, UINT16_MAX);
-   EXPECT_EQ(   stxo.spentness, SPENTNESS::SPENTUNK);
-   EXPECT_TRUE( stxo.isCoinbase);
-   EXPECT_EQ(   stxo.spentByTxInKey.getSize(), 0ULL);
-   EXPECT_EQ(   stxo.unserArmVer, 0ULL);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-TEST_F(StoredBlockObjTest, SHeaderFullBlock)
-{
-   // I'll make this more robust later... kind of tired of writing tests...
-   StoredHeader sbh;
-   sbh.unserializeFullBlock(rawBlock_.getRef());
-
-   BinaryWriter bw;
-   sbh.serializeFullBlock(bw);
-
-   EXPECT_EQ(bw.getDataRef(), rawBlock_.getRef());
+   EXPECT_TRUE(stxo.isCoinbase);
+   EXPECT_EQ(   stxo.unserArmVer, 0x9702);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 class LMDBTest : public ::testing::Test
 {
 protected:
-   virtual void SetUp()
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
       FileUtils::createDirectory(homedir_ / "databases");
 
       zeros_ = READHEX("00000000");
+      Config::reset();
       Config::parseArgs({
          "--datadir=./fakehomedir",
          "--offline" },
@@ -3420,7 +3573,7 @@ protected:
    }
 
    /////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       // This seem to be the best way to remove a dir tree in C++ (in Linux)
       iface_->closeDatabases();
@@ -3429,8 +3582,6 @@ protected:
 
       FileUtils::removeDirectory(homedir_);
       Armory::Config::reset();
-
-      CLEANUP_ALL_TIMERS();
    }
 
    /////
@@ -3470,24 +3621,23 @@ protected:
    }
 
    /////
-   bool compareKVListRange(uint32_t startH, uint32_t endplus1H,
-                           uint32_t startB, uint32_t endplus1B,
-                           DB_SELECT db2 = DB_SELECT::TXOUTS)
+   bool compareKVListRange(
+      uint32_t startH, uint32_t endplus1H,
+      uint32_t startB, uint32_t endplus1B,
+      DB_SELECT db2 = DB_SELECT::TXOUTS)
    {
       KVLIST fromDB = iface_->getAllDatabaseEntries(DB_SELECT::HEADERS);
 
-      if(fromDB.size() < endplus1H || expectOutH_.size() < endplus1H)
-      {
+      if (fromDB.size() < endplus1H || expectOutH_.size() < endplus1H) {
          LOGERR << "Headers DB not the correct size";
          LOGERR << "DB  size:  " << (int)fromDB.size();
          LOGERR << "Expected:  " << (int)expectOutH_.size();
          return false;
       }
 
-      for(uint32_t i=startH; i<endplus1H; i++)
-         if(fromDB[i].first  != expectOutH_[i].first || 
-            fromDB[i].second != expectOutH_[i].second)
-      {
+      for (uint32_t i=startH; i<endplus1H; i++)
+         if (fromDB[i].first  != expectOutH_[i].first ||
+            fromDB[i].second != expectOutH_[i].second) {
          LOGERR << "Mismatch of DB keys/values: " << i;
          LOGERR << "KEYS: ";
          LOGERR << "   Database:   " << fromDB[i].first.toHexStr();
@@ -3499,18 +3649,16 @@ protected:
       }
 
       fromDB = iface_->getAllDatabaseEntries(db2);
-      if(fromDB.size() < endplus1B || expectOutB_.size() < endplus1B)
-      {
-         LOGERR << "BLKDATA DB not the correct size";
+      if (fromDB.size() < endplus1B || expectOutB_.size() < endplus1B) {
+         LOGERR << "TXOUTS DB not the correct size";
          LOGERR << "DB  size:  " << (int)fromDB.size();
          LOGERR << "Expected:  " << (int)expectOutB_.size();
          return false;
       }
 
-      for(uint32_t i=startB; i<endplus1B; i++)
-         if(fromDB[i].first  != expectOutB_[i].first || 
-            fromDB[i].second != expectOutB_[i].second)
-      {
+      for (uint32_t i=startB; i<endplus1B; i++)
+         if (fromDB[i].first  != expectOutB_[i].first ||
+            fromDB[i].second != expectOutB_[i].second) {
          LOGERR << "Mismatch of DB keys/values: " << i;
          LOGERR << "KEYS: ";
          LOGERR << "   Database:   " << fromDB[i].first.toHexStr();
@@ -3522,21 +3670,6 @@ protected:
       }
 
       return true;
-   }
-
-   /////
-   bool standardOpenDBs(void)
-   {
-      iface_->openDatabases();
-      auto tx = iface_->beginTransaction(DB_SELECT::HEADERS, LMDB::Mode::ReadWrite);
-
-      BinaryData DBINFO = StoredDBInfo().getDBKey();
-      BinaryData flags = READHEX("95021000");
-      BinaryData val0 = magic_ + flags + zeros_ + zeros_ + BtcUtils::EmptyHash;
-      addOutPairH(DBINFO, val0);
-      addOutPairB(DBINFO, val0);
-
-      return iface_->databasesAreOpen();
    }
 
    LMDBBlockDatabase* iface_;
@@ -3564,72 +3697,50 @@ protected:
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(LMDBTest, OpenClose)
 {
+   //db version | db mode
+   BinaryData flags = READHEX("02970000" "0200");
+   BinaryData ff = READHEX("ffffffffffffffff");
+
    iface_->openDatabases();
    ASSERT_TRUE(iface_->databasesAreOpen());
 
    auto topHash = DBTestUtils::getTopBlockHash(iface_, DB_SELECT::HEADERS);
    EXPECT_FALSE(topHash.valid());
 
-   KVLIST HList = iface_->getAllDatabaseEntries(DB_SELECT::HEADERS);
-   KVLIST BList = iface_->getAllDatabaseEntries(DB_SELECT::TXOUTS);
-
-   // 0123 4567 0123 4567
-   // 0000 0010 0001 ---- ---- ---- ---- ----
-   BinaryData flags = READHEX("97011000");
-   BinaryData ff = READHEX("ffffffffffffffff");
-
-   for (uint32_t i=0; i<HList.size(); i++) {
-      EXPECT_EQ(HList[i].first,  READHEX("000000"));
-      EXPECT_EQ(BList[i].second, magic_ + flags + zeros_ + zeros_ +
-         BtcUtils::EmptyHash + BtcUtils::EmptyHash + ff);
-   }
-
-   for (uint32_t i=0; i<BList.size(); i++) {
-      EXPECT_EQ(HList[i].first,  READHEX("000000"));
-      EXPECT_EQ(BList[i].second, magic_ + flags + zeros_ + zeros_ +
-         BtcUtils::EmptyHash + BtcUtils::EmptyHash + ff);
-   }
+   KVLIST hList = iface_->getAllDatabaseEntries(DB_SELECT::HEADERS);
+   ASSERT_EQ(hList.size(), 1);
+   EXPECT_EQ(hList[0].first,  READHEX("ffffffff"));
+   EXPECT_EQ(hList[0].second, flags + magic_ +
+      BtcUtils::EmptyHash + BtcUtils::EmptyHash + ff);
    iface_->closeDatabases();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(LMDBTest, OpenCloseOpenNominal)
 {
-   // 0123 4567 0123 4567
-   // 0000 0010 0001 ---- ---- ---- ---- ----
-   BinaryData flags = READHEX("97011000");
+   BinaryData flags = READHEX("02970000" "0200");
    BinaryData ff = READHEX("ffffffffffffffff");
 
    iface_->openDatabases();
    iface_->closeDatabases();
    iface_->openDatabases();
-
    ASSERT_TRUE(iface_->databasesAreOpen());
 
-   KVLIST HList = iface_->getAllDatabaseEntries(DB_SELECT::HEADERS);
-   KVLIST BList = iface_->getAllDatabaseEntries(DB_SELECT::TXOUTS);
+   auto topHash = DBTestUtils::getTopBlockHash(iface_, DB_SELECT::HEADERS);
+   EXPECT_FALSE(topHash.valid());
 
-   for(uint32_t i=0; i<HList.size(); i++)
-   {
-      EXPECT_EQ(HList[i].first,  READHEX("000000"));
-      EXPECT_EQ(BList[i].second, magic_ + flags + zeros_ + zeros_ +
-         BtcUtils::EmptyHash + BtcUtils::EmptyHash + ff);
-   }
-
-   for(uint32_t i=0; i<BList.size(); i++)
-   {
-      EXPECT_EQ(HList[i].first,  READHEX("000000"));
-      EXPECT_EQ(BList[i].second, magic_ + flags + zeros_ + zeros_ +
-         BtcUtils::EmptyHash + BtcUtils::EmptyHash + ff);
-   }
-
+   KVLIST hList = iface_->getAllDatabaseEntries(DB_SELECT::HEADERS);
+   ASSERT_EQ(hList.size(), 1);
+   EXPECT_EQ(hList[0].first,  READHEX("ffffffff"));
+   EXPECT_EQ(hList[0].second, flags + magic_ +
+      BtcUtils::EmptyHash + BtcUtils::EmptyHash + ff);
    iface_->closeDatabases();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(LMDBTest, PutGetDelete)
 {
-   BinaryData flags = READHEX("97011000");
+   BinaryData flags = READHEX("02970000" "0200");
    BinaryData ff = READHEX("ffffffffffffffff");
 
    iface_->openDatabases();
@@ -3645,9 +3756,9 @@ TEST_F(LMDBTest, PutGetDelete)
    };
 
    auto TXDATA = DbPrefix::TXDATA;
-   BinaryData DBINFO = StoredDBInfo().getDBKey();
+   BinaryData DBINFO = StoredDBInfo().getDBKey(0xffff);
    BinaryData PREFIX = WRITE_UINT8_BE((uint8_t)TXDATA);
-   BinaryData val0 = magic_ + flags + zeros_ + zeros_ +
+   BinaryData val0 = flags + magic_ +
       BtcUtils::EmptyHash + BtcUtils::EmptyHash + ff;
 
    BinaryData commonValue = READHEX("abcd1234");
@@ -3656,24 +3767,21 @@ TEST_F(LMDBTest, PutGetDelete)
    BinaryData nothing = READHEX("0000");
 
    addOutPairH(DBINFO, val0);
-
-   addOutPairB(DBINFO, val0);
-   addOutPairB(keyAB, commonValue);
-   addOutPairB(PREFIX + keyAB, commonValue);
-
-   ASSERT_TRUE( compareKVListRange(0,1, 0,1));
+   ASSERT_TRUE(compareKVListRange(0,1, 0,0));
 
    txH->insert(LMDB::DataRef{keyAB.getSize(), keyAB.getPtr()}, commonValueRef);
-   ASSERT_TRUE( compareKVListRange(0,1, 0,2));
+   addOutPairB(keyAB, commonValue);
+   ASSERT_TRUE(compareKVListRange(0,1, 0,1));
 
    auto keyPrefix = PREFIX + keyAB;
    txH->insert(LMDB::DataRef{keyPrefix.getSize(), keyPrefix.getPtr()}, commonValueRef);
-   ASSERT_TRUE( compareKVListRange(0,1, 0,3));
+   addOutPairB(PREFIX + keyAB, commonValue);
+   ASSERT_TRUE( compareKVListRange(0,1, 0,2));
 
    // Now test a bunch of get* methods
    ASSERT_EQ(getDBVal(PREFIX + keyAB), commonValue);
-   ASSERT_EQ(getDBVal(PREFIX + nothing), val0);
-   ASSERT_EQ(getDBVal(DBINFO), val0);
+   ASSERT_TRUE(getDBVal(PREFIX + nothing).empty());
+   ASSERT_TRUE(getDBVal(DBINFO).empty());
    ASSERT_EQ(getDBVal(PREFIX + keyAB), commonValue);
    ASSERT_EQ(getDBVal(keyAB), commonValue);
 
@@ -3847,7 +3955,7 @@ class TestCryptoECDSA : public ::testing::Test
 {
 protected:
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp(void)
+   void SetUp() override
    {
       verifyX = SecureBinaryData{READHEX("39a36013301597daef41fbe593a02cc513d0b55527ec2df1050e2e8ff49c85c2")};
       verifyY = SecureBinaryData{READHEX("3cbe7ded0e7ce6a594896b8f62888fdbc5c8821305e2ea42bf01e37300116281")};
@@ -3878,13 +3986,11 @@ protected:
       compPointPrv2 = SecureBinaryData{READHEX("00e8f32e723decf4051aefac8e2c93c9c5b214313817cdb01a1494b917c8436b35")};
       compPointPub2 = SecureBinaryData{READHEX("0339a36013301597daef41fbe593a02cc513d0b55527ec2df1050e2e8ff49c85c2")};
       uncompPointPub2 = SecureBinaryData{READHEX("0439a36013301597daef41fbe593a02cc513d0b55527ec2df1050e2e8ff49c85c23cbe7ded0e7ce6a594896b8f62888fdbc5c8821305e2ea42bf01e37300116281")};
-
-      LOGDISABLESTDOUT();
    }
 
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       CLEANUP_ALL_TIMERS();
    }
@@ -3937,13 +4043,109 @@ TEST_F(TestCryptoECDSA, VerifyPubKeyValidity)
    EXPECT_TRUE(Cryptography::ECDSA::verifyPublicKeyValid(uncompPointPub2));
 }
 
+// Anything that isn't 33 or 65 bytes isn't a public key. Script data gets to
+// verifyPublicKeyValid from op_checksig, it used to be copied whole into a
+// 65 byte buffer.
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(TestCryptoECDSA, VerifyPubKeyValidity_WrongSize)
+{
+   for (size_t size : {200, 72, 66, 64, 34, 32, 1, 0}) {
+      BinaryData pubkey;
+      pubkey.resize(size);
+      if (size > 0) {
+         memset(pubkey.getPtr(), 0x41, size);
+         pubkey.getPtr()[0] = size > 33 ? 0x04 : 0x02;
+      }
+      EXPECT_FALSE(Cryptography::ECDSA::verifyPublicKeyValid(pubkey))
+         << "pubkey size " << size;
+   }
+
+   //a valid key with a trailing byte
+   BinaryData longKey(uncompPointPub1.getPtr(), uncompPointPub1.getSize());
+   longKey.append(0x00);
+   EXPECT_FALSE(Cryptography::ECDSA::verifyPublicKeyValid(longKey));
+}
+
+// verifyData made the same copy of the key it was given.
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(TestCryptoECDSA, VerifyData_WrongSizePubKey)
+{
+   SecureBinaryData privKey{READHEX(
+      "1111111111111111111111111111111111111111111111111111111111111111")};
+   auto pubKey = Cryptography::ECDSA::computePublicKey(
+      privKey.getRef(), true);
+   BinaryData msg = READHEX("0102030405060708");
+   BinaryData sig = Cryptography::ECDSA::signData(msg, privKey);
+   EXPECT_TRUE(Cryptography::ECDSA::verifyData(msg, sig, pubKey));
+
+   for (size_t size : {200, 72, 66, 34, 32, 0}) {
+      BinaryData pubkey(pubKey.getPtr(), std::min(size, pubKey.getSize()));
+      while (pubkey.getSize() < size) {
+         pubkey.append(0x41);
+      }
+      EXPECT_FALSE(Cryptography::ECDSA::verifyData(msg, sig, pubkey))
+         << "pubkey size " << size;
+   }
+}
+
+// The same through the script interpreter: a tx spending an output whose
+// script hands a 100 byte "pubkey" to OP_CHECKSIG or OP_CHECKMULTISIG.
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(TestCryptoECDSA, VerifyPubKeyValidity_FromScript)
+{
+   auto prevHash = READHEX(
+      "2222222222222222222222222222222222222222222222222222222222222222");
+   std::string bigPubKeyPush = "4c64" "04";
+   for (unsigned i = 0; i < 99; i++) {
+      bigPubKeyPush += "41";
+   }
+   //a 66 byte push that passes for a signature with SIGHASH_ALL
+   std::string sigPush = "42";
+   for (unsigned i = 0; i < 65; i++) {
+      sigPush += "30";
+   }
+   sigPush += "01";
+
+   auto verify = [&prevHash](const BinaryData& utxoScript,
+      const BinaryData& scriptSig)->bool
+   {
+      BinaryWriter rawTx;
+      rawTx.put_uint32_t(1);
+      rawTx.put_var_int(1);
+      rawTx.put_BinaryData(prevHash);
+      rawTx.put_uint32_t(0);
+      rawTx.put_var_int(scriptSig.getSize());
+      rawTx.put_BinaryData(scriptSig);
+      rawTx.put_uint32_t(UINT32_MAX);
+      auto outputScript = READHEX(
+         "00145555555555555555555555555555555555555555");
+      rawTx.put_var_int(1);
+      rawTx.put_uint64_t(1000);
+      rawTx.put_var_int(outputScript.getSize());
+      rawTx.put_BinaryData(outputScript);
+      rawTx.put_uint32_t(0);
+
+      std::map<BinaryData, std::map<unsigned, UTXO>> utxoMap;
+      utxoMap[prevHash][0] = UTXO(100000, 0, 0, 0, prevHash, utxoScript);
+      return Signing::Signer::verify(
+         rawTx.getData(), utxoMap, 0, true).isValid();
+   };
+
+   //<sig> | <100 byte pubkey> OP_CHECKSIG
+   EXPECT_FALSE(verify(READHEX(bigPubKeyPush + "ac"), READHEX(sigPush)));
+
+   //OP_0 | OP_1 <100 byte pubkey> OP_1 OP_CHECKMULTISIG
+   EXPECT_FALSE(verify(READHEX("51" + bigPubKeyPush + "51ae"), READHEX("00")));
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
+#if 0
 class TestTxHashFilters : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {
       homedir_ = std::filesystem::path("./fakehomedir");
       FileUtils::removeDirectory(homedir_);
@@ -3958,7 +4160,7 @@ protected:
       iface_ = new LMDBBlockDatabase({});
    }
 
-   virtual void TearDown(void)
+   void TearDown() override
    {
       iface_->closeDatabases();
       delete iface_;
@@ -3970,7 +4172,7 @@ protected:
       CLEANUP_ALL_TIMERS();
    }
 
-   bool standardOpenDBs(void)
+   bool standardOpenDBs()
    {
       iface_->openDatabases();
       return iface_->databasesAreOpen();
@@ -4427,36 +4629,75 @@ TEST_F(TestTxHashFilters, DISABLED_FilterALot)
       search(hashes100, TxFilterPoolMode::Auto);
    }
 }
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 class KdfTests : public ::testing::Test
 {
 protected:
-   virtual void SetUp(void)
+   void SetUp() override
    {}
 };
+
+namespace {
+   //salt of the known answer vectors: 0x00..0x1f
+   SecureBinaryData katSalt()
+   {
+      SecureBinaryData salt(32);
+      for (unsigned i=0; i<32; i++) {
+         salt.getPtr()[i] = (uint8_t)i;
+      }
+      return salt;
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(KdfTests, Romix_KnownAnswer)
+{
+   /*
+   Vectors computed by an independent implementation of KdfRomix (python
+   hashlib), salt 0x00..0x1f, key "0123456789AB". The output depends on
+   every lookup, so this proves the whole table is built and walked, and
+   that iterations chain. Like KdfRomix, the vectors read the lookup index
+   as a little-endian uint32.
+   */
+   auto key = SecureBinaryData::fromString("0123456789AB");
+   auto salt = katSalt();
+
+   EXPECT_EQ(Wallets::Encryption::KeyDerivationFunction_Romix(
+      1, 1024, salt).deriveKey(key).toHexStr(),
+      "7eb513cb5451770e1da8b40b2785ad085920b8a3455ba59d44521700edf7c7e1");
+   EXPECT_EQ(Wallets::Encryption::KeyDerivationFunction_Romix(
+      2, 1024 * 1024, salt).deriveKey(key).toHexStr(),
+      "cd9c785dc9c6617b3cf6bd73e59c98d1e1bda9373fb14398a80cc0632d839c67");
+   EXPECT_EQ(Wallets::Encryption::KeyDerivationFunction_Romix(
+      1, 8 * 1024 * 1024, salt).deriveKey(key).toHexStr(),
+      "d320f66e4300802b0904cffb67404edfa073ec5d8f7123086c4adc05772a5eac");
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(KdfTests, Romix_TargetTime)
 {
-   auto targetUnlock = 2000ms;
+   const auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
+
+   //0 iterations Romix params is an infraction
+   EXPECT_THROW(Wallets::Encryption::KdfRomix::deriveKey(
+      { 1024, 0, Cryptography::PRNG::fortuna.generateRandom(32) }, keyToDerive),
+      std::runtime_error);
+
+   //memReq < DEFAULT_KDF_START_MEMORY_B is an infraction
+   EXPECT_THROW(Wallets::Encryption::KdfRomix::deriveKey(
+      { 1023, 10, Cryptography::PRNG::fortuna.generateRandom(32) }, keyToDerive),
+      std::runtime_error);
 
    //create a KDF object
+   auto targetUnlock = 2000ms;
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom(targetUnlock, 0);
    EXPECT_GE(kdfRom.memTarget(), 8092);
 
-   //derive key with it, check it takes over 2sec
-   auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
-   {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = chrono::duration_cast<chrono::milliseconds>(end - start);
-      EXPECT_GE(diff.count(), targetUnlock.count());
-      EXPECT_LE(diff.count(), targetUnlock.count() + 1000);
-   }
+   //derive key with it, check it meets the 2sec target
+   auto derivedKey = TestUtils::checkKdfTarget(
+      kdfRom, targetUnlock, keyToDerive);
    kdfRom.prettyPrint();
 
    //deser kdf object into a copy, check it load correctly
@@ -4467,17 +4708,8 @@ TEST_F(KdfTests, Romix_TargetTime)
    ASSERT_NE(kdfRom2, nullptr);
    EXPECT_TRUE(kdfRom.isSame(kdfRom2.get()));
 
-   //derive key with kdf copy, check it takes over 2sec
-   {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom2->deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = chrono::duration_cast<chrono::milliseconds>(end - start);
-      EXPECT_GE(diff.count(), targetUnlock.count());
-      EXPECT_LE(diff.count(), targetUnlock.count() + 1000);
-   }
+   //the copy has the same iterations, memory and salt (isSame), so it
+   //derives the same key at the same cost: no need to time it again
    kdfRom2->prettyPrint();
 
    //create kdf with same params but its own salt
@@ -4487,16 +4719,12 @@ TEST_F(KdfTests, Romix_TargetTime)
       Cryptography::PRNG::generateRandomStrong(32)
    );
 
-   //derive key with 3rd kdf, check it takes over 2sec
+   //derive key with 3rd kdf: same cost by construction, but the salt
+   //has to change the key
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom3.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = chrono::duration_cast<chrono::milliseconds>(end - start);
-      EXPECT_GE(diff.count(), targetUnlock.count());
-      EXPECT_LE(diff.count(), targetUnlock.count() + 1000);
+      auto derivedKey3 = kdfRom3.deriveKey(keyToDerive);
+      EXPECT_NE(derivedKey3, keyToDerive);
+      EXPECT_NE(derivedKey3, derivedKey);
    }
    kdfRom3.prettyPrint();
 }
@@ -4504,63 +4732,49 @@ TEST_F(KdfTests, Romix_TargetTime)
 ////////
 TEST_F(KdfTests, Romix_TargetMemory)
 {
-   //128MB target, no time target
+   //128MB target, no time target: a single pass over 128MB
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom(0ms, 128);
    EXPECT_EQ(kdfRom.memTarget(), 128 * 1024 * 1024);
+   EXPECT_EQ(kdfRom.iterations(), 1U);
 
+   //no time target to hold it to: prove the whole 128MB table is used with
+   //a known answer for these params (see Romix_KnownAnswer)
    auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 2000ms) << diff.count();
+      Wallets::Encryption::KeyDerivationFunction_Romix kat(
+         1, 128 * 1024 * 1024, katSalt());
+      EXPECT_TRUE(kdfRom.isSimilar(&kat));
+      EXPECT_EQ(kat.deriveKey(keyToDerive).toHexStr(),
+         "5ce28a39168e7ac075a8222f73fa9b4d1db6a8d1a201ee7a89d04d1bde772d19");
    }
 
    //4MB target and 2000ms target
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom2(2000ms, 4);
    EXPECT_GE(kdfRom2.memTarget(), 4 * 1024 * 1024);
-
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom2.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 2000ms) << diff.count();
-      EXPECT_LE(diff, 3000ms) << diff.count();
+      SCOPED_TRACE("4MB floor");
+      TestUtils::checkKdfTarget(kdfRom2, 2000ms, keyToDerive);
    }
 
    //16MB target and 2000ms target
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom3(2000ms, 16);
    EXPECT_GE(kdfRom3.memTarget(), 16 * 1024 * 1024);
-
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom3.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 2000ms) << diff.count();
-      EXPECT_LE(diff, 4000ms) << diff.count();
+      SCOPED_TRACE("16MB floor");
+      TestUtils::checkKdfTarget(kdfRom3, 2000ms, keyToDerive);
    }
 
-   //512MB target, no time target
+   //512MB target, no time target: capped at 256MB, a single pass
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom4(0ms, 512);
    EXPECT_EQ(kdfRom4.memTarget(), 256 * 1024 * 1024);
+   EXPECT_EQ(kdfRom4.iterations(), 1U);
 
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom4.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 4000ms) << diff.count();
+      Wallets::Encryption::KeyDerivationFunction_Romix kat(
+         1, 256 * 1024 * 1024, katSalt());
+      EXPECT_TRUE(kdfRom4.isSimilar(&kat));
+      EXPECT_EQ(kat.deriveKey(keyToDerive).toHexStr(),
+         "f38ca1c7230be0e0ae39f30ad6235abf291956bc48f828127681bf3e40ae8834");
    }
 }
 
@@ -4570,10 +4784,10 @@ TEST_F(KdfTests, Romix_TargetMemory)
 class TestPeerKey : public ::testing::Test
 {
 protected:
-   virtual void SetUp()
+   void SetUp() override
    {}
 
-   virtual void TearDown()
+   void TearDown() override
    {}
 };
 
@@ -4626,10 +4840,10 @@ TEST_F(TestPeerKey, HumanReadable)
 class TestJSONCodec : public ::testing::Test
 {
 protected:
-   virtual void SetUp()
+   void SetUp() override
    {}
 
-   virtual void TearDown()
+   void TearDown() override
    {}
 };
 
@@ -4671,6 +4885,302 @@ TEST_F(TestJSONCodec, decode)
    EXPECT_EQ(chain->val, "main");
 }
 
+TEST_F(TestJSONCodec, isResponseValid)
+{
+   //JSON-RPC 2.0 success: no "error" key
+   auto ok20 = JSON::decode(
+      "{\"jsonrpc\":\"2.0\",\"result\":\"00ff\",\"id\":7}");
+   EXPECT_TRUE(ok20.isResponseValid(7));
+   EXPECT_FALSE(ok20.isResponseValid(8));
+
+   //JSON-RPC 1.0 success: "error": null
+   auto ok10 = JSON::decode("{\"result\":\"00ff\",\"error\":null,\"id\":7}");
+   EXPECT_TRUE(ok10.isResponseValid(7));
+
+   //an error object is a failed request, in 2.0 (no "result" key) and in 1.0
+   auto err20 = JSON::decode("{\"jsonrpc\":\"2.0\",\"error\":"
+      "{\"code\":-26,\"message\":\"min relay fee not met\"},\"id\":7}");
+   EXPECT_FALSE(err20.isResponseValid(7));
+
+   auto err10 = JSON::decode("{\"result\":null,\"error\":"
+      "{\"code\":-26,\"message\":\"min relay fee not met\"},\"id\":7}");
+   EXPECT_FALSE(err10.isResponseValid(7));
+
+   //anything but null in "error" is a failure too
+   auto errStr = JSON::decode("{\"result\":null,\"error\":\"x\",\"id\":7}");
+   EXPECT_FALSE(errStr.isResponseValid(7));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+#ifndef _WIN32 //the fake node below uses POSIX sockets
+/*
+A local HTTP server that answers requests the way Bitcoin Core does, so the
+real RPC::Client can be tested without a node. Each request gets its own
+connection, as RPC::Client opens one per call. The reply body is built from
+the request's method and id.
+*/
+class FakeCoreRpc
+{
+public:
+   using ReplyFn = std::function<std::pair<std::string, std::string>(
+      const std::string&, int)>; //(method, id) -> (http status, body)
+
+private:
+   int listenFd_ = -1;
+   uint16_t port_ = 0;
+   std::atomic<bool> stop_{false};
+   std::thread thr_;
+   mutable std::mutex mu_;
+   std::vector<std::string> methods_;
+
+   void serve(int fd, const ReplyFn& reply)
+   {
+      //read the headers, then Content-Length bytes of body
+      std::string data;
+      char buf[4096];
+      size_t bodyStart = std::string::npos;
+      size_t bodyLen = 0;
+      while (true) {
+         auto n = ::recv(fd, buf, sizeof(buf), 0);
+         if (n <= 0) {
+            break;
+         }
+         data.append(buf, n);
+         if (bodyStart == std::string::npos) {
+            auto pos = data.find("\r\n\r\n");
+            if (pos == std::string::npos) {
+               continue;
+            }
+            bodyStart = pos + 4;
+            auto clPos = data.find("Content-Length: ");
+            if (clPos == std::string::npos || clPos > pos) {
+               break;
+            }
+            bodyLen = std::stoul(data.substr(clPos + 16));
+         }
+         if (data.size() >= bodyStart + bodyLen) {
+            break;
+         }
+      }
+
+      int id = 0;
+      std::string method;
+      if (bodyStart != std::string::npos && data.size() >= bodyStart) {
+         auto reqObj = JSON::decode(data.substr(bodyStart, bodyLen));
+         auto idNum = std::dynamic_pointer_cast<JSON::Number>(
+            reqObj.getValForKey("id"sv));
+         if (idNum != nullptr) {
+            id = (int)idNum->val;
+         }
+         auto methodStr = std::dynamic_pointer_cast<JSON::String>(
+            reqObj.getValForKey("method"sv));
+         if (methodStr != nullptr) {
+            method = methodStr->val;
+         }
+      }
+      {
+         std::unique_lock<std::mutex> lock(mu_);
+         methods_.push_back(method);
+      }
+
+      auto [status, body] = reply(method, id);
+      auto msg = std::format(
+         "HTTP/1.1 {}\r\nContent-Type: application/json\r\n"
+         "Content-Length: {}\r\n\r\n{}",
+         status, body.size(), body);
+      ::send(fd, msg.data(), msg.size(), 0);
+      ::close(fd);
+   }
+
+public:
+   FakeCoreRpc(ReplyFn reply)
+   {
+      listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+      sockaddr_in addr{};
+      addr.sin_family = AF_INET;
+      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      addr.sin_port = 0;
+      if (listenFd_ < 0 ||
+         ::bind(listenFd_, (sockaddr*)&addr, sizeof(addr)) != 0 ||
+         ::listen(listenFd_, 8) != 0) {
+         throw std::runtime_error("fake rpc: can't listen");
+      }
+      socklen_t len = sizeof(addr);
+      ::getsockname(listenFd_, (sockaddr*)&addr, &len);
+      port_ = ntohs(addr.sin_port);
+
+      thr_ = std::thread([this, reply]() {
+         while (!stop_.load()) {
+            pollfd pfd{listenFd_, POLLIN, 0};
+            if (::poll(&pfd, 1, 100) <= 0) {
+               continue;
+            }
+            int fd = ::accept(listenFd_, nullptr, nullptr);
+            if (fd < 0) {
+               continue;
+            }
+            try {
+               serve(fd, reply);
+            } catch (const std::exception& e) {
+               //a malformed request fails the test instead of the binary
+               ADD_FAILURE() << "fake rpc: " << e.what();
+               ::close(fd);
+            }
+         }
+      });
+   }
+
+   ~FakeCoreRpc()
+   {
+      stop_.store(true);
+      if (thr_.joinable()) {
+         thr_.join();
+      }
+      if (listenFd_ >= 0) {
+         ::close(listenFd_);
+      }
+   }
+
+   uint16_t port() const { return port_; }
+   std::vector<std::string> methods() const
+   {
+      std::unique_lock<std::mutex> lock(mu_);
+      return methods_;
+   }
+};
+
+static std::string coreError(int id, int code, const std::string& msg)
+{
+   return std::format("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":{},"
+      "\"message\":\"{}\"}},\"id\":{}}}", code, msg, id);
+}
+
+class RpcClientTests : public ::testing::Test
+{
+protected:
+   std::filesystem::path homedir_{"./fakehomedir"};
+
+   void SetUp() override
+   {
+      FileUtils::removeDirectory(homedir_);
+      std::filesystem::create_directory(homedir_);
+   }
+
+   void TearDown() override
+   {
+      Config::reset();
+      FileUtils::removeDirectory(homedir_);
+   }
+
+   std::unique_ptr<Node::Core::RPC::Client> clientFor(const FakeCoreRpc& core)
+   {
+      Config::reset();
+      Config::parseArgs({
+         "--datadir=./fakehomedir",
+         "--offline",
+         std::format("--satoshirpc-port={}", core.port())},
+         Config::ProcessType::DB);
+      return std::make_unique<Node::Core::RPC::Client>("user", "pass");
+   }
+
+   int broadcastThrough(const FakeCoreRpc& core, std::string& verbose)
+   {
+      auto client = clientFor(core);
+      auto rawTx = READHEX("0100000000000000000000");
+      return client->broadcastTx(rawTx.getRef(), verbose);
+   }
+};
+
+TEST_F(RpcClientTests, BroadcastTx_Rejected)
+{
+   //Bitcoin Core 28+ replying to a JSON-RPC 2.0 request
+   {
+      FakeCoreRpc core{[](const std::string&, int id) {
+         return std::make_pair(std::string{"200 OK"},
+            coreError(id, -26, "min relay fee not met, 100 < 141"));
+      }};
+      std::string verbose;
+      auto result = broadcastThrough(core, verbose);
+      EXPECT_EQ(result, (int)ArmoryErrorCodes::ZcBroadcast_VerifyRejected);
+      EXPECT_EQ(verbose, "min relay fee not met, 100 < 141");
+      EXPECT_EQ(core.methods(), std::vector<std::string>{"sendrawtransaction"});
+   }
+
+   //older nodes reply in the JSON-RPC 1.0 shape, with an HTTP error status
+   {
+      FakeCoreRpc core{[](const std::string&, int id) {
+         return std::make_pair(std::string{"500 Internal Server Error"},
+            std::format("{{\"result\":null,\"error\":{{\"code\":-25,"
+               "\"message\":\"bad-txns-inputs-missingorspent\"}},\"id\":{}}}",
+               id));
+      }};
+      std::string verbose;
+      auto result = broadcastThrough(core, verbose);
+      EXPECT_EQ(result, (int)ArmoryErrorCodes::ZcBroadcast_Error);
+      EXPECT_EQ(verbose, "bad-txns-inputs-missingorspent");
+   }
+}
+
+TEST_F(RpcClientTests, BroadcastTx_Accepted)
+{
+   FakeCoreRpc core{[](const std::string&, int id) {
+      return std::make_pair(std::string{"200 OK"},
+         std::format("{{\"jsonrpc\":\"2.0\",\"result\":\"4a5e1e4baab89f3a"
+            "32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b\",\"id\":{}}}",
+            id));
+   }};
+   std::string verbose;
+   auto result = broadcastThrough(core, verbose);
+   EXPECT_EQ(result, (int)ArmoryErrorCodes::Success);
+   EXPECT_TRUE(verbose.empty());
+}
+
+TEST_F(RpcClientTests, BroadcastTx_ErrorWithoutCodeOrMessage)
+{
+   //an error object missing its fields is reported, not dereferenced
+   FakeCoreRpc core{[](const std::string&, int id) {
+      return std::make_pair(std::string{"200 OK"}, std::format(
+         "{{\"jsonrpc\":\"2.0\",\"error\":{{}},\"id\":{}}}", id));
+   }};
+   std::string verbose;
+   auto result = broadcastThrough(core, verbose);
+   EXPECT_EQ(result, (int)ArmoryErrorCodes::RPCFailure_JSON);
+}
+
+TEST_F(RpcClientTests, WaitOnChainSync_NodeStillLoading)
+{
+   /*
+   While Bitcoin Core loads, every call gets error -28. testConnection has to
+   say so, and waitOnChainSync has to keep waiting rather than give up.
+   */
+   FakeCoreRpc core{[](const std::string&, int id) {
+      return std::make_pair(std::string{"200 OK"},
+         coreError(id, -28, "Loading block index..."));
+   }};
+   auto client = clientFor(core);
+   EXPECT_EQ(client->testConnection(), Node::RpcState::Error_28);
+
+   //stop waiting once the node got a couple of retries
+   auto stopThr = std::thread([&client, &core]() {
+      auto deadline = std::chrono::steady_clock::now() + 30s;
+      while (core.methods().size() < 3 &&
+         std::chrono::steady_clock::now() < deadline) {
+         std::this_thread::sleep_for(50ms);
+      }
+      client->disable();
+   });
+   EXPECT_NO_THROW(client->waitOnChainSync([](){}, true));
+   stopThr.join();
+
+   //only connection tests while the node loads, retried
+   auto methods = core.methods();
+   EXPECT_GE(methods.size(), 3U);
+   for (const auto& method : methods) {
+      EXPECT_EQ(method, "getblockcount");
+   }
+}
+#endif
+
 ////////////////////////////////////////////////////////////////////////////////
 class TypesTests : public ::testing::Test
 {};
@@ -4679,6 +5189,7 @@ TEST_F(TypesTests, keys)
 {
    auto invalidTxKey = Types::INVALID_TX_KEY;
    ASSERT_FALSE(Types::isTxKeyValid(invalidTxKey));
+   ASSERT_FALSE(Types::isThisAZCKey(invalidTxKey));
 
    auto invalidTxIOKey = Types::INVALID_TXIO_KEY;
    ASSERT_FALSE(Types::isTxIOKeyValid(invalidTxIOKey));
@@ -4735,6 +5246,35 @@ TEST_F(TypesTests, keys)
    EXPECT_TRUE(Types::isThisAZCKey(zctxkey));
    EXPECT_EQ(Types::getZcIdFromTxKey(zctxkey), zcId1);
 
+   Types::UnpooledId unpooledId1 = 50;
+   auto unpooledKey = Types::constructUnpooledKey(unpooledId1);
+   ASSERT_TRUE(Types::isTxKeyValid(unpooledKey));
+   EXPECT_EQ(Types::getUnpooledIdFromTxKey(unpooledKey), unpooledId1);
+   EXPECT_TRUE(Types::isThisAnUnpooledKey(unpooledKey));
+   EXPECT_FALSE(Types::isThisAZCKey(unpooledKey));
+   EXPECT_FALSE(Types::isThisATxIOKey(unpooledKey));
+   EXPECT_FALSE(Types::isThisAnUnpooledKey(invalidTxKey));
+   EXPECT_FALSE(Types::isThisAnUnpooledKey(txKey));
+   EXPECT_FALSE(Types::isThisAnUnpooledKey(zcKey));
+   EXPECT_FALSE(Types::isThisAnUnpooledKey(txIOKey));
+   EXPECT_FALSE(Types::isThisAnUnpooledKey(zcTxIOKey));
+   EXPECT_NE(unpooledKey, Types::constructZCKey(unpooledId1));
+
+   //unpooled keys sort by id in byte order
+   auto unpooledKey2 = Types::constructUnpooledKey(unpooledId1 + 1);
+   auto unpooledKey3 = Types::constructUnpooledKey(0x01000000);
+   EXPECT_LT(std::memcmp(&unpooledKey, &unpooledKey2, 8), 0);
+   EXPECT_LT(std::memcmp(&unpooledKey2, &unpooledKey3, 8), 0);
+
+   //the full id range stays valid and unpooled
+   for (Types::UnpooledId id : {0U, 1U, 0xFFFFU, UINT32_MAX}) {
+      auto key = Types::constructUnpooledKey(id);
+      EXPECT_TRUE(Types::isTxKeyValid(key));
+      EXPECT_TRUE(Types::isThisAnUnpooledKey(key));
+      EXPECT_FALSE(Types::isThisAZCKey(key));
+      EXPECT_EQ(Types::getUnpooledIdFromTxKey(key), id);
+   }
+
    Types::ScrAddrId scrAddrId1 = 100;
    Types::ScrAddrId scrAddrId2 = 200;
    auto scrAddrKey1 = Types::constructScrAddrKey(scrAddrId1, blockId1);
@@ -4746,6 +5286,611 @@ TEST_F(TypesTests, keys)
    EXPECT_EQ(Types::getScrAddrIdFromScrAddrKey(scrAddrKey2), scrAddrId2);
    EXPECT_EQ(Types::getBlockIDFromScrAddrKey(scrAddrKey1), blockId1);
    EXPECT_EQ(Types::getBlockIDFromScrAddrKey(scrAddrKey3), blockId2);
+}
+
+#ifndef _WIN32
+////////////////////////////////////////////////////////////////////////////////
+TEST(FileUtilsTests, UserHomePath_NoHome)
+{
+   /*
+   The default paths are built from HOME. Without it, or with it empty,
+   getUserHomePath falls back on the user's home folder from the password
+   database instead of building a path from a null pointer (or a relative
+   one from an empty string)
+   */
+   std::string home;
+   auto homePtr = std::getenv("HOME");
+   ASSERT_NE(homePtr, nullptr);
+   home = homePtr;
+
+   auto pw = getpwuid(getuid());
+   if (pw == nullptr || pw->pw_dir == nullptr) {
+      GTEST_SKIP() << "no password database entry for this user";
+   }
+   std::filesystem::path pwHome{pw->pw_dir};
+   ASSERT_TRUE(pwHome.is_absolute());
+
+   //put HOME back whatever happens below
+   struct RestoreHome {
+      const std::string& value;
+      ~RestoreHome() { setenv("HOME", value.c_str(), 1); }
+   } restoreHome{home};
+
+   unsetenv("HOME");
+   EXPECT_EQ(FileUtils::getUserHomePath(), pwHome);
+
+   setenv("HOME", "", 1);
+   EXPECT_EQ(FileUtils::getUserHomePath(), pwHome);
+
+   setenv("HOME", home.c_str(), 1);
+   EXPECT_EQ(FileUtils::getUserHomePath(), std::filesystem::path{home});
+}
+#endif
+
+////////////////////////////////////////////////////////////////////////////////
+TEST(FileCopyTests, XorPartialChunk)
+{
+   /*
+   FileCopy::xorMe works on whole 8-byte chunks. The file length is not a
+   multiple of 8, so the last chunk is a partial one. ASan builds that
+   annotate std::vector (libc++, or libstdc++ with _GLIBCXX_SANITIZE_VECTOR)
+   abort here if the xor reaches past the vector's size().
+   */
+   std::filesystem::path dir{"./filecopytest"};
+   FileUtils::removeDirectory(dir);
+   FileUtils::createDirectory(dir);
+   auto path = dir / "data.bin";
+
+   std::vector<uint8_t> raw(21);
+   for (size_t i = 0; i < raw.size(); i++) {
+      raw[i] = uint8_t(i * 37 + 11);
+   }
+   {
+      std::ofstream file{path, std::ios::out | std::ios::binary};
+      file.write((const char*)raw.data(), raw.size());
+   }
+
+   //the key is aligned to the start of the file: file byte at position
+   //pos is xored with key byte (pos % 8), whatever the copy's offset
+   const uint64_t xorKey = 0x8877665544332211ULL;
+   for (size_t offset : {0, 3, 8, 13, 20}) {
+      FileUtils::FileCopy fileCopy{path, offset};
+      ASSERT_TRUE(fileCopy.isValid());
+      ASSERT_EQ(fileCopy.size(), raw.size() - offset);
+
+      fileCopy.xorMe(xorKey);
+      for (size_t i = 0; i < fileCopy.size(); i++) {
+         auto pos = offset + i;
+         uint8_t keyByte = (xorKey >> ((pos % 8) * 8)) & 0xFF;
+         EXPECT_EQ(int(fileCopy.ptr()[i]), int(raw[pos] ^ keyByte))
+            << "offset " << offset << ", byte " << i;
+      }
+   }
+
+   FileUtils::removeDirectory(dir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+class WebSocketMessageTests : public ::testing::Test
+{
+protected:
+   void SetUp() override
+   {
+      startupBIP151CTX();
+      startupBIP150CTX(4);
+   }
+
+   //serialized packets start with LWS_PRE bytes of room for lws, which
+   //are not sent over the wire
+   static BinaryData toWire(const BinaryData& packet)
+   {
+      return packet.getSliceCopy(LWS_PRE, packet.getSize() - LWS_PRE);
+   }
+
+   /*
+   packet header for fragments and segments:
+     uint32_t size, uint32_t msg id, uint32_t packet id or count,
+     uint8_t type, 3 bytes of padding
+   */
+   static BinaryData makePacket(uint32_t msgId, uint32_t idOrCount,
+      ArmoryAEAD::BIP151_PayloadType type, const BinaryDataRef& body)
+   {
+      BinaryWriter bw;
+      bw.put_uint32_t(body.getSize() + 12);
+      bw.put_uint32_t(msgId);
+      bw.put_uint32_t(idOrCount);
+      bw.put_uint8_t((uint8_t)type);
+      bw.put_uint8_t(0);
+      bw.put_uint16_t(0);
+      bw.put_BinaryDataRef(body);
+      return bw.getData();
+   }
+};
+
+////
+TEST_F(WebSocketMessageTests, ReadPacketType_ShortPacket)
+{
+   //a packet needs 4 bytes of size and 1 byte of type to carry a type
+   for (unsigned size=0; size<5; size++) {
+      BinaryData packet(std::vector<uint8_t>(size, 0x65));
+      EXPECT_EQ(Network::WebSocketMessagePartial::readPacketType(packet.getRef()),
+         ArmoryAEAD::BIP151_PayloadType::Undefined) << "size: " << size;
+   }
+
+   //an aead packet without an id
+   auto packet = TestUtils::zeroedBytes(5);
+   packet.getPtr()[4] = (uint8_t)ArmoryAEAD::BIP151_PayloadType::Start;
+   EXPECT_EQ(Network::WebSocketMessagePartial::readPacketType(packet.getRef()),
+      ArmoryAEAD::BIP151_PayloadType::Start);
+}
+
+////
+TEST_F(WebSocketMessageTests, ParsePacket_ShortPacket)
+{
+   for (unsigned size=0; size<5; size++) {
+      //zeroed packets: a 4 bytes packet carries a valid size field
+      auto packet = TestUtils::zeroedBytes(size);
+
+      Network::WebSocketMessagePartial msg;
+      EXPECT_FALSE(msg.parsePacket(packet)) << "size: " << size;
+      EXPECT_FALSE(msg.isReady());
+   }
+
+   //an aead packet without an id still parses
+   auto packet = TestUtils::zeroedBytes(5);
+   uint32_t packetSize = 1;
+   memcpy(packet.getPtr(), &packetSize, 4);
+   packet.getPtr()[4] = (uint8_t)ArmoryAEAD::BIP151_PayloadType::Start;
+
+   Network::WebSocketMessagePartial msg;
+   EXPECT_TRUE(msg.parsePacket(packet));
+   EXPECT_TRUE(msg.isReady());
+   EXPECT_EQ(msg.getType(), ArmoryAEAD::BIP151_PayloadType::Start);
+}
+
+////
+TEST_F(WebSocketMessageTests, ParsePacket_TypeMismatch)
+{
+   //an aead packet then a single packet on the same message
+   auto aeadPacket = toWire(Network::WebSocketMessageCodec::serialize(
+      TestUtils::zeroedBytes(32).getRef(), nullptr,
+      ArmoryAEAD::BIP151_PayloadType::EncInit, 0)[0]);
+   auto singlePacket = toWire(Network::WebSocketMessageCodec::serialize(
+      TestUtils::zeroedBytes(32).getRef(), nullptr,
+      ArmoryAEAD::BIP151_PayloadType::SinglePacket, 1)[0]);
+
+   Network::WebSocketMessagePartial msg;
+   ASSERT_TRUE(msg.parsePacket(aeadPacket));
+   EXPECT_FALSE(msg.parsePacket(singlePacket));
+}
+
+////
+TEST_F(WebSocketMessageTests, SegmentedMessage)
+{
+   //a capnp message spread over several segments
+   std::string errStr(1000, 'a');
+   capnp::MallocMessageBuilder message(16, capnp::AllocationStrategy::FIXED_SIZE);
+   auto reply = message.initRoot<Codec::BDV::Reply>();
+   reply.setError(errStr);
+   auto segments = message.getSegmentsForOutput();
+   ASSERT_GT(segments.size(), 1U);
+
+   std::vector<BinaryData> packets;
+   for (uint32_t i=0; i<segments.size(); i++) {
+      BinaryDataRef body(
+         (const uint8_t*)segments[i].begin(),
+         segments[i].size() * sizeof(capnp::word));
+      if (i == 0) {
+         packets.emplace_back(makePacket(10, segments.size(),
+            ArmoryAEAD::BIP151_PayloadType::FirstSegment, body));
+      } else {
+         packets.emplace_back(makePacket(10, i,
+            ArmoryAEAD::BIP151_PayloadType::Segment, body));
+      }
+   }
+
+   //segments can come in any order
+   Network::WebSocketMessagePartial msg;
+   for (auto iter = packets.rbegin(); iter != packets.rend(); ++iter) {
+      EXPECT_FALSE(msg.isReady());
+      ASSERT_TRUE(msg.parsePacket(*iter));
+   }
+   ASSERT_TRUE(msg.isReady());
+
+   auto msgReader = msg.getReader();
+   ASSERT_NE(msgReader, nullptr);
+   auto capnReader = msgReader->getReader();
+   auto readReply = capnReader->getRoot<Codec::BDV::Reply>();
+   EXPECT_EQ(std::string(readReply.getError()), errStr);
+}
+
+////
+TEST_F(WebSocketMessageTests, SegmentedMessage_IdOutOfRange)
+{
+   /*
+   A message announcing 2 segments, carrying segment ids 0 and 5: the
+   segment count matches the announced count, but the segmented reader
+   would write segment 5 past the end of its 2 entries
+   */
+   auto body = TestUtils::zeroedBytes(8);
+   Network::WebSocketMessagePartial msg;
+   auto packet1 = makePacket(10, 2,
+      ArmoryAEAD::BIP151_PayloadType::FirstSegment, body.getRef());
+   auto packet2 = makePacket(10, 5,
+      ArmoryAEAD::BIP151_PayloadType::Segment, body.getRef());
+   ASSERT_TRUE(msg.parsePacket(packet1));
+   ASSERT_TRUE(msg.parsePacket(packet2));
+
+   ASSERT_FALSE(msg.isReady());
+   EXPECT_EQ(msg.getReader(), nullptr);
+}
+
+////
+TEST_F(WebSocketMessageTests, FragmentedMessage_IdOutOfRange)
+{
+   //same with fragments: 2 announced, ids 0 and 3
+   auto body = TestUtils::zeroedBytes(8);
+   Network::WebSocketMessagePartial msg;
+   auto packet1 = makePacket(10, 2,
+      ArmoryAEAD::BIP151_PayloadType::FragmentHeader, body.getRef());
+   auto packet2 = makePacket(10, 3,
+      ArmoryAEAD::BIP151_PayloadType::FragmentPacket, body.getRef());
+   ASSERT_TRUE(msg.parsePacket(packet1));
+   ASSERT_TRUE(msg.parsePacket(packet2));
+
+   ASSERT_FALSE(msg.isReady());
+   EXPECT_EQ(msg.getReader(), nullptr);
+}
+
+////
+TEST_F(WebSocketMessageTests, ClientConnection_ShortPacket)
+{
+   /*
+   Before the AEAD handshake, packets reach processReadQueue straight off
+   the socket. One too short to carry a type closes the connection.
+   */
+   auto peers = std::make_shared<NetworkPeers::ServerStore>();
+   for (unsigned size=1; size<5; size++) {
+      ClientConnection conn(nullptr, size, peers->getView(), true);
+      conn.readQueue_->push_back(TestUtils::zeroedBytes(size));
+
+      EXPECT_NO_THROW(conn.processReadQueue(nullptr, nullptr)) <<
+         "size: " << size;
+      EXPECT_EQ(conn.run_->load(), -1) << "size: " << size;
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+class ScrAddrFilterTests : public ::testing::Test
+{
+protected:
+   void SetUp() override
+   {
+      FileUtils::removeDirectory(homedir_);
+      FileUtils::removeDirectory(ldbdir_);
+      FileUtils::createDirectory(homedir_);
+      FileUtils::createDirectory(ldbdir_);
+
+      Config::reset();
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs({
+         "--datadir=./fakehomedir",
+         "--dbdir=./ldbtestdir",
+         "--db-type=DB_BARE"
+         }, Config::ProcessType::DB);
+      iface_ = new LMDBBlockDatabase{ldbdir_};
+      iface_->openDatabases();
+   }
+
+   void TearDown() override
+   {
+      iface_->closeDatabases();
+      delete iface_;
+      iface_ = nullptr;
+
+      FileUtils::removeDirectory(homedir_);
+      FileUtils::removeDirectory(ldbdir_);
+      Config::reset();
+      CLEANUP_ALL_TIMERS();
+   }
+
+   /////////////////////////////////////////////////////////////////////////////
+   //scrAddr filter running against a bdm state of our choosing
+   class ScrAddrFilter_ControlledBDM : public ScrAddrFilter
+   {
+   private:
+      const std::shared_ptr<Blockchain> blockchain_;
+
+   public:
+      std::atomic<BDMState> state{BDMState::Initializing};
+
+      ScrAddrFilter_ControlledBDM(LMDBBlockDatabase* db, uint16_t sdbiId,
+         std::shared_ptr<Blockchain> bc) :
+         ScrAddrFilter(db, sdbiId), blockchain_(bc)
+      {}
+
+      ~ScrAddrFilter_ControlledBDM() override
+      {
+         //the filter thread calls our overrides, stop it while they exist
+         shutdown();
+      }
+
+   protected:
+      bool bdmIsRunning() const override
+      {
+         return true;
+      }
+
+      BDMState waitOnBDMReady(std::chrono::milliseconds) const override
+      {
+         auto current = state.load();
+         if (current == BDMState::Uninitialized ||
+            current == BDMState::Initializing) {
+            std::this_thread::sleep_for(10ms);
+         }
+         return current;
+      }
+
+      Hash32 applyBlockRangeToDB(
+         uint32_t, const std::vector<std::string>&, bool) override
+      {
+         return Hash32{};
+      }
+
+      std::shared_ptr<Blockchain> blockchain() const override
+      {
+         return blockchain_;
+      }
+
+      std::shared_ptr<ScrAddrFilter> getNew(unsigned) override
+      {
+         return nullptr;
+      }
+   };
+
+   //counts the calls to a registration batch callback
+   class BatchCallbackTracker
+   {
+   private:
+      std::promise<bool> firstCall_;
+
+   public:
+      std::atomic<unsigned> calls{0};
+      std::future<bool> firstCall = firstCall_.get_future();
+
+      RegistrationBatch::Callback get()
+      {
+         return [this](bool success) {
+            if (calls.fetch_add(1) == 0) {
+               firstCall_.set_value(success);
+            }
+         };
+      }
+
+      //empty address set: the batch completes as soon as the bdm is ready
+      std::shared_ptr<RegistrationBatch> makeBatch(const std::string& id)
+      {
+         return std::make_shared<RegistrationBatch>(
+            std::vector<std::string>{id}, std::vector<Types::ScrAddr>{},
+            true, get());
+      }
+   };
+
+   /////////////////////////////////////////////////////////////////////////////
+   LMDBBlockDatabase* iface_;
+   std::filesystem::path homedir_{"./fakehomedir"sv};
+   std::filesystem::path ldbdir_{"./ldbtestdir"sv};
+};
+
+////
+TEST_F(ScrAddrFilterTests, BatchHaltedWhileWaitingOnBDM)
+{
+   /*
+   A client disconnecting while its registration batch waits on the bdm
+   halts the batch: the filter should drop it and keep processing the
+   batches that come after it, and the halted batch callback should fire
+   only once
+   */
+   BatchCallbackTracker haltedTracker, nextTracker;
+   auto haltedBatch = haltedTracker.makeBatch("halted");
+   auto nextBatch = nextTracker.makeBatch("next");
+   {
+      ScrAddrFilter_ControlledBDM saf{iface_, 0x42, nullptr};
+      saf.start();
+
+      //let the filter pick up the batch and wait on the bdm, then halt it
+      saf.pushAddressBatch(haltedBatch);
+      std::this_thread::sleep_for(200ms);
+      haltedBatch->halt();
+
+      saf.pushAddressBatch(nextBatch);
+      saf.state.store(BDMState::Ready);
+
+      ASSERT_EQ(nextTracker.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_TRUE(nextTracker.firstCall.get());
+   }
+
+   //the filter thread is gone, all calls are in
+   EXPECT_EQ(haltedTracker.calls.load(), 1U);
+   EXPECT_EQ(nextTracker.calls.load(), 1U);
+}
+
+////
+TEST_F(ScrAddrFilterTests, BDMInitFailed)
+{
+   /*
+   Batches waiting on a bdm that failed to initialize fail, once each,
+   and the filter moves on to the next batch
+   */
+   BatchCallbackTracker tracker1, tracker2;
+   auto batch1 = tracker1.makeBatch("batch1");
+   auto batch2 = tracker2.makeBatch("batch2");
+   {
+      ScrAddrFilter_ControlledBDM saf{iface_, 0x42, nullptr};
+
+      //halt the batches before the filter goes away, a filter thread
+      //looping on a batch only exits once it is halted
+      auto haltBatches = [&batch1, &batch2](void*) {
+         batch1->halt();
+         batch2->halt();
+      };
+      std::unique_ptr<void, decltype(haltBatches)> haltOnExit(
+         &saf, haltBatches);
+
+      saf.state.store(BDMState::InitializationFailed);
+      saf.start();
+      saf.pushAddressBatch(batch1);
+      saf.pushAddressBatch(batch2);
+
+      ASSERT_EQ(tracker1.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_FALSE(tracker1.firstCall.get());
+      ASSERT_EQ(tracker2.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_FALSE(tracker2.firstCall.get());
+
+      //give a looping filter thread time to show
+      std::this_thread::sleep_for(200ms);
+      EXPECT_EQ(tracker1.calls.load(), 1U);
+      EXPECT_EQ(tracker2.calls.load(), 1U);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST(PRNGTest, FortunaTest)
+{
+   unsigned sampleSize = 1000000;
+
+   auto checkPools = [](
+      const std::set<SecureBinaryData>& p1,
+      const std::set<SecureBinaryData>& p2,
+      size_t sampleSize, size_t len)
+      ->std::vector<unsigned>
+   {
+      unsigned collisionP1 = 0;
+      unsigned collisionP2 = 0;
+      unsigned collisions = 0;
+      unsigned offSizes = 0;
+      if (p1.size() != sampleSize) {
+         collisionP1 = sampleSize - p1.size();
+      }
+      if (p2.size() != sampleSize) {
+         collisionP2 = sampleSize - p2.size();
+      }
+
+      for (auto& data : p1) {
+         if (data.getSize() != len) {
+            ++offSizes;
+         }
+         auto iter = p2.find(data);
+         if (iter != p2.end()) {
+            ++collisions;
+         }
+      }
+
+      for (auto& data : p2) {
+         if (data.getSize() != len) {
+            ++offSizes;
+         }
+      }
+
+      return { collisionP1, collisionP2, collisions, offSizes };
+   };
+
+   Cryptography::PRNG::Fortuna prng1;
+   Cryptography::PRNG::Fortuna prng2;
+
+   //conscutive
+   std::set<SecureBinaryData> pool1, pool2;
+   for (unsigned i=0; i < sampleSize; i++) {
+      pool1.insert(prng1.generateRandom(32));
+   }
+   for (unsigned i=0; i < sampleSize; i++) {
+      pool2.insert(prng2.generateRandom(32));
+   }
+   auto check1 = checkPools(pool1, pool2, sampleSize, 32);
+   EXPECT_EQ(check1[0], 0ULL);
+   EXPECT_EQ(check1[1], 0ULL);
+   EXPECT_EQ(check1[2], 0ULL);
+   EXPECT_EQ(check1[3], 0ULL);
+
+   //interlaced
+   std::set<SecureBinaryData> pool3, pool4;
+   auto thread2 = [&pool4, &prng2, &sampleSize]
+   {
+      for (unsigned i=0; i<sampleSize; i++) {
+         pool4.insert(prng2.generateRandom(32));
+      }
+   };
+
+   std::thread thr2(thread2);
+   for (unsigned i=0; i<sampleSize; i++) {
+      pool3.insert(prng1.generateRandom(32));
+   }
+   thr2.join();
+
+   auto check2 = checkPools(pool3, pool4, sampleSize, 32);
+   EXPECT_EQ(check2[0], 0ULL);
+   EXPECT_EQ(check2[1], 0ULL);
+   EXPECT_EQ(check2[2], 0ULL);
+   EXPECT_EQ(check2[3], 0ULL);
+
+   //cross checks
+   auto check3 = checkPools(pool1, pool3, sampleSize, 32);
+   EXPECT_EQ(check3[0], 0ULL);
+   EXPECT_EQ(check3[1], 0ULL);
+   EXPECT_EQ(check3[2], 0ULL);
+   EXPECT_EQ(check3[3], 0ULL);
+
+   auto check4 = checkPools(pool1, pool4, sampleSize, 32);
+   EXPECT_EQ(check4[0], 0ULL);
+   EXPECT_EQ(check4[1], 0ULL);
+   EXPECT_EQ(check4[2], 0ULL);
+   EXPECT_EQ(check4[3], 0ULL);
+
+   auto check5 = checkPools(pool2, pool3, sampleSize, 32);
+   EXPECT_EQ(check5[0], 0ULL);
+   EXPECT_EQ(check5[1], 0ULL);
+   EXPECT_EQ(check5[2], 0ULL);
+   EXPECT_EQ(check5[3], 0ULL);
+
+   auto check6 = checkPools(pool2, pool4, sampleSize, 32);
+   EXPECT_EQ(check6[0], 0ULL);
+   EXPECT_EQ(check6[1], 0ULL);
+   EXPECT_EQ(check6[2], 0ULL);
+   EXPECT_EQ(check6[3], 0ULL);
+
+   //odd size pulls
+   std::set<SecureBinaryData> pool5, pool6;
+   for (unsigned i=0; i<100; i++) {
+      pool5.insert(prng1.generateRandom(15));
+   }
+   for (unsigned i=0; i<100; i++) {
+      pool6.insert(prng2.generateRandom(15));
+   }
+
+   auto check7 = checkPools(pool5, pool6, 100, 15);
+   EXPECT_EQ(check7[0], 0ULL);
+   EXPECT_EQ(check7[1], 0ULL);
+   EXPECT_EQ(check7[2], 0ULL);
+   EXPECT_EQ(check7[3], 0ULL);
+
+   //
+   std::set<SecureBinaryData> pool7, pool8;
+   for (unsigned i=0; i<100; i++) {
+      pool7.insert(prng1.generateRandom(70));
+   }
+   for (unsigned i=0; i<100; i++) {
+      pool8.insert(prng2.generateRandom(70));
+   }
+
+   auto check8 = checkPools(pool7, pool8, 100, 70);
+   EXPECT_EQ(check8[0], 0ULL);
+   EXPECT_EQ(check8[1], 0ULL);
+   EXPECT_EQ(check8[2], 0ULL);
+   EXPECT_EQ(check8[3], 0ULL);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -4765,6 +5910,9 @@ GTEST_API_ int main(int argc, char **argv)
 
    // Required by libbtc.
    Cryptography::ECDSA::setupContext();
+
+   //LOGENABLESTDOUT();
+   LOGDISABLESTDOUT();
 
    testing::InitGoogleTest(&argc, argv);
    int exitCode = RUN_ALL_TESTS();

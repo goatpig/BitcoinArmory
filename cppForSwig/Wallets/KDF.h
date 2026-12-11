@@ -44,39 +44,27 @@ namespace Armory
          // The computeKdfParams method takes in a target time T, for
          // computation on the computer executing the test. The final KDF should
          // take somewhere between T/2 and T seconds.
-         class KdfRomix
+         namespace KdfRomix
          {
-         private:
-            uint32_t memoryReqtBytes_;
-            uint32_t sequenceCount_;
-            SecureBinaryData lookupTable_;
+            struct Params {
+               // We set the ROMIX params for a given memory
+               // req't. Then run it numIter times to meet
+               // the computation-time req't
+               const uint32_t memoryReqtBytes;
+               const uint32_t numIterations;
+               const SecureBinaryData salt;
 
-            // prob not necessary amidst numIter, memReqts
-            // but I guess it can't hurt
-            SecureBinaryData salt_;
+               bool operator==(const Params&) const;
+            };
 
-            // We set the ROMIX params for a given memory
-            // req't. Then run it numIter times to meet
-            // the computation-time req't
-            uint32_t numIterations_;
+            Params computeKdfParams(
+               std::chrono::milliseconds, uint32_t, bool=false);
+            void printParams(const Params&);
 
-         public:
-            KdfRomix(void);
-            KdfRomix(uint32_t, uint32_t, const SecureBinaryData&);
-
-            void computeKdfParams(std::chrono::milliseconds,
-               uint32_t maxMemReqtsBytes,
-               bool verbose=false);
-            void usePrecomputedKdfParams(uint32_t, uint32_t,
-               const SecureBinaryData&);
-            void printKdfParams(void);
-
-            SecureBinaryData DeriveKey_OneIter(const SecureBinaryData&);
-            SecureBinaryData DeriveKey(const SecureBinaryData&);
-
-            uint32_t getMemoryReqtBytes(void) const;
-            uint32_t getNumIterations(void) const;
-            const SecureBinaryData& getSalt(void) const;
+            SecureBinaryData oneIter(const SecureBinaryData&,
+               uint32_t, const SecureBinaryData&, SecureBinaryData&);
+            SecureBinaryData deriveKey(
+               const Params&, const SecureBinaryData&);
          };
 
          ///////////////////////////////////////////////////////////////////////
@@ -108,15 +96,10 @@ namespace Armory
          {
          private:
             mutable KdfId id_;
-            unsigned iterations_;
-            unsigned memTargetBytes_;
-
-            //NOTE: consider cycling salt per kdf, even though this is likely unnecessary
-            const BinaryData salt_;
+            const KdfRomix::Params params_;
 
          private:
             KdfId computeID(void) const;
-            BinaryData initialize(const std::chrono::milliseconds&, uint32_t);
 
          public:
             KeyDerivationFunction_Romix(const std::chrono::milliseconds&,

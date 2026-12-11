@@ -110,7 +110,8 @@ bool MempoolObject::operator<(const MempoolObject& rhs) const
 
 ////////////////////////////////////////////////////////////////////////////////
 // NodeUnitTest
-Threading::BlockingQueue<BinaryData> NodeUnitTest::watcherInvQueue_;
+std::shared_ptr<NodeUnitTest::InvQueue> NodeUnitTest::latestInvQueue_;
+std::mutex NodeUnitTest::latestInvQueueMutex_;
 
 NodeUnitTest::NodeUnitTest(uint32_t magic_word, bool watcher) :
    P2P::Iface(magic_word, watcher)
@@ -120,6 +121,11 @@ NodeUnitTest::NodeUnitTest(uint32_t magic_word, bool watcher) :
 
    if (!watcher) {
       return;
+   }
+   watcherInvQueue_ = std::make_shared<InvQueue>();
+   {
+      std::unique_lock<std::mutex> lock(latestInvQueueMutex_);
+      latestInvQueue_ = watcherInvQueue_;
    }
    auto watcherLbd = [this](void)->void
    {
@@ -135,8 +141,10 @@ NodeUnitTest::~NodeUnitTest()
 
 void NodeUnitTest::shutdown()
 {
+   if (watcherInvQueue_ != nullptr) {
+      watcherInvQueue_->terminate();
+   }
    if (watcherThread_.joinable()) {
-      watcherInvQueue_.terminate();
       watcherThread_.join();
    }
    P2P::Iface::shutdown();
@@ -159,7 +167,7 @@ std::vector<UnitTestBlock> NodeUnitTest::getMinedBlocks() const
    return blocks_;
 }
 
-void NodeUnitTest::notifyNewBlock(void)
+void NodeUnitTest::notifyNewBlock()
 {
    P2P::InvEntry ie;
    ie.invtype = P2P::Inv_Msg_Block;
@@ -171,20 +179,18 @@ void NodeUnitTest::notifyNewBlock(void)
 }
 
 std::map<unsigned, BinaryData> NodeUnitTest::mineNewBlock(
-   std::shared_ptr<BlockDataManager> bdm,
    unsigned count, const BinaryData& h160, double diff)
 {
    Signing::Recipient_P2PKH recipient(h160, 50 * COIN);
-   return mineNewBlock(bdm, count, &recipient, diff);
+   return mineNewBlock(count, &recipient, diff);
 }
 
 std::map<unsigned, BinaryData> NodeUnitTest::mineNewBlock(
-   std::shared_ptr<BlockDataManager> bdm,
    unsigned count, Signing::ScriptRecipient* recipient, double diff)
 {
    auto diffBits = BtcUtils::convertDoubleToDiffBits(diff);
    if (header_.prevHash_.empty()) {
-      auto top = bdm->blockchain()->top();
+      auto top = bdm_->blockchain()->top();
       header_.prevHash_ = top->getThisHash().toBinaryData();
       header_.timestamp_ = top->getTimestamp();
       header_.diffBits_  = diffBits;
@@ -376,7 +382,7 @@ std::map<unsigned, BinaryData> NodeUnitTest::mineNewBlock(
       hookPtr->func = waitOnNotif;
 
       //set hook
-      bdm->registerOneTimeHook(hookPtr);
+      bdm_->registerOneTimeHook(hookPtr);
 
       //push db block notification
       notifyNewBlock();
@@ -563,7 +569,7 @@ void NodeUnitTest::evictZC(const BinaryData& txHash)
 ////////
 void NodeUnitTest::setBDM(std::shared_ptr<BlockDataManager> bdm)
 {
-   bdm_ = bdm;
+   bdm_ = bdm.get();
 }
 
 ////////
@@ -607,6 +613,17 @@ uint64_t NodeUnitTest::getFeeForTx(const Tx& tx) const
       throw std::runtime_error("sum of outputs is greater than sum of inputs");
    }
    return inputsVal - outputsVal;
+}
+
+////////
+void NodeUnitTest::pushReject(const BinaryData& txHash, ArmoryErrorCodes code)
+{
+   auto rejectPayload = std::make_unique<P2P::Payload_Reject>();
+   rejectPayload->rejectType_ = P2P::PayloadType::Tx;
+   rejectPayload->code_ = (char)code;
+   rejectPayload->extra_.resize(32);
+   memcpy(&rejectPayload->extra_[0], txHash.getPtr(), 32);
+   processGetTx(std::move(rejectPayload));
 }
 
 ////////
@@ -859,7 +876,14 @@ void NodeUnitTest::sendMessage(std::unique_ptr<P2P::Payload> payload)
                   mempool_.emplace(obj->hash.getRef(), obj);
 
                   //send out the inventory payload through the watcher
-                  watcherInvQueue_.push_back(std::move(thisTxHash));
+                  std::shared_ptr<InvQueue> invQueue;
+                  {
+                     std::unique_lock<std::mutex> lock(latestInvQueueMutex_);
+                     invQueue = latestInvQueue_;
+                  }
+                  if (invQueue != nullptr) {
+                     invQueue->push_back(std::move(thisTxHash));
+                  }
                   break;
                }
 
@@ -916,7 +940,7 @@ void NodeUnitTest::watcherProcess()
    while (true) {
       BinaryData hash;
       try {
-         hash = std::move(watcherInvQueue_.pop_front());
+         hash = std::move(watcherInvQueue_->pop_front());
       } catch (const Threading::StopBlockingLoop&) {
          break;
       }
@@ -928,7 +952,6 @@ void NodeUnitTest::watcherProcess()
       invVec.push_back(std::move(inv));
       processInvTx(invVec);
    }
-   watcherInvQueue_.clear();
 }
 
 ////////
@@ -962,7 +985,7 @@ NodeRPC_UnitTest::NodeRPC_UnitTest(
    primaryNode_(primaryNode), watcherNode_(watcherNode)
 {}
 
-bool NodeRPC_UnitTest::shutdown()
+bool NodeRPC_UnitTest::requestNodeShutdown()
 {
    return true;
 }
@@ -972,13 +995,19 @@ Node::RpcState NodeRPC_UnitTest::testConnection()
    return Node::RpcState::Online;
 }
 
-bool NodeRPC_UnitTest::canPoll() const
-{
-   return false;
-}
-
 void NodeRPC_UnitTest::waitOnChainSync(std::function<void(void)>, bool)
-{}
+{
+   if (loopOnSync == nullptr) {
+      return;
+   }
+
+   loopOnSync->set_value();
+   while (enabled_.load(std::memory_order_relaxed)) {
+      //perpetual sleep, to mimic a long node sync during bdm start
+      std::unique_lock<std::mutex> lock(sleepMutex_);
+      sleepCV_.wait_for(lock, 10s);
+   }
+}
 
 ////////
 void NodeRPC_UnitTest::stallNextZc(unsigned seconds)
@@ -1095,8 +1124,20 @@ int NodeRPC_UnitTest::broadcastTx(const BinaryDataRef& rawTx, std::string&)
    return (int)ArmoryErrorCodes::Success;
 }
 
-RPC::FeeEstimateResult NodeRPC_UnitTest::getFeeByte(
-   unsigned, const std::string&) const
+Node::FeeSchedule NodeRPC_UnitTest::getFeeSchedule(const std::string&)
 {
-   return {};
+   //canned schedule, target 6 carries an estimatesmartfee error
+   Node::FeeSchedule schedule;
+   schedule.estimates.emplace(2, Node::FeeEstimate{ true, 0.0002f, {} });
+   schedule.estimates.emplace(3, Node::FeeEstimate{ true, 0.00015f, {} });
+   schedule.estimates.emplace(6, Node::FeeEstimate{
+      true, -1.0f, "Insufficient data or no feerate found" });
+   schedule.estimates.emplace(10, Node::FeeEstimate{ false, 0.0001f, {} });
+   return schedule;
+}
+
+Node::FeeEstimate NodeRPC_UnitTest::getFeeByte(
+   unsigned, const std::string&)
+{
+   return { false, 1.0f };
 }

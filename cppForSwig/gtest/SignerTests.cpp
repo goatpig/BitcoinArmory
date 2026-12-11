@@ -26,6 +26,7 @@
 #include <Wallets/Accounts/AccountTypes.h>
 #include <Wallets/Accounts/AddressAccounts.h>
 #include <Signer/ScriptSpender.h>
+#include <Signer/PSBT.h>
 #include <BDM_mainthread.h>
 #include <CoinSelection.h>
 
@@ -34,161 +35,163 @@ using namespace Armory::Signing;
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;
 
-////////////////////////////////////////////////////////////////////////////////
-std::shared_ptr<ScriptSpender> getSpenderPtr(
-   const UTXO& utxo, bool RBF=false)
-{
-   auto spender = std::make_shared<ScriptSpender>(utxo);
-   if (RBF) {
-      spender->setSequence(UINT32_MAX - 2);
+namespace {
+   std::shared_ptr<ScriptSpender> getSpenderPtr(
+      const UTXO& utxo, bool RBF=false)
+   {
+      auto spender = std::make_shared<ScriptSpender>(utxo);
+      if (RBF) {
+         spender->setSequence(UINT32_MAX - 2);
+      }
+      return spender;
    }
-   return spender;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-class PRNGTest : public ::testing::Test
+// RecipientTest
+TEST(RecipientTest, OpReturn_Size)
 {
-protected:
-   virtual void SetUp(void)
-   {}
+   //getSize has to match the serialized txout
+   for (size_t len : {0, 1, 17, 75, 76, 80}) {
+      Recipient_OPRETURN recipient{
+         BinaryData::fromString(std::string(len, 'a'))};
+      EXPECT_EQ(recipient.getSize(),
+         recipient.getSerializedScript().getSize()) << len;
+   }
+}
 
-   virtual void TearDown(void)
-   {}
-};
+TEST(RecipientTest, P2PK_Size)
+{
+   //getSize has to match the serialized txout
+   for (size_t len : {33, 65}) {
+      std::string raw(len, '\x11');
+      raw[0] = len == 33 ? '\x02' : '\x04';
+      auto pubkey = BinaryData::fromString(raw);
+      Recipient_P2PK recipient{pubkey, 1000};
+      EXPECT_EQ(recipient.getSize(),
+         recipient.getSerializedScript().getSize()) << len;
+   }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
-TEST_F(PRNGTest, FortunaTest)
+// CoinSelectionTest
+class CoinSelectionTest : public ::testing::Test
 {
-   unsigned sampleSize = 1000000;
-
-   auto checkPools = [](
-      const std::set<SecureBinaryData>& p1,
-      const std::set<SecureBinaryData>& p2,
-      size_t sampleSize, size_t len)
-      ->std::vector<unsigned>
+protected:
+   void SetUp() override
    {
-      unsigned collisionP1 = 0;
-      unsigned collisionP2 = 0;
-      unsigned collisions = 0;
-      unsigned offSizes = 0;
-      if (p1.size() != sampleSize) {
-         collisionP1 = sampleSize - p1.size();
-      }
-      if (p2.size() != sampleSize) {
-         collisionP2 = sampleSize - p2.size();
-      }
-
-      for (auto& data : p1) {
-         if (data.getSize() != len) {
-            ++offSizes;
-         }
-         auto iter = p2.find(data);
-         if (iter != p2.end()) {
-            ++collisions;
-         }
-      }
-
-      for (auto& data : p2) {
-         if (data.getSize() != len) {
-            ++offSizes;
-         }
-      }
-
-      return { collisionP1, collisionP2, collisions, offSizes };
-   };
-
-   Cryptography::PRNG::Fortuna prng1;
-   Cryptography::PRNG::Fortuna prng2;
-
-   //conscutive
-   std::set<SecureBinaryData> pool1, pool2;
-   for (unsigned i=0; i < sampleSize; i++) {
-      pool1.insert(prng1.generateRandom(32));
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs({
+         "--offline",
+         "--testnet"
+      }, Config::ProcessType::DB);
    }
-   for (unsigned i=0; i < sampleSize; i++) {
-      pool2.insert(prng2.generateRandom(32));
-   }
-   auto check1 = checkPools(pool1, pool2, sampleSize, 32);
-   EXPECT_EQ(check1[0], 0ULL);
-   EXPECT_EQ(check1[1], 0ULL);
-   EXPECT_EQ(check1[2], 0ULL);
-   EXPECT_EQ(check1[3], 0ULL);
 
-   //interlaced
-   std::set<SecureBinaryData> pool3, pool4;
-   auto thread2 = [&pool4, &prng2, &sampleSize]
+   void TearDown() override
    {
-      for (unsigned i=0; i<sampleSize; i++) {
-         pool4.insert(prng2.generateRandom(32));
-      }
-   };
-
-   std::thread thr2(thread2);
-   for (unsigned i=0; i<sampleSize; i++) {
-      pool3.insert(prng1.generateRandom(32));
+      Config::reset();
+      CLEANUP_ALL_TIMERS();
    }
-   thr2.join();
+};
 
-   auto check2 = checkPools(pool3, pool4, sampleSize, 32);
-   EXPECT_EQ(check2[0], 0ULL);
-   EXPECT_EQ(check2[1], 0ULL);
-   EXPECT_EQ(check2[2], 0ULL);
-   EXPECT_EQ(check2[3], 0ULL);
+TEST_F(CoinSelectionTest, NoDuplicateUtxo)
+{
+   //two utxos on the same script, both needed, more outputs than inputs
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
 
-   //cross checks
-   auto check3 = checkPools(pool1, pool3, sampleSize, 32);
-   EXPECT_EQ(check3[0], 0ULL);
-   EXPECT_EQ(check3[1], 0ULL);
-   EXPECT_EQ(check3[2], 0ULL);
-   EXPECT_EQ(check3[3], 0ULL);
-
-   auto check4 = checkPools(pool1, pool4, sampleSize, 32);
-   EXPECT_EQ(check4[0], 0ULL);
-   EXPECT_EQ(check4[1], 0ULL);
-   EXPECT_EQ(check4[2], 0ULL);
-   EXPECT_EQ(check4[3], 0ULL);
-
-   auto check5 = checkPools(pool2, pool3, sampleSize, 32);
-   EXPECT_EQ(check5[0], 0ULL);
-   EXPECT_EQ(check5[1], 0ULL);
-   EXPECT_EQ(check5[2], 0ULL);
-   EXPECT_EQ(check5[3], 0ULL);
-
-   auto check6 = checkPools(pool2, pool4, sampleSize, 32);
-   EXPECT_EQ(check6[0], 0ULL);
-   EXPECT_EQ(check6[1], 0ULL);
-   EXPECT_EQ(check6[2], 0ULL);
-   EXPECT_EQ(check6[3], 0ULL);
-
-   //odd size pulls
-   std::set<SecureBinaryData> pool5, pool6;
-   for (unsigned i=0; i<100; i++) {
-      pool5.insert(prng1.generateRandom(15));
-   }
-   for (unsigned i=0; i<100; i++) {
-      pool6.insert(prng2.generateRandom(15));
+   std::vector<UTXO> utxos;
+   for (unsigned i = 0; i < 2; i++) {
+      UTXO utxo(COIN, topHeight - 10, 0, i, txHash, script);
+      utxo.txinRedeemSizeBytes = 148;
+      utxos.push_back(utxo);
    }
 
-   auto check7 = checkPools(pool5, pool6, 100, 15);
-   EXPECT_EQ(check7[0], 0ULL);
-   EXPECT_EQ(check7[1], 0ULL);
-   EXPECT_EQ(check7[2], 0ULL);
-   EXPECT_EQ(check7[3], 0ULL);
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), 75000000));
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("2222222222222222222222222222222222222222"), 75000000));
 
-   //
-   std::set<SecureBinaryData> pool7, pool8;
-   for (unsigned i=0; i<100; i++) {
-      pool7.insert(prng1.generateRandom(70));
-   }
-   for (unsigned i=0; i<100; i++) {
-      pool8.insert(prng2.generateRandom(70));
-   }
+   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
+   CoinSelection::Selector selector(
+      [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+      {}, 2 * COIN, topHeight);
 
-   auto check8 = checkPools(pool7, pool8, 100, 70);
-   EXPECT_EQ(check8[0], 0ULL);
-   EXPECT_EQ(check8[1], 0ULL);
-   EXPECT_EQ(check8[2], 0ULL);
-   EXPECT_EQ(check8[3], 0ULL);
+   auto selection = selector.getUtxoSelectionForRecipients(payStruct, utxos);
+   std::set<UTXO> unique(selection.utxoVec_.begin(), selection.utxoVec_.end());
+   EXPECT_EQ(selection.utxoVec_.size(), 2U);
+   EXPECT_EQ(unique.size(), selection.utxoVec_.size());
+}
+
+TEST_F(CoinSelectionTest, ManyUtxo_DoubleSpendVal_StopsAtBestTally)
+{
+   std::vector<UTXO> utxos(3);
+   for (unsigned i = 0; i < 3; i++) {
+      utxos[i].amount = 10 * COIN;
+      utxos[i].txOutIndex = i;
+   }
+   auto selection = CoinSelection::CoinSubSelection::
+      selectManyUtxo_DoubleSpendVal(utxos, 10 * COIN, 0);
+   EXPECT_EQ(selection.size(), 2U);
+}
+
+TEST_F(CoinSelectionTest, PreferConfirmedUtxos)
+{
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+
+   UTXO confirmed(COIN, topHeight - 10, 0, 0, READHEX(
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), script);
+   confirmed.txinRedeemSizeBytes = 148;
+   UTXO zc(COIN, UINT32_MAX, 0, 0, READHEX(
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), script);
+   zc.txinRedeemSizeBytes = 148;
+
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), COIN / 2));
+   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
+
+   std::vector<UTXO> v1{confirmed}, v2{zc};
+   CoinSelection::UtxoSelection selConfirmed(v1), selZc(v2);
+   auto scoreConfirmed = CoinSelection::SelectionScoring::computeScore(
+      selConfirmed, payStruct, topHeight);
+   auto scoreZc = CoinSelection::SelectionScoring::computeScore(
+      selZc, payStruct, topHeight);
+   EXPECT_GT(scoreConfirmed, scoreZc);
+}
+
+TEST_F(CoinSelectionTest, PreferOlderUtxos)
+{
+   //same value and script, only the confirmation count differs
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+
+   UTXO old(COIN, 1, 0, 0, READHEX(
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), script);
+   old.txinRedeemSizeBytes = 148;
+   UTXO recent(COIN, topHeight, 0, 0, READHEX(
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), script);
+   recent.txinRedeemSizeBytes = 148;
+
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recipients;
+   recipients[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), COIN / 2));
+   CoinSelection::PaymentStruct payStruct(recipients, 0, 10.0f, 0);
+
+   std::vector<UTXO> v1{old}, v2{recent};
+   CoinSelection::UtxoSelection selOld(v1), selRecent(v2);
+   auto scoreOld = CoinSelection::SelectionScoring::computeScore(
+      selOld, payStruct, topHeight);
+   auto scoreRecent = CoinSelection::SelectionScoring::computeScore(
+      selRecent, payStruct, topHeight);
+   EXPECT_GT(scoreOld, scoreRecent);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -210,7 +213,7 @@ protected:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp()
+   void SetUp() override
    {
       LOGDISABLESTDOUT();
       ghash_ = READHEX(MAINNET_GENESIS_HASH_HEX);
@@ -248,7 +251,7 @@ protected:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       if (clients_ != nullptr) {
          clients_->shutdown();
@@ -293,7 +296,7 @@ TEST_F(SignerTest, DISABLED_CheckChain_Test)
    //this test fails because the p2sh tx in our unit test chain are botched
    //(the input script has opcode when it should only be push data)
 
-   BlockDataManager bdm(nullptr);
+   BlockDataManager bdm;
    try {
       bdm.doInitialSyncOnLoad(BdmInitMode::RESUME, nullptr);
    } catch (const std::exception&) {
@@ -311,7 +314,7 @@ TEST_F(SignerTest, Signer_Test)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -384,7 +387,7 @@ TEST_F(SignerTest, SpendTest_SizeEstimates)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
 
@@ -739,6 +742,214 @@ TEST_F(SignerTest, SpendTest_SizeEstimates)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(SignerTest, SpendTest_SizeEstimates_P2SH_P2PK)
+{
+   TestUtils::setBlocks({ "0", "1", "2", "3" }, blk0dat_);
+
+   initBDM();
+   clients_->init();
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   auto bdvID = DBTestUtils::registerBDV(
+      clients_, Config::BitcoinSettings::getMagicBytes());
+
+   std::vector<BinaryData> scrAddrVec {
+      TestChain::scrAddrA,
+      TestChain::scrAddrB,
+      TestChain::scrAddrC,
+      TestChain::scrAddrD,
+      TestChain::scrAddrE
+   };
+
+   //// create assetWlt ////
+   Wallets::IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{1ms, 0, {}},
+      nullptr, 5
+   };
+
+   std::unique_ptr<Seeds::ClearTextSeed> seed(
+      new Seeds::ClearTextSeed_Armory());
+   auto assetWlt = Wallets::AssetWallet_Single::createFromSeed(
+      std::move(seed), params);
+
+   //register with db
+   std::vector<BinaryData> addrVec;
+
+   auto hashSet = assetWlt->getAddrHashSet();
+   std::vector<BinaryData> hashVec;
+   hashVec.insert(hashVec.begin(), hashSet.begin(), hashSet.end());
+
+   DBTestUtils::registerWallet(clients_, bdvID, hashVec, assetWlt->getID(),
+      false);
+   DBTestUtils::registerWallet(clients_, bdvID, scrAddrVec, "wallet1",
+      false);
+
+   //wait on signals
+   DBTestUtils::goOnline(clients_, bdvID);
+   DBTestUtils::waitOnBDVReady(clients_, bdvID);
+   auto bdm = theBDMt_->bdm();
+
+   {
+      ////spend 27 from wlt to 2 nested P2PK addresses of assetWlt
+
+      auto spendVal = 27 * COIN;
+      Signer signer;
+
+      //instantiate resolver feed overloaded object
+      auto feed = std::make_shared<ResolverUtils::TestResolverFeed>();
+      feed->addPrivKey(TestChain::privKeyAddrB.getRef());
+      feed->addPrivKey(TestChain::privKeyAddrC.getRef());
+      feed->addPrivKey(TestChain::privKeyAddrD.getRef());
+      feed->addPrivKey(TestChain::privKeyAddrE.getRef());
+
+      //get utxo list for spend value
+      auto unspentVec = DBTestUtils::getUTXOsForScrAddrs(bdm, {
+         TestChain::scrAddrB,
+         TestChain::scrAddrC,
+         TestChain::scrAddrD,
+         TestChain::scrAddrE
+      });
+
+      std::vector<UTXO> utxoVec;
+      uint64_t tval = 0;
+      auto utxoIter = unspentVec.begin();
+      while (utxoIter != unspentVec.end()) {
+         tval += utxoIter->getAmount();
+         utxoVec.push_back(*utxoIter);
+
+         if (tval > spendVal) {
+            break;
+         }
+         ++utxoIter;
+      }
+
+      //create script spender objects
+      uint64_t total = 0;
+      for (auto& utxo : utxoVec) {
+         total += utxo.getAmount();
+         signer.addSpender(getSpenderPtr(utxo));
+      }
+
+      //spend 12 to first address, nested P2PK
+      auto addr0 = assetWlt->getNewAddress(
+         AddressEntryType(AddressEntryType::P2PK | AddressEntryType::P2SH));
+      signer.addRecipient(addr0->getRecipient(12 * COIN));
+      addrVec.push_back(addr0->getPrefixedHash());
+
+      //spend 15 to addr 1, nested P2PK
+      auto addr1 = assetWlt->getNewAddress(
+         AddressEntryType(AddressEntryType::P2PK | AddressEntryType::P2SH));
+      signer.addRecipient(addr1->getRecipient(15 * COIN));
+      addrVec.push_back(addr1->getPrefixedHash());
+
+      if (total > spendVal) {
+         //deal with change, no fee
+         auto changeVal = total - spendVal;
+         auto addr2 = assetWlt->getNewChangeAddress();
+         signer.addRecipient(addr2->getRecipient(changeVal));
+         addrVec.push_back(addr2->getPrefixedHash());
+      }
+
+      //sign, verify then broadcast
+      signer.setFeed(feed);
+      signer.sign();
+      EXPECT_TRUE(signer.verify());
+
+      DBTestUtils::ZcVector zcVec;
+      zcVec.push_back(signer.serializeSignedTx(), 14000000);
+
+      DBTestUtils::pushNewZc(theBDMt_, zcVec);
+      DBTestUtils::waitOnNewZcSignal(clients_, bdvID);
+   }
+
+   {
+      ////spend 18 from them, the size estimate should match the signed tx
+
+      auto spendVal = 18 * COIN;
+      Signer signer2;
+
+      auto getUtxos = [bdm, &addrVec](uint64_t)->std::vector<UTXO>
+      {
+         auto unspentVec = DBTestUtils::getZCUTXOs(bdm, {
+            addrVec[0], addrVec[1]
+         });
+         std::vector<UTXO> utxoVec;
+         for (auto& unspentTxo : unspentVec) {
+            UTXO entry(unspentTxo.amount, unspentTxo.txHeight,
+               unspentTxo.txIndex, unspentTxo.txOutIndex,
+               std::move(unspentTxo.txHash),
+               std::move(unspentTxo.script));
+            utxoVec.emplace_back(entry);
+         }
+         return utxoVec;
+      };
+
+      auto topBlock = theBDMt_->bdm()->blockchain()->top()->getBlockHeight();
+      CoinSelection::CoinSelectionInstance csi(assetWlt, getUtxos,
+         {}, 30 * COIN, topBlock);
+
+      //spend 18 to addr B, use P2PKH
+      csi.addRecipient(TestChain::scrAddrB, spendVal);
+
+      float desiredFeeByte = 200.0f;
+      csi.selectUTXOs(0, desiredFeeByte, 0);
+      auto utxoSelect = csi.getUtxoSelection();
+      ASSERT_EQ(utxoSelect.size(), 2ULL);
+
+      //create feed from asset wallet
+      auto assetFeed = std::make_shared<ResolverFeed_AssetWalletSingle>(
+         assetWlt);
+
+      //create spenders
+      uint64_t total = 0;
+      for (auto& utxo : utxoSelect) {
+         total += utxo.getAmount();
+         signer2.addSpender(std::make_shared<ScriptSpender>(utxo));
+      }
+
+      //add recipients to signer
+      auto& csRecipients = csi.getRecipients();
+      for (const auto& group : csRecipients) {
+         for (const auto& recipient : group.second) {
+            signer2.addRecipient(recipient, group.first);
+         }
+      }
+
+      if (total > spendVal) {
+         //deal with change
+         auto changeVal = total - spendVal - csi.getFlatFee();
+         auto addr3 = assetWlt->getNewChangeAddress(
+            AddressEntryType(AddressEntryType::P2WPKH | AddressEntryType::P2SH));
+         signer2.addRecipient(addr3->getRecipient(changeVal));
+         addrVec.push_back(addr3->getPrefixedHash());
+      }
+
+      //sign, verify & broadcast
+      {
+         auto lock = assetWlt->lockDecryptedContainer({});
+         signer2.setFeed(assetFeed);
+         signer2.sign();
+      }
+
+      EXPECT_TRUE(signer2.verify());
+
+      DBTestUtils::ZcVector zcVec2;
+      auto txref = signer2.serializeSignedTx();
+
+      //the signed tx can be a few bytes smaller than the estimate,
+      //depending on the signature sizes (DER)
+      EXPECT_GE(csi.getSizeEstimate(), txref.getSize());
+      EXPECT_LE(csi.getSizeEstimate(), txref.getSize() + utxoSelect.size() * 4);
+      zcVec2.push_back(signer2.serializeSignedTx(), 15000000);
+
+      //the fee is the coin selection's
+      auto totalFee = total - zcVec2.zcVec_[0].first.getSumOfOutputs();
+      EXPECT_EQ(totalFee, csi.getFlatFee());
+   }
+}
+
 TEST_F(SignerTest, SpendTest_P2WPKH)
 {
    TestUtils::setBlocks({ "0", "1", "2", "3" }, blk0dat_);
@@ -746,7 +957,7 @@ TEST_F(SignerTest, SpendTest_P2WPKH)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -980,7 +1191,7 @@ TEST_F(SignerTest, SpendTest_MixedInputTypes)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -1228,7 +1439,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_1of3)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -1498,7 +1709,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_2of3_NativeP2WSH)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -1869,7 +2080,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_DifferentInputs)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -2138,7 +2349,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_DifferentInputs_Strings)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -2406,7 +2617,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_DifferentInputs_StringsLegacy)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -2691,7 +2902,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_ParallelSigning)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -2989,7 +3200,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_ParallelSigning_GetUnsignedTx)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -3329,7 +3540,7 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_ParallelSigning_GetUnsignedTx_Neste
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -3722,7 +3933,7 @@ TEST_F(SignerTest, GetUnsignedTxId)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -4075,7 +4286,7 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -4320,7 +4531,7 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH_WOResolution_fromWOCopy)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -4599,7 +4810,7 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH_WOResolution_fromXPub)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -4853,7 +5064,7 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2PK)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -5066,7 +5277,7 @@ TEST_F(SignerTest, SpendTest_FromAccount_Reload)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -5412,7 +5623,7 @@ TEST_F(SignerTest, SpendTest_BIP32_Accounts)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -5674,7 +5885,7 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_Armory135)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -5902,7 +6113,7 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_BIP32)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -6131,7 +6342,7 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_Salted)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -6392,7 +6603,7 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_ECDH)
 
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -6647,7 +6858,7 @@ TEST_F(SignerTest, SpendTest_InjectSignature)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -6993,7 +7204,7 @@ TEST_F(SignerTest, SpendTest_InjectSignature_Multisig)
    initBDM();
    clients_->init();
    theBDMt_->start(Config::DBSettings::initMode());
-   theBDMt_->bdm()->blockUntilReady();
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
    auto bdm = theBDMt_->bdm();
    auto bdvID = DBTestUtils::registerBDV(
       clients_, Config::BitcoinSettings::getMagicBytes());
@@ -7420,7 +7631,7 @@ class ExtrasTest : public ::testing::Test
 protected:
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp()
+   void SetUp() override
    {
       FileUtils::removeDirectory(homedir_);
       std::filesystem::create_directory(homedir_);
@@ -7438,7 +7649,7 @@ protected:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       FileUtils::removeDirectory(homedir_);
       Config::reset();
@@ -9033,6 +9244,275 @@ TEST_F(ExtrasTest, PSBT)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_OutputScripts)
+{
+   //change outputs as Bitcoin Core's walletprocesspsbt fills them:
+   //P2SH-P2WPKH with its redeem script, P2WSH with its witness script
+   auto redeemScript = BtcUtils::getP2WPKHOutputScript(
+      READHEX("2222222222222222222222222222222222222222"));
+   auto witnessScript = BtcUtils::getP2PKHScript(
+      READHEX("3333333333333333333333333333333333333333"));
+
+   std::vector<std::pair<std::shared_ptr<ScriptRecipient>, BinaryData>> cases;
+   cases.emplace_back(std::make_shared<Recipient_P2SH>(
+      BtcUtils::getHash160(redeemScript), 1000), redeemScript);
+   cases.emplace_back(std::make_shared<Recipient_P2WSH>(
+      BtcUtils::getSha256(witnessScript), 2000), witnessScript);
+
+   uint8_t keyType = 0x00; //PSBT_OUT_REDEEM_SCRIPT
+   for (auto& testCase : cases) {
+      TxOut txout(testCase.first->getSerializedScript().getRef());
+
+      BinaryWriter bw;
+      bw.put_uint8_t(1); //key length
+      bw.put_uint8_t(keyType);
+      bw.put_var_int(testCase.second.getSize());
+      bw.put_BinaryData(testCase.second);
+      bw.put_uint8_t(0); //end of the output map
+
+      BinaryRefReader brr(bw.getDataRef());
+      std::shared_ptr<ScriptRecipient> recipient;
+      EXPECT_NO_THROW(recipient = ScriptRecipient::fromPSBT(brr, txout));
+      ASSERT_NE(recipient, nullptr);
+      EXPECT_EQ(recipient->getSerializedScript(),
+         testCase.first->getSerializedScript());
+      EXPECT_EQ(brr.getSizeRemaining(), 0U);
+
+      //carried over
+      BinaryWriter bwOut;
+      recipient->toPSBT(bwOut);
+      EXPECT_EQ(bwOut.getData(), bw.getData());
+
+      keyType = 0x01; //PSBT_OUT_WITNESS_SCRIPT
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_MultisigMorePartialSigsThanM)
+{
+   std::vector<BinaryData> pubkeys {
+      READHEX("029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f"),
+      READHEX("02dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d7"),
+      READHEX("03089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc")
+   };
+
+   //1-of-3 multisig paid to as P2WSH
+   BinaryWriter bwMs;
+   bwMs.put_uint8_t(0x51); //OP_1
+   for (const auto& pubkey : pubkeys) {
+      bwMs.put_uint8_t(33);
+      bwMs.put_BinaryData(pubkey);
+   }
+   bwMs.put_uint8_t(0x53); //OP_3
+   bwMs.put_uint8_t(OP_CHECKMULTISIG);
+   auto msScript = bwMs.getData();
+   auto scriptHash = BtcUtils::getSha256(msScript);
+   auto p2wshScript = BtcUtils::getP2WSHOutputScript(scriptHash);
+
+   BinaryData txHash;
+   txHash.resize(32);
+   memset(txHash.getPtr(), 0xaa, 32);
+   UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2wshScript);
+
+   Signer signer;
+   signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+   signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+      READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+
+   auto feed = std::make_shared<ResolverFeed_SpenderResolutionChecks>();
+   feed->hashMap.emplace(scriptHash, msScript);
+   signer.setFeed(feed);
+   signer.resolvePublicData();
+   ASSERT_TRUE(signer.isResolved());
+   ASSERT_FALSE(signer.isSigned());
+
+   //resolved PSBT ends with the input map's 0 then the output map's 0
+   auto psbt = signer.toPSBT();
+   ASSERT_EQ(psbt.getSliceRef(psbt.getSize() - 2, 2), READHEX("0000"));
+
+   //add a partial sig for each of the 3 keys to the input map
+   auto sigBd = READHEX("3044022074018ad4180097b873323c0015720b3684cc8123891048e7dbcd9b55ad679c99022073d369b740e3eb53dcefa33823c8070514ca55a7dd9544f157c167913261118c01");
+   BinaryWriter bw;
+   bw.put_BinaryDataRef(psbt.getSliceRef(0, psbt.getSize() - 2));
+   for (const auto& pubkey : pubkeys) {
+      bw.put_var_int(pubkey.getSize() + 1);
+      bw.put_uint8_t(0x02); //PSBT_IN_PARTIAL_SIG
+      bw.put_BinaryData(pubkey);
+      bw.put_var_int(sigBd.getSize());
+      bw.put_BinaryData(sigBd);
+   }
+   bw.put_uint8_t(0); //end of the input map
+   bw.put_uint8_t(0); //end of the output map
+
+   try {
+      auto signer2 = Signer::fromPSBT(bw.getDataRef());
+      EXPECT_TRUE(signer2.isSigned());
+   } catch (const std::exception& e) {
+      FAIL() << "fromPSBT threw: " << e.what();
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_GlobalProprietaryRoundTrip)
+{
+   //unsigned PSBT from the ExtrasTest.PSBT vectors
+   auto psbt = READHEX(
+      "70736274ff01009a020000000258e87a21b56daf0c23be8e7070456c336f7cba"
+      "a5c8757924f545887bb2abdd750000000000ffffffff838d0427d0ec650a68aa"
+      "46bb0b098aea4422c071b2ca78352a077959d07cea1d0100000000ffffffff02"
+      "70aaf00800000000160014d85c2b71d0060b09c9886aeb815e50991dda124d00"
+      "e1f5050000000016001400aea9a2e5f0f876a588df5546e8742d1d87008f0000"
+      "00000000000000");
+
+   //magic (5 bytes) + unsigned tx record (3 + 154): the global separator is next
+   ASSERT_EQ(psbt.getSize(), 167U);
+   ASSERT_EQ(psbt[162], 0x00);
+
+   //global proprietary record: key fc01, value aa
+   BinaryWriter bw;
+   bw.put_BinaryDataRef(psbt.getSliceRef(0, 162));
+   bw.put_BinaryData(READHEX("02fc0101aa"));
+   bw.put_BinaryDataRef(psbt.getSliceRef(162, psbt.getSize() - 162));
+
+   auto signer = Signer::fromPSBT(bw.getDataRef());
+   EXPECT_EQ(signer.toPSBT(), bw.getData());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_OutputBip32_UncompressedKey)
+{
+   Recipient_P2WPKH rec(READHEX("1111111111111111111111111111111111111111"), 1000);
+   TxOut txout(rec.getSerializedScript().getRef());
+   auto pubkey = READHEX("04" + std::string(128, '1'));
+
+   BinaryWriter bw;
+   bw.put_uint8_t(66);   //key length: type + 65 byte pubkey
+   bw.put_uint8_t(0x02); //PSBT_OUT_BIP32_DERIVATION
+   bw.put_BinaryData(pubkey);
+   bw.put_var_int(8);    //fingerprint + 1 step
+   bw.put_uint32_t(0x01020304);
+   bw.put_uint32_t(0x80000000);
+   bw.put_uint8_t(0);    //end of the output map
+
+   BinaryRefReader brr(bw.getDataRef());
+   auto recipient = ScriptRecipient::fromPSBT(brr, txout);
+   BinaryWriter bwOut;
+   recipient->toPSBT(bwOut);
+   EXPECT_EQ(bwOut.getData(), bw.getData());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_InputBip32_UncompressedKey)
+{
+   auto pubkey = READHEX(
+      "04ae1a62fe09c5f51b13905f07f06b99a2f7159b2225f374cd378d71302fa28414"
+      "e7aab37397f554a7df5f142c21c1b7303b8a0626f1baded5c72a704f7e6cd84c");
+
+   //1-of-1 multisig with an uncompressed key, paid to as P2WSH so that
+   //the PSBT carries the utxo
+   BinaryWriter bwMs;
+   bwMs.put_uint8_t(0x51); //OP_1
+   bwMs.put_uint8_t(65);
+   bwMs.put_BinaryData(pubkey);
+   bwMs.put_uint8_t(0x51); //OP_1
+   bwMs.put_uint8_t(OP_CHECKMULTISIG);
+   auto msScript = bwMs.getData();
+   auto scriptHash = BtcUtils::getSha256(msScript);
+   auto p2wshScript = BtcUtils::getP2WSHOutputScript(scriptHash);
+
+   BinaryData txHash;
+   txHash.resize(32);
+   memset(txHash.getPtr(), 0xaa, 32);
+   UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2wshScript);
+
+   Signer signer;
+   signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+   signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+      READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+
+   auto feed = std::make_shared<ResolverFeed_SpenderResolutionChecks>();
+   feed->hashMap.emplace(scriptHash, msScript);
+   signer.setFeed(feed);
+   signer.resolvePublicData();
+   ASSERT_TRUE(signer.isResolved());
+
+   //resolved PSBT ends with the input map's 0 then the output map's 0
+   auto psbt = signer.toPSBT();
+   ASSERT_EQ(psbt.getSliceRef(psbt.getSize() - 2, 2), READHEX("0000"));
+
+   //add a bip32 derivation for the uncompressed key to the input map
+   BinaryWriter bw;
+   bw.put_BinaryDataRef(psbt.getSliceRef(0, psbt.getSize() - 2));
+   bw.put_var_int(66);   //key length: type + 65 byte pubkey
+   bw.put_uint8_t(0x06); //PSBT_IN_BIP32_DERIVATION
+   bw.put_BinaryData(pubkey);
+   bw.put_var_int(8);    //fingerprint + 1 step
+   bw.put_uint32_t(0x01020304);
+   bw.put_uint32_t(0x80000000);
+   bw.put_uint8_t(0);    //end of the input map
+   bw.put_uint8_t(0);    //end of the output map
+
+   auto signer2 = Signer::fromPSBT(bw.getDataRef());
+   EXPECT_EQ(signer2.toPSBT(), bw.getData());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, SerializeState_SupportingTxs)
+{
+   //the 2 txs the inputs of the BIP174 test vector spend from
+   auto supportingTx1 = READHEX("0200000000010158e87a21b56daf0c23be8e7070456c336f7cbaa5c8757924f545887bb2abdd7501000000171600145f275f436b09a8cc9a2eb2a2f528485c68a56323feffffff02d8231f1b0100000017a914aed962d6654f9a2b36608eb9d64d2b260db4f1118700c2eb0b0000000017a914b7f5faf40e3d40a5a459b1db3535f2b72fa921e88702483045022100a22edcc6e5bc511af4cc4ae0de0fcd75c7e04d8c1c3a8aa9d820ed4b967384ec02200642963597b9b1bc22c75e9f3e117284a962188bf5e8a74c895089046a20ad770121035509a48eb623e10aace8bfd0212fdb8a8e5af3c94b0b133b95e114cab89e4f7965000000");
+   auto supportingTx2 = READHEX("0200000001aad73931018bd25f84ae400b68848be09db706eac2ac18298babee71ab656f8b0000000048473044022058f6fc7c6a33e1b31548d481c826c015bd30135aad42cd67790dab66d2ad243b02204a1ced2604c6735b6393e5b41691dd78b00f0c5942fb9f751856faa938157dba01feffffff0280f0fa020000000017a9140fb9463421696b82c833af241c78c17ddbde493487d0f20a270100000017a91429ca74f8a08f81999428185c97b5d852e4063f618765000000");
+   Tx tx1(supportingTx1);
+   Tx tx2(supportingTx2);
+
+   auto getUtxo = [](const Tx& tx, unsigned index)->UTXO
+   {
+      auto txOut = tx.getTxOutCopy(index);
+      return UTXO(txOut.getAmount(), UINT16_MAX, UINT16_MAX, index,
+         tx.getThisHash(), txOut.getScript());
+   };
+
+   //2 spenders, each from a different supporting tx
+   Signer signer;
+   signer.setVersion(2);
+   signer.addSpender(std::make_shared<ScriptSpender>(getUtxo(tx2, 0)));
+   signer.addSpender(std::make_shared<ScriptSpender>(getUtxo(tx1, 1)));
+   signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+      READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 149990000));
+   signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+      READHEX("00aea9a2e5f0f876a588df5546e8742d1d87008f"), 100000000));
+   signer.addSupportingTx(supportingTx1);
+   signer.addSupportingTx(supportingTx2);
+
+   auto checkSupportingTxs = [&](const Signer& theSigner)
+   {
+      EXPECT_EQ(theSigner.getTxInCount(), 2U);
+      EXPECT_EQ(theSigner.getSupportingTx(tx1.getThisHash()).serialize(),
+         supportingTx1);
+      EXPECT_EQ(theSigner.getSupportingTx(tx2.getThisHash()).serialize(),
+         supportingTx2);
+   };
+
+   //serializeState round trip
+   {
+      Signer signer2;
+      signer2.deserializeState(signer.serializeState());
+      checkSupportingTxs(signer2);
+      EXPECT_EQ(signer2.toPSBT(), signer.toPSBT());
+   }
+
+   //TxSigCollect round trip (default USTX format)
+   {
+      auto ustx = signer.toString(SignerStringFormat::TxSigCollect_Modern);
+      auto signer3 = Signer::fromString(ustx);
+      EXPECT_EQ(signer3.deserializedFromType(),
+         SignerStringFormat::TxSigCollect_Modern);
+      checkSupportingTxs(signer3);
+      EXPECT_EQ(signer3.toPSBT(), signer.toPSBT());
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, BitcoinMessage)
 {
    struct ResolverFeed_SignMessage : public ResolverFeed
@@ -9122,7 +9602,7 @@ class ExtrasTest_Mainnet : public ::testing::Test
 protected:
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void SetUp()
+   void SetUp() override
    {
       FileUtils::removeDirectory(homedir_);
       std::filesystem::create_directory(homedir_);
@@ -9139,7 +9619,7 @@ protected:
    }
 
    /////////////////////////////////////////////////////////////////////////////
-   virtual void TearDown(void)
+   void TearDown() override
    {
       FileUtils::removeDirectory(homedir_);
 
@@ -9241,6 +9721,192 @@ TEST_F(ExtrasTest_Mainnet, Bip32PathDiscovery)
          EXPECT_EQ(pathVec, keyPathPair.second);
       }
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+// The utxo scripts of a PSBT reach the script interpreter: loading the PSBT
+// resolves them (ScriptSpender::fromPSBT) and the signed state the GUI asks
+// the bridge for runs them (getSignedStateForInput ->
+// Signer::evaluateSignedState -> Signer::verify). The scripts below are
+// malformed, the PSBT has to load and evaluate as not signed.
+class MalformedScriptTest : public ExtrasTest
+{
+protected:
+   //a PSBT spending a witness utxo of 100000 sats locked by utxoScript, to
+   //one P2WPKH output (or no output). finalScriptSig, when not empty, is
+   //the input's final scriptSig, so that evaluateSignedState runs the
+   //scripts
+   static BinaryData makePSBT(const BinaryData& utxoScript,
+      const BinaryData& finalScriptSig, bool withOutput = true)
+   {
+      BinaryWriter unsignedTx;
+      unsignedTx.put_uint32_t(2);
+      unsignedTx.put_var_int(1);
+      unsignedTx.put_BinaryData(READHEX(
+         "1111111111111111111111111111111111111111111111111111111111111111"));
+      unsignedTx.put_uint32_t(0);
+      unsignedTx.put_var_int(0);
+      unsignedTx.put_uint32_t(UINT32_MAX);
+      if (withOutput) {
+         auto outputScript = READHEX(
+            "00145555555555555555555555555555555555555555");
+         unsignedTx.put_var_int(1);
+         unsignedTx.put_uint64_t(1000);
+         unsignedTx.put_var_int(outputScript.getSize());
+         unsignedTx.put_BinaryData(outputScript);
+      } else {
+         unsignedTx.put_var_int(0);
+      }
+      unsignedTx.put_uint32_t(0);
+
+      BinaryWriter witnessUtxo;
+      witnessUtxo.put_uint64_t(100000);
+      witnessUtxo.put_var_int(utxoScript.getSize());
+      witnessUtxo.put_BinaryData(utxoScript);
+
+      BinaryWriter psbt;
+      psbt.put_BinaryData(READHEX("70736274ff"));
+
+      //globals
+      psbt.put_var_int(1);
+      psbt.put_uint8_t(PSBT::ENUM_GLOBAL::PSBT_GLOBAL_UNSIGNED_TX);
+      psbt.put_var_int(unsignedTx.getSize());
+      psbt.put_BinaryData(unsignedTx.getData());
+      psbt.put_uint8_t(0);
+
+      //input
+      psbt.put_var_int(1);
+      psbt.put_uint8_t(PSBT::ENUM_INPUT::PSBT_IN_WITNESS_UTXO);
+      psbt.put_var_int(witnessUtxo.getSize());
+      psbt.put_BinaryData(witnessUtxo.getData());
+      if (!finalScriptSig.empty()) {
+         psbt.put_var_int(1);
+         psbt.put_uint8_t(PSBT::ENUM_INPUT::PSBT_IN_FINAL_SCRIPTSIG);
+         psbt.put_var_int(finalScriptSig.getSize());
+         psbt.put_BinaryData(finalScriptSig);
+      }
+      psbt.put_uint8_t(0);
+
+      //output
+      if (withOutput) {
+         psbt.put_uint8_t(0);
+      }
+      return psbt.getData();
+   }
+
+   //loads the PSBT and evaluates its signed state
+   static void checkNotSigned(const BinaryData& psbt)
+   {
+      auto signer = Signer::fromPSBT(psbt.getRef());
+      ASSERT_EQ(signer.getTxInCount(), 1U);
+
+      auto evalState = signer.evaluateSignedState();
+      EXPECT_FALSE(evalState.isValid());
+      EXPECT_FALSE(evalState.getSignedStateForInput(0).isValid());
+   }
+
+   //a 66 byte push that passes for a signature with SIGHASH_ALL
+   const std::string sigPush_ = "42"
+      "3030303030303030303030303030303030303030303030303030303030303030"
+      "303030303030303030303030303030303030303030303030303030303030303030"
+      "01";
+
+   //33 byte compressed pubkey push
+   const std::string pubKeyPush_ = "21"
+      "027979797979797979797979797979797979797979797979797979797979797979";
+};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(MalformedScriptTest, Drop_EmptyStack)
+{
+   //OP_1 | OP_DROP OP_DROP and OP_1 | OP_2DROP: popping the vector of an
+   //empty stack (UB) instead of throwing
+   checkNotSigned(makePSBT(READHEX("7575"), READHEX("51")));
+   checkNotSigned(makePSBT(READHEX("6d"), READHEX("51")));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(MalformedScriptTest, Pick_NegativeIndex)
+{
+   //OP_1 | -2 OP_PICK: a negative index passed the stack size check
+   checkNotSigned(makePSBT(READHEX("018279"), READHEX("51")));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(MalformedScriptTest, Roll_NegativeIndex)
+{
+   //OP_1 | -1 OP_ROLL: a negative index rolled nothing and the script
+   //went on to leave OP_1 on the stack
+   checkNotSigned(makePSBT(READHEX("01817a"), READHEX("51")));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(MalformedScriptTest, CheckSig_TxWithoutOutputs)
+{
+   //<sig> | <pubkey> OP_CHECKSIG, the unsigned tx has no outputs: the legacy
+   //sighash serialized txouts_[0] of an empty vector
+   checkNotSigned(makePSBT(
+      READHEX(pubKeyPush_ + "ac"), READHEX(sigPush_), false));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(MalformedScriptTest, Resolver_UnresolvedItem)
+{
+   //bare OP_CHECKSIG: the stack resolver gives the pubkey item no value
+   //and resolveStack dereferenced it when loading the PSBT
+   auto signer = Signer::fromPSBT(makePSBT(READHEX("ac"), {}).getRef());
+   EXPECT_EQ(signer.getTxInCount(), 1U);
+   EXPECT_FALSE(signer.evaluateSignedState().isValid());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(MalformedScriptTest, Resolver_UnresolvedReference)
+{
+   //bare OP_EQUALVERIFY: same, through resolveReferenceValue
+   auto signer = Signer::fromPSBT(makePSBT(READHEX("88"), {}).getRef());
+   EXPECT_EQ(signer.getTxInCount(), 1U);
+   EXPECT_FALSE(signer.evaluateSignedState().isValid());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+// Signer::getSpender and Signer::injectSignature take an input index: an
+// index equal to the spender count has to throw, like any index past it
+namespace {
+   std::shared_ptr<ScriptSpender> outpointSpender(uint8_t tag, unsigned id)
+   {
+      BinaryData hash;
+      hash.resize(32);
+      memset(hash.getPtr(), tag, 32);
+      return std::make_shared<ScriptSpender>(hash, id);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST(SignerIndexTest, GetSpender_OutOfRange)
+{
+   Signer signer;
+
+   //empty signer: index 0 read through the vector's null data pointer
+   EXPECT_THROW(signer.getSpender(0), ScriptException);
+
+   signer.addSpender(outpointSpender(0xaa, 0));
+   signer.addSpender(outpointSpender(0xbb, 1));
+   ASSERT_EQ(signer.getTxInCount(), 2U);
+
+   EXPECT_NO_THROW(signer.getSpender(1));
+   EXPECT_THROW(signer.getSpender(2), ScriptException);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST(SignerIndexTest, InjectSignature_OutOfRange)
+{
+   Signer signer;
+   signer.addSpender(outpointSpender(0xaa, 0));
+
+   SecureBinaryData sig(71);
+   EXPECT_THROW(signer.injectSignature(1, sig), std::runtime_error);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

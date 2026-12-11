@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig.                                         //
+//  Copyright (C) 2016-2026, goatpig.                                         //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -20,12 +20,15 @@
 #include <ZeroConf/Notifications.h>
 #include <Network/SocketWritePayload.h>
 #include <Network/WebSocketMessage.h>
+#include <Node/Status.h>
+#include <Node/RPC.h>
 
 #include "Server.h"
 #include "BtcWallet.h"
 
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <kj/exception.h>
 #include "capnp/BDV.capnp.h"
 
 using namespace Armory;
@@ -40,6 +43,53 @@ namespace {
          return Network::WebSocketMessagePartial::readMessageId(packet);
       }
       return UINT32_MAX;
+   }
+
+   std::unique_ptr<Network::Socket_WritePayload> makeErrorReply(
+      uint32_t msgId, const std::string& errStr)
+   {
+      auto builder = std::make_unique<capnp::MallocMessageBuilder>();
+      auto reply = builder->initRoot<Codec::BDV::Reply>();
+      reply.setMsgId(msgId);
+      reply.setSuccess(false);
+      reply.setError(errStr);
+      return std::make_unique<Network::WritePayload_Capnp>(
+         msgId, std::move(builder), std::vector<uint8_t>{});
+   }
+
+   //a request whose message does not decode, see decodeRequest
+   class UndecodableRequest : public std::runtime_error
+   {
+   public:
+      using std::runtime_error::runtime_error;
+   };
+
+   struct DecodedRequest
+   {
+      std::unique_ptr<capnp::MessageReader> reader;
+      Codec::BDV::Request::Reader request;
+   };
+
+   /*
+   capnp only checks the parts of a message that get read, so a request
+   that does not decode would fail somewhere down its handler, among the
+   handler's own errors. Walk all of it before anything acts on it.
+
+   The walk checks the structure of the message (segment table, pointer
+   bounds, nesting, size), not that each pointer is of the kind its field
+   has in the schema: that still fails in the handler, with an error reply.
+   */
+   DecodedRequest decodeRequest(const Network::CapnpReader& msgReader)
+   {
+      try {
+         DecodedRequest result;
+         result.reader = msgReader.getReader();
+         result.request = result.reader->getRoot<Codec::BDV::Request>();
+         result.request.totalSize();
+         return result;
+      } catch (const kj::Exception& e) {
+         throw UndecodableRequest(e.getDescription().cStr());
+      }
    }
 
    /////////////////////////////////////////////////////////////////////////////
@@ -64,7 +114,7 @@ namespace {
    {
       std::unique_ptr<capnp::MallocMessageBuilder> builder = nullptr;
 
-      static ReplyBuilder getNew(std::shared_ptr<BDV_Server_Object> bdv)
+      static ReplyBuilder getNew(std::shared_ptr<BdvClient> bdv)
       {
          if (bdv == nullptr) {
             throw std::runtime_error("null bdv");
@@ -98,7 +148,7 @@ namespace {
    ////
    ReplyBuilder parseBDVCommand(
       BdvRequest::Reader request,
-      std::shared_ptr<BDV_Server_Object> bdv,
+      std::shared_ptr<BdvClient> bdv,
       uint32_t msgId)
    {
       auto prepareReply = [&msgId](ReplyBuilder& rp)
@@ -109,6 +159,27 @@ namespace {
          reply.setSuccess(true);
          return reply.initBdv();
       };
+
+      switch (request.which())
+      {
+         case BdvRequest::Which::GET_TXS_BY_HASH:
+         case BdvRequest::Which::GET_TXS_BY_KEY:
+         case BdvRequest::Which::GET_TXIOS:
+         {
+            //these read the chain and the db, reject them until the bdm is
+            //ready. Wallet registration and goOnline are queued until then
+            if (bdv->bdm()->waitUntilReady(0ms) != BDMState::Ready) {
+               auto builder = ReplyBuilder::getNew(bdv);
+               prepareReply(builder);
+               builder.setError("bdm is not ready");
+               return builder;
+            }
+            break;
+         }
+
+         default:
+            break;
+      }
 
       switch (request.which())
       {
@@ -151,6 +222,7 @@ namespace {
          case BdvRequest::Which::GET_TXS_BY_HASH:
          {
             auto db = bdv->getDB();
+            auto blockData = bdv->bdm()->blockchainData();
             auto txHashList = request.getGetTxsByHash();
             std::map<Types::TxKey, Tx> results;
             std::set<Types::TxHash> possibleZcHashes;
@@ -158,17 +230,29 @@ namespace {
                BinaryDataRef hashBdr(txHash.begin(), txHash.end());
                try {
                   auto txKey = db->getDBKeyForHash(hashBdr);
+                  if (!Types::isTxKeyValid(txKey)) {
+                     //no known mined tx for this hash, maybe it's a zc?
+                     possibleZcHashes.emplace(hashBdr);
+                     continue;
+                  }
                   auto tx = bdv->bdm()->blockchainData()->getTx(txKey);
                   results.emplace(txKey, std::move(tx));
-               } catch (const std::exception&) {
-                  //could not get the tx, maybe it's a zc?
-                  possibleZcHashes.emplace(hashBdr);
-                  continue;
+               } catch (const TxHintCollision& collision) {
+                  //multiple candidates for this hash, look for a match
+                  try {
+                     auto solution = blockData->resolveTxHintCollision(collision);
+                     //we have a hard match
+                     results.emplace(solution.txKey, std::move(solution.tx));
+                  } catch (const NoSolutionException&) {
+                     //no known mined tx for this hash, maybe it's a zc?
+                     possibleZcHashes.emplace(hashBdr);
+                  }
                }
             }
 
-            if (!possibleZcHashes.empty()) {
-               auto mempool = bdv->zcContainer()->getSnapshot();
+            //there is no snapshot until the first zc
+            auto mempool = bdv->zcContainer()->getSnapshot();
+            if (!possibleZcHashes.empty() && mempool != nullptr) {
                for (const auto& txHash : possibleZcHashes) {
                   auto zcKey = mempool->getKeyForHash(txHash);
                   if (!Types::isTxKeyValid(zcKey)) {
@@ -192,6 +276,7 @@ namespace {
                capnTx.setKey(tx.first);
                capnTx.setIsChainedZc(tx.second.isChained());
                capnTx.setIsRbf(tx.second.isRBF());
+               capnTx.setTxTime(tx.second.getTxTime());
             }
             return builder;
          }
@@ -218,8 +303,8 @@ namespace {
                }
             }
 
-            if (!zcKeys.empty()) {
-               auto mempool = bdv->zcContainer()->getSnapshot();
+            auto mempool = bdv->zcContainer()->getSnapshot();
+            if (!zcKeys.empty() && mempool != nullptr) {
                for (auto zcKey : zcKeys) {
                   auto tx = mempool->getTxByKey(zcKey);
                   if (tx != nullptr) {
@@ -240,6 +325,7 @@ namespace {
                capnTx.setKey(tx.first);
                capnTx.setIsChainedZc(tx.second.isChained());
                capnTx.setIsRbf(tx.second.isRBF());
+               capnTx.setTxTime(tx.second.getTxTime());
             }
             return builder;
          }
@@ -278,7 +364,7 @@ namespace {
 
    ReplyBuilder parseWalletCommand(
       WalletRequest::Reader request,
-      std::shared_ptr<BDV_Server_Object> bdv,
+      std::shared_ptr<BdvClient> bdv,
       uint32_t msgId)
    {
       auto prepareReply = [&msgId](ReplyBuilder& rp)
@@ -332,7 +418,7 @@ namespace {
 
    ////
    ReplyBuilder parseRequest(Request::Reader& request,
-      unsigned msgId, std::shared_ptr<BDV_Server_Object> bdv)
+      unsigned msgId, std::shared_ptr<BdvClient> bdv)
    {
       switch (request.which())
       {
@@ -375,7 +461,7 @@ namespace {
                break;
             }
             clients->bdm()->signalStart(true);
-            break;
+            return nullptr;
          }
 
          case StaticRequest::Which::SHUTDOWN:
@@ -388,11 +474,11 @@ namespace {
 
             //run shutdown sequence in its own thread so that the server listen
             //loop can exit properly.
+            clients->bdm()->signalStart(false);
             std::thread shutdownThr([]{ WebSocketServer::shutdown(); });
             if (shutdownThr.joinable()) {
                shutdownThr.detach();
             }
-            clients->bdm()->signalStart(false);
             return nullptr;
          }
 
@@ -409,7 +495,188 @@ namespace {
             break;
          }
 
-         case StaticRequest::Which::RPC_BROADCAST:
+         case StaticRequest::Which::GET_NODE_STATUS:
+         {
+            auto nodeStatus = clients->bdm()->getNodeStatus();
+            auto nodeReply = staticReply.initGetNodeStatus();
+            nodeReply.setNode(
+               (Codec::Types::NodeStatus::NodeState)nodeStatus->state);
+            nodeReply.setIsSW(nodeStatus->segWitEnabled);
+            nodeReply.setRpc(
+               (Codec::Types::NodeStatus::RpcState)nodeStatus->rpcState);
+
+            auto chainNotif = nodeReply.initChain();
+            chainNotif.setChainState((Codec::Types::ChainStatus::ChainState)
+               nodeStatus->chainStatus.state);
+            chainNotif.setBlockSpeed(nodeStatus->chainStatus.blockSpeed);
+            chainNotif.setEta(nodeStatus->chainStatus.etaSeconds);
+            chainNotif.setProgress(nodeStatus->chainStatus.progressPct);
+            chainNotif.setBlocksLeft(nodeStatus->chainStatus.blocksLeft);
+            break;
+         }
+
+         default:
+            reply.setError("invalid static request");
+            reply.setSuccess(false);
+      }
+      return result;
+   }
+
+   ////
+   std::unique_ptr<capnp::MessageBuilder> parseChainRequest(
+      ChainRequest::Reader& request, unsigned msgId, Clients* clients,
+      Types::BdvId bdvId)
+   {
+      auto result = std::make_unique<capnp::MallocMessageBuilder>();
+      auto reply = result->initRoot<Codec::BDV::Reply>();
+      reply.setMsgId(msgId);
+
+      //these requests need the chain and the db, reject them until the
+      //bdm is ready
+      if (clients->bdm()->waitUntilReady(0ms) != BDMState::Ready) {
+         reply.setSuccess(false);
+         reply.setError("bdm is not ready");
+         return result;
+      }
+
+      reply.setSuccess(true);
+      auto chainReply = reply.initChain();
+
+      switch (request.which())
+      {
+         case ChainRequest::Which::GET_FEE_SCHEDULE:
+         {
+            try {
+               std::string strat = request.getGetFeeSchedule();
+               auto nodePtr = clients->bdm()->nodeRPC;
+               auto feeSchedule = nodePtr->getFeeSchedule(strat);
+
+               auto count = 0;
+               for (const auto& fee : feeSchedule.estimates) {
+                  if (fee.second.error.empty()) {
+                     ++count;
+                  }
+               }
+               if (count == 0) {
+                  throw std::runtime_error("could not fetch valid fees");
+               }
+
+               auto capnFeeSchedule = chainReply.initGetFeeSchedule(count);
+               unsigned i=0;
+               for (const auto& fee : feeSchedule.estimates) {
+                  if (!fee.second.error.empty()) {
+                     continue;
+                  }
+                  auto capnFee = capnFeeSchedule[i++];
+                  capnFee.setTarget(fee.first);
+                  capnFee.setFeeByte(fee.second.feeByte);
+                  capnFee.setSmartFee(fee.second.smartFee);
+               }
+            } catch (const std::exception& e) {
+               reply.setError(e.what());
+               reply.setSuccess(false);
+            }
+            break;
+         }
+
+         case ChainRequest::Which::GET_HEADERS_BY_HEIGHT:
+         {
+            auto bcPtr = clients->bdm()->blockchain();
+            if (bcPtr == nullptr) {
+               reply.setSuccess(false);
+               reply.setError("invalid bcPtr");
+               break;
+            }
+
+            auto headersRequest = request.getGetHeadersByHeight();
+            std::vector<std::shared_ptr<BlockHeader>> headers;
+            headers.reserve(headersRequest.size());
+            for (const auto height : headersRequest) {
+               try {
+                  auto header = bcPtr->getHeaderByHeight(height);
+                  headers.emplace_back(std::move(header));
+               } catch (const std::exception&) {
+                  continue;
+               }
+            }
+
+            auto capnHeaders = chainReply.initGetHeadersByHeight(headers.size());
+            unsigned i = 0;
+            for (const auto& header : headers) {
+               auto capnHeader = capnHeaders[i++];
+               const auto& thisHash = header->getThisHash();
+               capnHeader.setThisHash(capnp::Data::Builder(
+                  (uint8_t*)thisHash.data, 32));
+               const auto& prevHash = header->getPrevHash();
+               capnHeader.setPrevHash(capnp::Data::Builder(
+                  (uint8_t*)prevHash.data, 32));
+
+               capnHeader.setTimestamp(header->getTimestamp());
+               capnHeader.setBlockSize(header->getBlockSize());
+               capnHeader.setNumTxs(header->getNumTx());
+               capnHeader.setHeight(header->getBlockHeight());
+               capnHeader.setBlockId(header->getUniqueID());
+               capnHeader.setMainBranch(header->isMainBranch());
+            }
+            break;
+         }
+
+         case ChainRequest::Which::GET_HEADERS_BY_ID:
+         {
+            auto bcPtr = clients->bdm()->blockchain();
+            if (bcPtr == nullptr) {
+               reply.setSuccess(false);
+               reply.setError("invalid bcPtr");
+               break;
+            }
+
+            auto headersRequest = request.getGetHeadersById();
+            std::vector<std::shared_ptr<BlockHeader>> headers;
+            headers.reserve(headersRequest.size());
+            for (const auto blockId : headersRequest) {
+               try {
+                  auto header = bcPtr->getHeaderById(blockId);
+                  headers.emplace_back(std::move(header));
+               } catch (const std::exception&) {
+                  continue;
+               }
+            }
+
+            auto capnHeaders = chainReply.initGetHeadersById(headers.size());
+            unsigned i = 0;
+            for (const auto& header : headers) {
+               auto capnHeader = capnHeaders[i++];
+               const auto& thisHash = header->getThisHash();
+               capnHeader.setThisHash(capnp::Data::Builder(
+                  (uint8_t*)thisHash.data, 32));
+               const auto& prevHash = header->getPrevHash();
+               capnHeader.setPrevHash(capnp::Data::Builder(
+                  (uint8_t*)prevHash.data, 32));
+
+               capnHeader.setTimestamp(header->getTimestamp());
+               capnHeader.setBlockSize(header->getBlockSize());
+               capnHeader.setNumTxs(header->getNumTx());
+               capnHeader.setHeight(header->getBlockHeight());
+               capnHeader.setBlockId(header->getUniqueID());
+               capnHeader.setMainBranch(header->isMainBranch());
+            }
+            break;
+         }
+
+         case ChainRequest::Which::GET_TOP_BLOCK_HEIGHT:
+         {
+            auto bcPtr = clients->bdm()->blockchain();
+            if (bcPtr != nullptr) {
+               auto top = bcPtr->top();
+               chainReply.setGetTopBlockHeight(top->getBlockHeight());
+            } else {
+               reply.setSuccess(false);
+               reply.setError("invalid bcPtr");
+            }
+            break;
+         }
+
+         case ChainRequest::Which::RPC_BROADCAST:
          {
             auto bdv = clients->get(bdvId);
             if (bdv == nullptr) {
@@ -435,7 +702,7 @@ namespace {
             break;
          }
 
-         case StaticRequest::Which::BROADCAST:
+         case ChainRequest::Which::BROADCAST:
          {
             auto txList = request.getBroadcast();
             std::vector<BinaryDataRef> rawZcVec;
@@ -447,152 +714,10 @@ namespace {
             return nullptr;
          }
 
-         case StaticRequest::Which::GET_NODE_STATUS:
-         {
-            auto nodeStatus = clients->bdm()->getNodeStatus();
-
-            auto nodeReply = staticReply.initGetNodeStatus();
-            nodeReply.setNode(
-               (Codec::Types::NodeStatus::NodeState)nodeStatus->state);
-            nodeReply.setIsSW(nodeStatus->segWitEnabled);
-            nodeReply.setRpc(
-               (Codec::Types::NodeStatus::RpcState)nodeStatus->rpcState);
-
-            auto chainNotif = nodeReply.initChain();
-            chainNotif.setChainState((Codec::Types::ChainStatus::ChainState)
-               nodeStatus->chainStatus.state());
-            chainNotif.setBlockSpeed(nodeStatus->chainStatus.getBlockSpeed());
-            chainNotif.setEta(nodeStatus->chainStatus.getETA());
-            chainNotif.setProgress(nodeStatus->chainStatus.getProgressPct());
-            chainNotif.setBlocksLeft(nodeStatus->chainStatus.getBlocksLeft());
-            break;
-         }
-
-         case StaticRequest::Which::GET_FEE_SCHEDULE:
-         {
-            try {
-               std::string strat = request.getGetFeeSchedule();
-               auto nodePtr = clients->bdm()->nodeRPC;
-               auto feeSchedule = nodePtr->getFeeSchedule(strat);
-               auto capnFeeSchedule = staticReply.initGetFeeSchedule(feeSchedule.size());
-
-               unsigned i=0;
-               for (const auto& fee : feeSchedule) {
-                  auto capnFee = capnFeeSchedule[i++];
-                  capnFee.setTarget(fee.first);
-                  capnFee.setFeeByte(fee.second.feeByte);
-                  capnFee.setSmartFee(fee.second.smartFee);
-               }
-            } catch (const std::exception& e) {
-               reply.setError(e.what());
-               reply.setSuccess(false);
-            }
-            break;
-         }
-
-         case StaticRequest::Which::GET_HEADERS_BY_HEIGHT:
-         {
-            auto bcPtr = clients->bdm()->blockchain();
-            if (bcPtr == nullptr) {
-               reply.setSuccess(false);
-               reply.setError("invalid bcPtr");
-               break;
-            }
-
-            auto headersRequest = request.getGetHeadersByHeight();
-            std::vector<std::shared_ptr<BlockHeader>> headers;
-            headers.reserve(headersRequest.size());
-            for (const auto height : headersRequest) {
-               try {
-                  auto header = bcPtr->getHeaderByHeight(height);
-                  headers.emplace_back(std::move(header));
-               } catch (const std::exception&) {
-                  continue;
-               }
-            }
-
-            auto capnHeaders = staticReply.initGetHeadersByHeight(headers.size());
-            unsigned i = 0;
-            for (const auto& header : headers) {
-               auto capnHeader = capnHeaders[i++];
-               const auto& thisHash = header->getThisHash();
-               capnHeader.setThisHash(capnp::Data::Builder(
-                  (uint8_t*)thisHash.data, 32));
-               const auto& prevHash = header->getPrevHash();
-               capnHeader.setPrevHash(capnp::Data::Builder(
-                  (uint8_t*)prevHash.data, 32));
-
-               capnHeader.setTimestamp(header->getTimestamp());
-               capnHeader.setBlockSize(header->getBlockSize());
-               capnHeader.setNumTxs(header->getNumTx());
-               capnHeader.setHeight(header->getBlockHeight());
-               capnHeader.setBlockId(header->getUniqueID());
-               capnHeader.setMainBranch(header->isMainBranch());
-            }
-            break;
-         }
-
-         case StaticRequest::Which::GET_HEADERS_BY_ID:
-         {
-            auto bcPtr = clients->bdm()->blockchain();
-            if (bcPtr == nullptr) {
-               reply.setSuccess(false);
-               reply.setError("invalid bcPtr");
-               break;
-            }
-
-            auto headersRequest = request.getGetHeadersById();
-            std::vector<std::shared_ptr<BlockHeader>> headers;
-            headers.reserve(headersRequest.size());
-            for (const auto blockId : headersRequest) {
-               try {
-                  auto header = bcPtr->getHeaderById(blockId);
-                  headers.emplace_back(std::move(header));
-               } catch (const std::exception&) {
-                  continue;
-               }
-            }
-
-            auto capnHeaders = staticReply.initGetHeadersById(headers.size());
-            unsigned i = 0;
-            for (const auto& header : headers) {
-               auto capnHeader = capnHeaders[i++];
-               const auto& thisHash = header->getThisHash();
-               capnHeader.setThisHash(capnp::Data::Builder(
-                  (uint8_t*)thisHash.data, 32));
-               const auto& prevHash = header->getPrevHash();
-               capnHeader.setPrevHash(capnp::Data::Builder(
-                  (uint8_t*)prevHash.data, 32));
-
-               capnHeader.setTimestamp(header->getTimestamp());
-               capnHeader.setBlockSize(header->getBlockSize());
-               capnHeader.setNumTxs(header->getNumTx());
-               capnHeader.setHeight(header->getBlockHeight());
-               capnHeader.setBlockId(header->getUniqueID());
-               capnHeader.setMainBranch(header->isMainBranch());
-            }
-            break;
-         }
-
-         case StaticRequest::Which::GET_TOP_BLOCK_HEIGHT:
-         {
-            auto bcPtr = clients->bdm()->blockchain();
-            if (bcPtr != nullptr) {
-               auto top = bcPtr->top();
-               staticReply.setGetTopBlockHeight(top->getBlockHeight());
-            } else {
-               reply.setSuccess(false);
-               reply.setError("invalid bcPtr");
-            }
-            break;
-         }
-
          default:
-            std::cout << "request.which(): " << request.which() << std::endl;
-            reply.setError("invalid static request");
+            reply.setError("invalid chain request");
             reply.setSuccess(false);
       }
-
       return result;
    }
 }
@@ -644,27 +769,39 @@ BdvPtr&& BDV_Payload::moveBdvPtr()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// BDV_Server_Object
-void BDV_Server_Object::setup()
+// BdvClient
+BdvClient::BdvClient(
+   Types::BdvId id, std::shared_ptr<BlockDataManager> bdm,
+   std::shared_ptr<NotifQueue> queue) :
+   BlockDataViewer(bdm), bdvID_(id), notifQueue_(queue)
 {
-   started_.store(0, std::memory_order_relaxed);
-   packetProcess_threadLock_.store(0, std::memory_order_relaxed);
-   notificationProcess_threadLock_.store(0, std::memory_order_relaxed);
+   setup();
+}
 
-   isReadyPromise_ = std::make_shared<std::promise<bool>>();
-   isReadyFuture_ = isReadyPromise_->get_future();
+BdvClient::~BdvClient()
+{
+   haltThreads();
+}
 
-   switch (Armory::Config::DBSettings::getServiceType())
+////////
+void BdvClient::setup()
+{
+   running_.store(0, std::memory_order_relaxed);
+   packetProcessSpinLock.store(0, std::memory_order_relaxed);
+   notificationProcessSpinLock_.store(0, std::memory_order_relaxed);
+   isReadyFuture_ = isReadyPromise_.get_future();
+
+   switch (Config::DBSettings::getServiceType())
    {
       case SERVICE_WEBSOCKET:
       case SERVICE_UNITTEST_WITHWS:
       {
-         notifications_ = std::make_unique<WS_Callback>(getID());
+         pushToClient = std::make_unique<PushToWSClient>(getID());
          break;
       }
 
       case SERVICE_UNITTEST:
-         notifications_ = std::make_unique<UnitTest_Callback>();
+         pushToClient = std::make_unique<PushToTestClient>();
          break;
 
       default:
@@ -672,7 +809,38 @@ void BDV_Server_Object::setup()
    }
 }
 
-std::vector<uint8_t>& BDV_Server_Object::getScratchPad()
+Types::BdvId BdvClient::getID() const
+{
+   return bdvID_;
+}
+
+////////
+void BdvClient::startThreads()
+{
+   if (running_.fetch_or(1, std::memory_order_relaxed) != 0) {
+      return;
+   }
+   initT_ = std::thread([this]{ this->init(); });
+}
+
+void BdvClient::haltThreads()
+{
+   running_.store(-1, std::memory_order_relaxed);
+   bdmReadyCV_.notify_all();
+   if (registrationBatch_ != nullptr) {
+      //this object is instantiated only while the registration mutex is held
+      registrationBatch_->halt();
+   }
+   if (pushToClient != nullptr) {
+      pushToClient->shutdown();
+   }
+   if (initT_.joinable()) {
+      initT_.join();
+   }
+}
+
+////////
+std::vector<uint8_t>& BdvClient::getScratchPad()
 {
    if (scratchPad_.empty()) {
       scratchPad_.resize(SCRATCHPAD_SIZE);
@@ -680,51 +848,44 @@ std::vector<uint8_t>& BDV_Server_Object::getScratchPad()
    return scratchPad_;
 }
 
-///////////////////////////////////////////////////////////////////////////////
-BDV_Server_Object::BDV_Server_Object(
-   Types::BdvId id, std::shared_ptr<BlockDataManager> bdm) :
-   BlockDataViewer(bdm), bdvID_(id)
+////////
+bool BdvClient::waitOnBDMReady()
 {
-   setup();
-}
+   while (running_.load(std::memory_order_relaxed) == 1) {
+      //check if bdm is ready
+      auto state = bdm_->waitUntilReady(0ms);
+      switch (state)
+      {
+         case BDMState::Uninitialized:
+         case BDMState::Initializing:
+         {
+            std::unique_lock<std::mutex> lock(cvMutex_);
+            bdmReadyCV_.wait_for(lock, 1s);
+            break;
+         }
 
-BDV_Server_Object::~BDV_Server_Object()
-{
-   haltThreads();
-}
+         case BDMState::Ready:
+            return true;
 
-Types::BdvId BDV_Server_Object::getID() const
-{
-   return bdvID_;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-void BDV_Server_Object::startThreads()
-{
-   if (started_.fetch_or(1, std::memory_order_relaxed) != 0) {
-      return;
+         case BDMState::InitializationFailed:
+            return false;
+      }
    }
-   initT_ = std::thread([this]{ this->init(); });
+   return false;
 }
 
-void BDV_Server_Object::haltThreads()
-{
-   if(notifications_ != nullptr) {
-      notifications_->shutdown();
-   }
-   if (initT_.joinable()) {
-      initT_.join();
-   }
-}
-
-///////////////////////////////////////////////////////////////////////////////
-void BDV_Server_Object::init()
+void BdvClient::init()
 {
    auto notifyBdv = [this](bool ready)
    {
-      auto& scratchPad = getScratchPad();
+      /*
+      This runs on initT_, while the worker threads can be building a reply
+      for this bdv in its scratchpad (processCommand only serializes the
+      workers), so use a buffer of our own.
+      */
+      std::vector<uint8_t> firstSegment(SCRATCHPAD_SIZE);
       kj::ArrayPtr<capnp::word> arrayPtr(
-         reinterpret_cast<capnp::word*>(scratchPad.data()),
+         reinterpret_cast<capnp::word*>(firstSegment.data()),
          SCRATCHPAD_SIZE / sizeof(capnp::word)
       );
       capnp::MallocMessageBuilder message(arrayPtr,
@@ -734,18 +895,18 @@ void BDV_Server_Object::init()
       auto notifList = notifs.initNotifs(1);
       auto notif = notifList[0];
       if (ready) {
-         auto readyNotif = notif.initReady();
+         auto readyNotif = notif.initConnectionIsReady();
          readyNotif.setHeight(blockchain().top()->getBlockHeight());
          readyNotif.setBranchHeight(UINT32_MAX);
       } else {
-         notif.setRegistered();
+         notif.setRegistrationDone();
       }
 
       //we expect this message to be smaller than our scratchpad
       auto flat = capnp::messageToFlatArray(message);
       auto bytes = flat.asBytes();
       std::vector<uint8_t> replyRaw(bytes.begin(), bytes.end());
-      notifications_->push(std::make_unique<Network::WritePayload_Raw>(
+      pushToClient->push(std::make_unique<Network::WritePayload_Raw>(
          WEBSOCKET_CALLBACK_ID, replyRaw));
    };
 
@@ -769,13 +930,23 @@ void BDV_Server_Object::init()
       //finality callback
       auto promRegister = std::make_shared<std::promise<bool>>();
       auto futRegister = promRegister->get_future();
-      auto callback = [promRegister] (bool success)
-      { promRegister->set_value(success); };
+      auto callback = [promRegister](bool success){
+         try {
+            promRegister->set_value(success);
+         } catch (const std::future_error&) {
+            //prom already set, nothing to do
+         }
+      };
 
       //push one big batch to scraddr filter
-      auto batch = std::make_shared<RegistrationBatch>(
+      if (registrationBatch_ != nullptr) {
+         LOGERR << "bdv already has a pending registration batch!";
+         isReadyPromise_.set_value();
+         return;
+      }
+      registrationBatch_ = std::make_shared<RegistrationBatch>(
          walletIds, std::move(addresses), isNew, callback);
-      saf_->pushAddressBatch(batch);
+      saf_->pushAddressBatch(registrationBatch_);
 
       //wait on registration callback
       bool registrationSuccess = false;
@@ -795,10 +966,12 @@ void BDV_Server_Object::init()
          registrationSuccess = futRegister.get();
          notifyBdv(false);
       }
+      registrationBatch_.reset();
+
       if (!registrationSuccess) {
          //TODO: should notify client and disconnect it
          LOGERR << "failed to register addresses for bdv!";
-         isReadyPromise_->set_value(false);
+         isReadyPromise_.set_value();
          return;
       }
 
@@ -826,21 +999,22 @@ void BDV_Server_Object::init()
    }
 
    //signal bdv that registration is done, then wait on bdm ready
-   bdm_->blockUntilReady();
+   auto isReady = waitOnBDMReady();
 
    //mark bdv object as ready and send ready notif
-   isReadyPromise_->set_value(true);
-   notifyBdv(true);
+   isReadyPromise_.set_value();
+   notifyBdv(isReady);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-void BDV_Server_Object::processNotification(
+void BdvClient::processNotification(
    std::shared_ptr<BDV_Notification> notifPtr)
 {
    auto action = notifPtr->actionType();
    if (action < BDV_Progress) {
       //skip all but progress notifications if BDV isn't ready
-      if (isReadyFuture_.wait_for(0s) != std::future_status::ready) {
+      auto sharedFut = isReadyFuture_;
+      if (sharedFut.wait_for(0s) != std::future_status::ready) {
          return;
       }
    }
@@ -972,14 +1146,12 @@ void BDV_Server_Object::processNotification(
          auto notifList = notifs.initNotifs(1);
          auto notif = notifList[0];
          auto progressNotif = notif.initProgress();
-
          auto payload =
             std::dynamic_pointer_cast<BDV_Notification_Progress>(notifPtr);
 
-         progressNotif.setPhase((uint32_t)payload->phase);
-         progressNotif.setProgress(payload->progress);
-         progressNotif.setTime(payload->time);
-         progressNotif.setNumericProgress(payload->numericProgress);
+         progressNotif.setPhase((Codec::Types::ScanProgress::Phase)payload->tick.phase);
+         progressNotif.setProgress(payload->tick.progress);
+         progressNotif.setEtaSec(payload->tick.etaSec);
 
          if (payload->walletIDs.empty()) {
             break;
@@ -1008,15 +1180,15 @@ void BDV_Server_Object::processNotification(
 
          auto chainNotif = nodeNotif.getChain();
          chainNotif.setChainState((Codec::Types::ChainStatus::ChainState)
-            nodeStatus->chainStatus.state());
-         chainNotif.setBlockSpeed(nodeStatus->chainStatus.getBlockSpeed());
-         chainNotif.setEta(nodeStatus->chainStatus.getETA());
-         chainNotif.setProgress(nodeStatus->chainStatus.getProgressPct());
-         chainNotif.setBlocksLeft(nodeStatus->chainStatus.getBlocksLeft());
+            nodeStatus->chainStatus.state);
+         chainNotif.setBlockSpeed(nodeStatus->chainStatus.blockSpeed);
+         chainNotif.setEta(nodeStatus->chainStatus.etaSeconds);
+         chainNotif.setProgress(nodeStatus->chainStatus.progressPct);
+         chainNotif.setBlocksLeft(nodeStatus->chainStatus.blocksLeft);
          break;
       }
 
-      case BDV_Action::BDV_Error:
+      case BDV_Error:
       {
          auto notifList = notifs.initNotifs(1);
          auto notif = notifList[0];
@@ -1025,16 +1197,16 @@ void BDV_Server_Object::processNotification(
          auto payload =
             std::dynamic_pointer_cast<BDV_Notification_Error>(notifPtr);
 
-         errorNotif.setCode(payload->errStruct.errCode_);
-         if (!payload->errStruct.errData_.empty()) {
+         errorNotif.setCode(payload->errStruct.errorCode);
+         if (!payload->errStruct.errorData.empty()) {
             errorNotif.setErrData(capnp::Data::Builder(
-               (uint8_t*)payload->errStruct.errData_.getPtr(),
-               payload->errStruct.errData_.getSize()
+               (uint8_t*)payload->errStruct.errorData.getPtr(),
+               payload->errStruct.errorData.getSize()
             ));
          }
 
-         if (!payload->errStruct.errorStr_.empty()) {
-            errorNotif.setErrStr(payload->errStruct.errorStr_);
+         if (!payload->errStruct.errorStr.empty()) {
+            errorNotif.setErrStr(payload->errStruct.errorStr);
          }
          break;
       }
@@ -1043,55 +1215,59 @@ void BDV_Server_Object::processNotification(
          return;
    }
 
-   notifications_->push(
+   pushToClient->push(
       std::make_unique<Network::WritePayload_Capnp>(
          WEBSOCKET_CALLBACK_ID,
          std::move(message), std::move(firstSegment)));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-void BDV_Server_Object::registerWallet(WalletRegistrationRequest& regReq)
+void BdvClient::registerWallet(WalletRegistrationRequest& regReq)
 {
    std::unique_lock<std::mutex> lock(registerWalletMutex_);
-   if (isReadyFuture_.wait_for(0s) != std::future_status::ready) {
+   auto sharedFut = isReadyFuture_;
+   if (sharedFut.wait_for(0s) != std::future_status::ready) {
       //the bdv maintenance thread hasn't started yet, queue the request
       walletRegistrationQueue_.emplace_back(std::move(regReq));
       return;
    }
 
+   auto notifyLbd =
+   [notifQueue=notifQueue_, bdvId=getID(), wId=regReq.walletId]
+   (bool success)->void {
+      if (!success) {
+         return;
+      }
+      notifQueue->push_back(std::make_shared<BDV_Notification_Refresh>(
+         bdvId, BDV_registrationCompleted, wId));
+   };
+
    //TODO: notify on failed registration too
-   registerAWallet(regReq, [this, wId=regReq.walletId](bool success){
-      if (success) { flagRefresh(BDV_registrationCompleted, wId); }
-   });
+   registerAWallet(regReq, notifyLbd);
 }
 
-////////////////////////////////////////////////////////////////////////////////
-void BDV_Server_Object::flagRefresh(BDV_refresh refresh,
+void BdvClient::flagRefresh(BDV_refresh refresh,
    const std::string& refreshID)
 {
-   auto notif = std::make_unique<BDV_Notification_Refresh>(
-      getID(), refresh, refreshID);
-
-   if (notifLambda_) {
-      notifLambda_(std::move(notif));
-   }
+   notifQueue_->push_back(std::make_unique<BDV_Notification_Refresh>(
+      getID(), refresh, refreshID));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-Network::WebSocketMessagePartial BDV_Server_Object::preparePayload(
-   std::shared_ptr<BDV_Payload> packet)
+Network::WebSocketMessagePartial BdvClient::preparePayload(
+   std::shared_ptr<BDV_Payload> payload)
 {
    /*
    Only ever one thread gets this far at any given time, therefor none of the
    underlying objects need to be thread safe
    */
 
-   if (packet == nullptr) {
-      LOGWARN << "null packet";
+   if (payload == nullptr) {
+      LOGWARN << "null payload";
       return {};
    }
 
-   auto msgId = packet->getMessageID();
+   auto msgId = payload->getMessageID();
    if (msgId != UINT32_MAX) {
       //get the PartialMessage object for this id
       auto msgIter = messageMap_.find(msgId);
@@ -1103,12 +1279,12 @@ Network::WebSocketMessagePartial BDV_Server_Object::preparePayload(
       auto& msgRef = msgIter->second;
 
       //try to reconstruct the message
-      auto packetData = packet->moveData();
-      auto parsed = msgRef.parsePacket(packetData);
+      auto payloadData = payload->moveData();
+      auto parsed = msgRef.parsePacket(payloadData);
       if (!parsed) {
          //failed to reconstruct from this packet, this
          //shouldn't happen anymore
-         LOGWARN << "failed to parse packet, reinjecting. " <<
+         LOGWARN << "failed to parse payload, reinjecting. " <<
             "!This shouldn't happen anymore!";
          return {};
       }
@@ -1142,7 +1318,7 @@ Network::WebSocketMessagePartial BDV_Server_Object::preparePayload(
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-std::unique_ptr<BDV_Notification_ZC> BDV_Server_Object::createZcNotification(
+std::unique_ptr<BDV_Notification_ZC> BdvClient::createZcNotification(
    const std::set<Types::ScrAddr>& addrSet)
 {
    auto packet = std::make_shared<ZeroConf::ZcNotificationPacket>(getID());
@@ -1172,48 +1348,29 @@ std::unique_ptr<BDV_Notification_ZC> BDV_Server_Object::createZcNotification(
 Clients::Clients(std::shared_ptr<BlockDataManager> bdm) :
    bdm_(bdm)
 {
-   masterIsConnected_.store(false, std::memory_order_relaxed);
+   outerBDVNotifStack_ = std::make_shared<BdvClient::NotifQueue>();
 }
 
-///////////////////////////////////////////////////////////////////////////////
 std::shared_ptr<BlockDataManager> Clients::bdm() const
 {
    return bdm_;
 }
 
-///////////////////////////////////////////////////////////////////////////////
 void Clients::init()
 {
    run_.store(true, std::memory_order_relaxed);
-
-   auto mainthread = [this](void)->void {
-      notificationThread();
-   };
-
-   auto outerthread = [this](void)->void {
-      bdvMaintenanceLoop();
-   };
-
-   auto innerthread = [this](void)->void {
-      bdvMaintenanceThread();
-   };
-
-   auto parserThread = [this](void)->void {
-      this->messageParserThread();
-   };
 
    auto unregistrationThread = [this](void)->void {
       this->unregisterBDVThread();
    };
 
-   auto rpcThread = [this](void)->void {
-      this->broadcastThroughRPC();
-   };
-
-   controlThreads_.push_back(std::thread(mainthread));
-   controlThreads_.push_back(std::thread(outerthread));
-   controlThreads_.push_back(std::thread(rpcThread));
-   unregThread_ = std::thread(unregistrationThread);
+   controlThreads_.emplace("bdm_notif_loop",
+      std::thread([this](){ bdmNotificationLoop(); }));
+   controlThreads_.emplace("bdv outer notif loop",
+      std::thread([this](){ bdvOuterNotificationLoop(); }));
+   controlThreads_.emplace("rpc broadcast thread",
+      std::thread([this](){ this->broadcastThroughRPC(); }));
+   unregThread_ = std::thread([this](){ this->unregisterBDVThread(); });
 
    unsigned innerThreadCount = 2;
    if (Config::DBSettings::getDbType() == ARMORY_DB_TYPE::Super &&
@@ -1221,49 +1378,57 @@ void Clients::init()
       innerThreadCount = std::thread::hardware_concurrency();
    }
    for (unsigned i = 0; i < innerThreadCount; i++) {
-      controlThreads_.push_back(std::thread(innerthread));
-      controlThreads_.push_back(std::thread(parserThread));
+      controlThreads_.emplace(
+         std::format("bdv inner notif loop #{}/{}", i, innerThreadCount),
+         std::thread([this](){ bdvInnerNotificationLoop(); }));
+      controlThreads_.emplace(
+         std::format("bdv parser thread #{}/{}", i, innerThreadCount),
+         std::thread([this](){ this->messageParserThread(); }));
    }
 
    auto callbackPtr = std::make_unique<ZeroConf::ZeroConfCallbacks_BDV>(this);
    bdm_->registerZcCallbacks(std::move(callbackPtr));
-
-   if (Config::NetworkSettings::ephemeralPeers()) {
-      //shutdown within 5sec of starting an ephemeral db if the master client
-      //has yet to connect
-      auto masterCheckThr = std::thread([this](){
-         std::this_thread::sleep_for(5s);
-         if (masterIsConnected_.load(std::memory_order_relaxed) == false) {
-            LOGERR << "master client did not connect within imparted time, exiting";
-            WebSocketServer::shutdown();
-         }
-      });
-      if (masterCheckThr.joinable()) {
-         masterCheckThr.detach();
-      }
-   }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-std::shared_ptr<BDV_Server_Object> Clients::get(Types::BdvId id) const
+std::shared_ptr<BdvClient> Clients::get(Types::BdvId id) const
 {
    return BDVs_.get(id);
 }
 
-///////////////////////////////////////////////////////////////////////////////
-void Clients::bdvMaintenanceLoop()
+std::set<Armory::Types::BdvId> Clients::getBdvIds() const
 {
+   std::set<Armory::Types::BdvId> ids;
+   auto bdvMap = BDVs_.get();
+   for (auto& mapEntry : bdvMap) {
+      ids.emplace(mapEntry.first);
+   }
+   return ids;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+void Clients::bdvOuterNotificationLoop()
+{
+   /* grabs a bdv and passes it the target notification */
+
    while (true) {
       std::shared_ptr<BDV_Notification> notifPtr;
       try {
-         notifPtr = std::move(outerBDVNotifStack_.pop_front());
+         notifPtr = std::move(outerBDVNotifStack_->pop_front());
       } catch (const Threading::StopBlockingLoop&) {
          LOGINFO << "Exiting BDV event loop";
          break;
       }
 
       if (notifPtr->broadcast()) {
-         const auto& bdvs = BDVs_.get();
+         if (notifPtr->actionType() == BDV_UpdateNodeStatus) {
+            //replace notif ptr with actual node status notif
+            auto nodeStatus = bdm()->getNodeStatus();
+            LOGINFO << "bdm node status broadcast:\n" << nodeStatus->toString();
+            notifPtr = std::make_shared<BDV_Notification_NodeStatus>(
+               nodeStatus);
+         }
+         auto bdvs = BDVs_.get();
          for (const auto& bdv_pair : bdvs) {
             auto notifPacket = std::make_shared<BDV_Notification_Packet>();
             notifPacket->bdvPtr = bdv_pair.second;
@@ -1281,9 +1446,10 @@ void Clients::bdvMaintenanceLoop()
    }
 }
 
-///////////////////////////////////////////////////////////////////////////////
-void Clients::bdvMaintenanceThread()
+void Clients::bdvInnerNotificationLoop()
 {
+   /* processes individual bdv notifs */
+
    while (true) {
       std::shared_ptr<BDV_Notification_Packet> notifPtr;
       try {
@@ -1299,7 +1465,7 @@ void Clients::bdvMaintenanceThread()
 
       auto bdvPtr = notifPtr->bdvPtr;
       unsigned zero = 0;
-      if (!bdvPtr->notificationProcess_threadLock_.compare_exchange_weak(
+      if (!bdvPtr->notificationProcessSpinLock_.compare_exchange_weak(
          zero, 1)) {
          //Failed to grab lock, there's already a thread processing a payload
          //for this bdv. Insert the payload back into the queue. Another 
@@ -1313,7 +1479,7 @@ void Clients::bdvMaintenanceThread()
       }
 
       bdvPtr->processNotification(notifPtr->notifPtr);
-      bdvPtr->notificationProcess_threadLock_.store(0);
+      bdvPtr->notificationProcessSpinLock_.store(0);
    }
 }
 
@@ -1345,30 +1511,18 @@ void Clients::shutdown()
    unregisterAllBDVs();
 
    //shutdown maintenance threads
-   outerBDVNotifStack_.completed();
+   outerBDVNotifStack_->completed();
    innerBDVNotifStack_.completed();
-   packetQueue_.terminate();
+   payloadQueue_.terminate();
 
-   //exit BDM maintenance thread
-   bdm_->shutdown();
-   for (auto& thr : controlThreads_) {
-      if (thr.joinable()) {
-         thr.join();
-      }
-   }
-}
+   //exit BDM notification handler thread
+   bdm_->notificationQueue->terminate();
 
-void Clients::setMasterIsConnected(bool isConnected)
-{
-   if (isConnected) {
-      masterIsConnected_.store(true, std::memory_order_relaxed);
-   } else if (masterIsConnected_.load(std::memory_order_relaxed) == true &&
-      Config::NetworkSettings::ephemeralPeers()) {
-      //master disconnected from ephemeral db, time to shut it down
-      masterIsConnected_.store(false, std::memory_order_relaxed);
-      std::thread shutdownThr([]{ WebSocketServer::shutdown(); });
-      if (shutdownThr.joinable()) {
-         shutdownThr.detach();
+   //wait on all control threads
+   for (auto& thrPair : controlThreads_) {
+      LOGDEBUG << "joining control thread: " << thrPair.first;
+      if (thrPair.second.joinable()) {
+         thrPair.second.join();
       }
    }
 }
@@ -1395,12 +1549,8 @@ bool Clients::registerBDV(const std::string& magicWord, Types::BdvId bdvId)
       return false;
    }
 
-   auto newBDV = std::make_shared<BDV_Server_Object>(bdvId, bdm_);
-   auto notiflbd = [this](std::unique_ptr<BDV_Notification> notifPtr)
-   {
-      this->outerBDVNotifStack_.push_back(std::move(notifPtr));
-   };
-   newBDV->notifLambda_ = notiflbd;
+   auto newBDV = std::make_shared<BdvClient>(
+      bdvId, bdm_, outerBDVNotifStack_);
 
    //add to BDVs map
    BDVs_.add(newBDV);
@@ -1414,7 +1564,6 @@ void Clients::unregisterBDV(Types::BdvId bdvId)
    unregBDVQueue_.push_back(std::move(bdvId));
 }
 
-///////////////////////////////////////////////////////////////////////////////
 void Clients::unregisterBDVThread()
 {
    while (true) {
@@ -1427,12 +1576,12 @@ void Clients::unregisterBDVThread()
       }
 
       //grab bdv ptr
-      std::shared_ptr<BDV_Server_Object> bdvPtr;
+      std::shared_ptr<BdvClient> bdvPtr;
       {
          std::unique_lock<std::mutex> lock(BDVs_.mu);
          auto bdvIter = BDVs_.bdvs.find(bdvId);
          if (bdvIter == BDVs_.bdvs.end()) {
-            return;
+            continue;
          }
 
          //copy shared_ptr and erase from bdv map
@@ -1442,7 +1591,7 @@ void Clients::unregisterBDVThread()
 
       if (bdvPtr == nullptr) {
          LOGERR << "empty bdv ptr before unregistration";
-         return;
+         continue;
       }
 
       //shutdown bdv threads
@@ -1455,17 +1604,18 @@ void Clients::unregisterBDVThread()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-void Clients::notificationThread()
+void Clients::bdmNotificationLoop()
 {
    if (bdm_ == nullptr) {
       throw std::runtime_error("BDM is null!");
    }
+   auto bdmNotifQueue = bdm_->notificationQueue;
 
    while (true) {
       bool timedout = true;
       std::shared_ptr<BDV_Notification> notifPtr;
       try {
-         notifPtr = std::move(bdm_->notificationStack.pop_front(60s));
+         notifPtr = std::move(bdmNotifQueue->pop_front(60s));
          timedout = false;
       } catch (const Threading::StackTimedOutException&) {
          //nothing to do
@@ -1487,11 +1637,11 @@ void Clients::notificationThread()
       }
       auto aType = notifPtr->actionType();
       auto fatal = notifPtr->fatal();
-      outerBDVNotifStack_.push_back(std::move(notifPtr));
+      outerBDVNotifStack_->push_back(std::move(notifPtr));
 
       //is this a fatal error notif?
       if (aType == BDV_Error && fatal) {
-         std::thread shutdownThr([this]{ this->shutdown(); });
+         std::thread shutdownThr([]{ WebSocketServer::shutdown(); });
          shutdownThr.detach();
          return;
       }
@@ -1511,19 +1661,36 @@ void Clients::parseStandAlonePayload(std::shared_ptr<BDV_Payload> payloadPtr)
       return;
    }
 
-   auto msgReader = msg.getReader();
-   auto capnReader = msgReader->getReader();
    try {
-      auto request = capnReader->getRoot<Codec::BDV::Request>();
-      if (!request.isStatic()) {
-         //we only allow static requests in here
-         return;
+      auto msgReader = msg.getReader();
+      auto decoded = decodeRequest(*msgReader);
+      auto request = decoded.request;
+      std::unique_ptr<capnp::MessageBuilder> builderPtr;
+      switch (request.which())
+      {
+         case Codec::BDV::Request::Which::STATIC:
+         {
+            auto staticRequest = request.getStatic();
+            builderPtr = parseStaticRequest(
+               staticRequest, request.getMsgId(), this,
+               payloadPtr->getBdvID(), payloadPtr->getPubkey());
+            break;
+         }
+
+         case Codec::BDV::Request::Which::CHAIN:
+         {
+            auto chainRequest = request.getChain();
+            builderPtr = parseChainRequest(
+               chainRequest, request.getMsgId(), this,
+               payloadPtr->getBdvID());
+            break;
+         }
+
+         default:
+            //we only allow static and chain requests in here
+            return;
       }
 
-      auto staticRequest = request.getStatic();
-      auto builderPtr = parseStaticRequest(
-         staticRequest, request.getMsgId(), this,
-         payloadPtr->getBdvID(), payloadPtr->getPubkey());
       if (builderPtr != nullptr) {
          WebSocketServer::write(payloadPtr->getBdvID(),
             std::make_unique<Network::WritePayload_Capnp>(
@@ -1531,8 +1698,16 @@ void Clients::parseStandAlonePayload(std::shared_ptr<BDV_Payload> payloadPtr)
                std::move(builderPtr), std::vector<uint8_t>{})
          );
       }
-   } catch (const std::runtime_error& e) {
-      LOGDEBUG << "failed to parse msg with error: " << e.what();
+   } catch (const UndecodableRequest& e) {
+      //not a request: drop the client instead of answering it
+      LOGWARN << std::format("dropping client {:x}, request does not decode: {}",
+         payloadPtr->getBdvID(), e.what());
+      WebSocketServer::dropConnection(payloadPtr->getBdvID());
+   } catch (const std::exception& e) {
+      //capnp exceptions do not derive from std::runtime_error
+      LOGWARN << "failed to parse msg with error: " << e.what();
+      WebSocketServer::write(payloadPtr->getBdvID(),
+         makeErrorReply(payloadPtr->getMessageID(), e.what()));
    }
 }
 
@@ -1542,7 +1717,7 @@ void Clients::messageParserThread()
    while (true) {
       std::shared_ptr<BDV_Payload> payloadPtr;
       try {
-         payloadPtr = std::move(packetQueue_.pop_front());
+         payloadPtr = std::move(payloadQueue_.pop_front());
       } catch (const Threading::StopBlockingLoop&) {
          break;
       }
@@ -1561,12 +1736,12 @@ void Clients::messageParserThread()
       }
 
       unsigned zero = 0;
-      if (bdvPtr && !bdvPtr->packetProcess_threadLock_.compare_exchange_weak(
+      if (bdvPtr && !bdvPtr->packetProcessSpinLock.compare_exchange_weak(
          zero, 1, std::memory_order_relaxed, std::memory_order_relaxed)) {
          //Failed to grab lock, there's already a thread processing a payload
          //for this bdv. Insert the payload back into the queue. Another
          //thread will eventually pick it up and successfully grab the lock
-         packetQueue_.push_back(std::move(payloadPtr));
+         payloadQueue_.push_back(std::move(payloadPtr));
          continue;
       }
 
@@ -1580,12 +1755,27 @@ void Clients::messageParserThread()
       */
 
       std::unique_lock<std::mutex> lock(bdvPtr->processPacketMutex_);
-      auto result = processCommand(payloadPtr);
+      std::unique_ptr<Network::Socket_WritePayload> result;
+      bool dropClient = false;
+      try {
+         result = processCommand(payloadPtr);
+      } catch (const UndecodableRequest& e) {
+         //not a request: drop the client instead of answering it
+         LOGWARN << std::format(
+            "dropping client {:x}, request does not decode: {}",
+            payloadPtr->getBdvID(), e.what());
+         dropClient = true;
+      } catch (const std::exception& e) {
+         //a malformed request should fail on its own, not end this thread
+         LOGWARN << "failed to process command with error: " << e.what();
+         result = makeErrorReply(payloadPtr->getMessageID(), e.what());
+      }
 
       //check if the map has the next message
       {
          auto iter = bdvPtr->messageMap_.find(bdvPtr->lastValidMessageId_ + 1);
-         if (iter != bdvPtr->messageMap_.end() && iter->second.isReady()) {
+         if (!dropClient &&
+            iter != bdvPtr->messageMap_.end() && iter->second.isReady()) {
             /*
             We have the next message and it is ready, push a packet
             with no data on the queue to assign this bdv a new processing
@@ -1593,20 +1783,26 @@ void Clients::messageParserThread()
 
             This is done because we don't want one bdv to hog a thread
             constantly if it has a lot of queued up messages. It should
-            complete for a thread like all other bdv objects, regardless
+            compete for a thread like all other bdv objects, regardless
             of its message queue depth.
             */
             auto flagPacket = std::make_shared<BDV_Payload>(
                BinaryData{}, bdvPtr, payloadPtr->getBdvID(),
                payloadPtr->getPubkey());
-            packetQueue_.push_back(std::move(flagPacket));
+            payloadQueue_.push_back(std::move(flagPacket));
          }
       }
       //release the locks
       lock.unlock();
-      bdvPtr->packetProcess_threadLock_.store(0);
+      bdvPtr->packetProcessSpinLock.store(0);
 
-      //write return value if any
+      if (dropClient) {
+         //closing the socket unregisters the bdv
+         WebSocketServer::dropConnection(payloadPtr->getBdvID());
+         continue;
+      }
+
+      //write back the reply if any
       if (result != nullptr) {
          WebSocketServer::write(
             payloadPtr->getBdvID(),
@@ -1620,7 +1816,7 @@ void Clients::messageParserThread()
 void Clients::broadcastThroughRPC()
 {
    auto notifyError = [this](
-      const BinaryData& hash, std::shared_ptr<BDV_Server_Object> bdvPtr,
+      const BinaryData& hash, std::shared_ptr<BdvClient> bdvPtr,
       int errCode, const std::string& verbose)->void
    {
       auto notifPacket = std::make_shared<BDV_Notification_Packet>();
@@ -1640,28 +1836,28 @@ void Clients::broadcastThroughRPC()
       }
 
       //create & set a zc batch for this tx
-      Tx tx(*packet.rawTx_);
-      std::vector<BinaryData> hashes = { tx.getThisHash() };
+      std::vector<BinaryData> hashes;
+      try {
+         Tx tx(*packet.rawTx_);
+         hashes.emplace_back(tx.getThisHash());
+      } catch (const std::exception& e) {
+         //invalid tx, notify the bdv and move on to the next broadcast
+         LOGWARN << "rpc broadcast: invalid tx: " << e.what();
+         notifyError({}, packet.bdvPtr_,
+            (int)ArmoryErrorCodes::ZcBroadcast_Error, e.what());
+         continue;
+      }
       auto zcPtr = bdm_->zeroConfCont();
 
-      //feed the watcher map with all relevant bdv ids
-      {
-         //if this is a RPC fallback from a timed out P2P zc push
-         //we may have extra requestors attached to this broadcast
-         std::set<Types::BdvId> extraRequestors;
-         for (const auto& exReq : packet.extraRequestors_) {
-            extraRequestors.emplace(exReq->getID());
-         }
-
-         if (!zcPtr->insertWatcherEntry(
-            *hashes.begin(), packet.rawTx_, //tx
-            packet.bdvPtr_->getID(),
-            extraRequestors, //extra requestor, in case this is a fallback
-            false)) { //do not process watcher node invs for this entry
-            //there is already a watcher entry for this tx, our request has been 
-            //attached to it, skip the RPC broadcast
-            continue;
-         }
+      //feed the watcher map
+      if (!zcPtr->insertWatcherEntry(
+         *hashes.begin(), packet.rawTx_, //tx
+         packet.bdvPtr_->getID(),
+         {}, //no extra requestors
+         false)) { //do not process watcher node invs for this entry
+         //there is already a watcher entry for this tx, our request has been
+         //attached to it, skip the RPC broadcast
+         continue;
       }
 
       auto batchPtr = zcPtr->initiateZcBatch(
@@ -1695,22 +1891,17 @@ void Clients::broadcastThroughRPC()
                LOGWARN << "rpc broadcast promise was already set";
             }
 
-            //signal all extra requestors for an already-in-mempool error
-            for (auto& requestor : packet.extraRequestors_) {
-               notifyError(*hashes.begin(), requestor,
-                  (int)ArmoryErrorCodes::ZcBroadcast_AlreadyInMempool,
-                  "Extra requestor RPC broadcast error: Already in mempool");
-            }
-
             LOGINFO << "rpc broadcast success";
             break;
          }
 
          default:
-            LOGINFO << "RPC broadcast for tx: " << hashes.begin()->toHexStr() <<
-               ", verbose: " << verbose;
+            LOGWARN << std::format(
+               "RPC broadcast error for tx: {}, verbose: {}",
+               hashes.begin()->toHexStr(), verbose);
 
             //cleanup watcher map
+            std::set<BdvPtr> extraRequestors;
             auto watcherEntry = zcPtr->eraseWatcherEntry(*hashes.begin());
             if (watcherEntry != nullptr) {
                if (!watcherEntry->extraRequestors.empty()) {
@@ -1720,36 +1911,46 @@ void Clients::broadcastThroughRPC()
                      if (bdvIter == BDVs_.bdvs.end()) {
                         continue;
                      }
-                     packet.extraRequestors_.emplace(bdvIter->second);
+                     extraRequestors.emplace(bdvIter->second);
                   }
                }
             }
 
-            //fail the batch promise
-            batchPtr->isReadyPromise->set_exception(
-               std::make_exception_ptr(ZeroConf::ZcBatchError{}));
+            //fail the batch promise, unless it was set already (e.g. by
+            //a P2P reject for this tx)
+            try {
+               batchPtr->isReadyPromise->set_exception(
+                  std::make_exception_ptr(ZeroConf::ZcBatchError{}));
+            } catch (const std::future_error&) {
+               LOGWARN << "rpc broadcast promise was already set";
+            }
 
             //notify the bdv of the error
-            std::stringstream errMsg;
-            errMsg << "RPC broadcast error: " << verbose;
             notifyError(*hashes.begin(), packet.bdvPtr_,
-               result, errMsg.str());
+               result, verbose);
 
             //notify extra requestors of the error as well
-            for (auto& requestor : packet.extraRequestors_) {
-               std::stringstream reqMsg;
-               reqMsg << "Extra requestor broadcast error: " << verbose;
+            for (auto& requestor : extraRequestors) {
                notifyError(*hashes.begin(), requestor,
-                  result, reqMsg.str());
+                  result, verbose);
             }
       }
    }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+std::shared_ptr<BDV_Payload> Clients::snoopOnPayloadQueue()
+{
+   if (Config::DBSettings::getServiceType() == SERVICE_UNITTEST_WITHWS) {
+      //only allowed in unit tests
+      return payloadQueue_.pop_front();
+   }
+   throw std::runtime_error("not allowed outside of tests");
+}
+
 void Clients::queuePayload(std::shared_ptr<BDV_Payload>& payload)
 {
-   packetQueue_.push_back(std::move(payload));
+   payloadQueue_.push_back(std::move(payload));
 }
 
 ////////
@@ -1769,9 +1970,8 @@ std::unique_ptr<Network::Socket_WritePayload> Clients::processCommand(
    if (msgReader == nullptr) {
       throw std::runtime_error("invalid reader");
    }
-   auto capnReader = msgReader->getReader();
-
-   auto request = capnReader->getRoot<Codec::BDV::Request>();
+   auto decoded = decodeRequest(*msgReader);
+   auto request = decoded.request;
    switch (request.which())
    {
       case Codec::BDV::Request::Which::STATIC:
@@ -1781,6 +1981,21 @@ std::unique_ptr<Network::Socket_WritePayload> Clients::processCommand(
          auto builderPtr = parseStaticRequest(
             staticRequest, request.getMsgId(), this,
             payload->getBdvID(), payload->getPubkey());
+         if (builderPtr != nullptr) {
+            return std::make_unique<Network::WritePayload_Capnp>(
+               payload->getMessageID(), std::move(builderPtr),
+               std::vector<uint8_t>{}
+            );
+         }
+         break;
+      }
+
+      case Codec::BDV::Request::Which::CHAIN:
+      {
+         //process chain command
+         auto chainRequest = request.getChain();
+         auto builderPtr = parseChainRequest(
+            chainRequest, request.getMsgId(), this, payload->getBdvID());
          if (builderPtr != nullptr) {
             return std::make_unique<Network::WritePayload_Capnp>(
                payload->getMessageID(), std::move(builderPtr),
@@ -1838,9 +2053,41 @@ void Clients::p2pBroadcast(Types::BdvId bdvId, std::vector<BinaryDataRef>& rawZC
       Tx tx(rawZcRef);
       auto hash = tx.getThisHash();
 
-      auto dbKey = db->getDBKeyForHash(hash);
-      if (Types::isTxKeyValid(dbKey)) {
-         //notify the bdv of the error
+      bool isMined = false;
+      try {
+         //do we know this txhash?
+         auto candidateTxKey = db->getDBKeyForHash(hash);
+         if (Types::isTxKeyValid(candidateTxKey)) {
+            /*
+            We have a txkey for this hash, do a hard check against
+            the actual tx data
+            */
+            try {
+               //if the collision check doesn't throw, there is a known mined
+               //tx for this key
+               std::set<Types::TxKey> hints{candidateTxKey};
+               auto solution = bdm_->blockchainData()->resolveTxHintCollision(
+                  TxHintCollision{hash, hints});
+               isMined = true;
+            } catch (const NoSolutionException&) {
+               //we do not know of a TxKey which points to a tx carrying
+               //our desired hash: we can conclude this tx isn't mined
+            }
+         }
+      } catch (const TxHintCollision& collision){
+         //multiple candidates, look for a solution
+         try {
+            //same as before, no throw == mined tx
+            auto solution = bdm_->blockchainData()->resolveTxHintCollision(
+               collision);
+            isMined = true;
+         } catch (const NoSolutionException&) {
+            //no known solution, this tx is not mined
+         }
+      }
+
+      if (isMined) {
+         //this hash is mined, notify the bdv of the error
          auto notifPacket = std::make_shared<BDV_Notification_Packet>();
          notifPacket->bdvPtr = BDVs_.get(bdvId);
 
@@ -1859,58 +2106,34 @@ void Clients::p2pBroadcast(Types::BdvId bdvId, std::vector<BinaryDataRef>& rawZC
    auto errorCallback = [this, bdvId](
       std::vector<ZeroConf::ZeroConfBatchFallbackStruct> zcVec)->void
    {
-      std::vector<RpcBroadcastPacket> rpcPackets;
+      //no RPC fallback, a timeout is reported like the other errors: the
+      //client picks the way to broadcast
       auto bdvPtr = BDVs_.get(bdvId);
       for (const auto& fallbackStruct : zcVec) {
-         std::set<std::shared_ptr<BDV_Server_Object>> extraRequestors;
+         //signal error to caller
+         auto notifPacket = std::make_shared<BDV_Notification_Packet>();
+         notifPacket->bdvPtr = bdvPtr;
+         notifPacket->notifPtr = std::make_shared<BDV_Notification_Error>(
+            bdvId,
+            (int)fallbackStruct.err, fallbackStruct.txHash, std::string{}
+         );
+         innerBDVNotifStack_.push_back(std::move(notifPacket));
+
+         //then signal extra requestors
          for (const auto& extraBdvId : fallbackStruct.extraRequestors) {
-            auto secondBdv = BDVs_.get(extraBdvId);
-            if (secondBdv == nullptr) {
+            auto extraBDV = BDVs_.get(extraBdvId);
+            if (extraBDV == nullptr) {
                continue;
             }
-            extraRequestors.emplace(secondBdv);
-         }
 
-         if (fallbackStruct.err != ArmoryErrorCodes::ZcBatch_Timeout) {
-            //signal error to caller
             auto notifPacket = std::make_shared<BDV_Notification_Packet>();
-            notifPacket->bdvPtr = bdvPtr;
+            notifPacket->bdvPtr = extraBDV;
             notifPacket->notifPtr = std::make_shared<BDV_Notification_Error>(
-               bdvId,
+               extraBDV->getID(),
                (int)fallbackStruct.err, fallbackStruct.txHash, std::string{}
             );
             innerBDVNotifStack_.push_back(std::move(notifPacket));
-
-            //then signal extra requestors
-            for (const auto& extraBDV : extraRequestors) {
-               auto notifPacket = std::make_shared<BDV_Notification_Packet>();
-               notifPacket->bdvPtr = extraBDV;
-               notifPacket->notifPtr = std::make_shared<BDV_Notification_Error>(
-                  extraBDV->getID(),
-                  (int)fallbackStruct.err, fallbackStruct.txHash, std::string{}
-               );
-               innerBDVNotifStack_.push_back(std::move(notifPacket));
-            }
-
-            //finally, skip RPC fallback
-            continue;
          }
-
-         //tally timed out zc
-         RpcBroadcastPacket packet;
-         packet.rawTx_ = fallbackStruct.rawTxPtr;
-         packet.bdvPtr_ = bdvPtr;
-         packet.extraRequestors_ = std::move(extraRequestors);
-         rpcPackets.emplace_back(std::move(packet));
-      }
-
-      if (rpcPackets.empty()) {
-         return;
-      }
-
-      //push through rpc
-      for (auto& packet : rpcPackets) {
-         rpcBroadcastQueue_.push_back(std::move(packet));
       }
    };
 
@@ -1920,27 +2143,26 @@ void Clients::p2pBroadcast(Types::BdvId bdvId, std::vector<BinaryDataRef>& rawZC
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// Callback
-Callback::~Callback()
+// PushToClient
+PushToClient::~PushToClient()
 {}
 
-///////////////////////////////////////////////////////////////////////////////
-void WS_Callback::push(std::unique_ptr<Network::Socket_WritePayload> payload)
+void PushToWSClient::push(
+   std::unique_ptr<Network::Socket_WritePayload> payload)
 {
    //write to socket
    WebSocketServer::write(bdvID_, std::move(payload));
 }
 
-///////////////////////////////////////////////////////////////////////////////
-void UnitTest_Callback::push(
+////////
+void PushToTestClient::push(
    std::unique_ptr<Network::Socket_WritePayload> payload)
 {
    //stash the notification, unit test will pull it as needed
    notifQueue_.push_back(std::move(payload));
 }
 
-///////////////////////////////////////////////////////////////////////////////
-BinaryData UnitTest_Callback::getNotification()
+BinaryData PushToTestClient::getNotification()
 {
    try {
       auto notifPtr = notifQueue_.pop_front();
@@ -1954,7 +2176,7 @@ BinaryData UnitTest_Callback::getNotification()
 
 ///////////////////////////////////////////////////////////////////////////////
 // BDVMap
-void BDVMap::add(std::shared_ptr<BDV_Server_Object> bdvObj)
+void BDVMap::add(std::shared_ptr<BdvClient> bdvObj)
 {
    std::unique_lock<std::mutex> lock(mu);
    bdvs.emplace(bdvObj->getID(), bdvObj);
@@ -1966,7 +2188,7 @@ void BDVMap::del(Types::BdvId bdvId)
    bdvs.erase(bdvId);
 }
 
-std::shared_ptr<BDV_Server_Object> BDVMap::get(Types::BdvId bdvId) const
+std::shared_ptr<BdvClient> BDVMap::get(Types::BdvId bdvId) const
 {
    std::unique_lock<std::mutex> lock(mu);
    auto iter = bdvs.find(bdvId);
@@ -1976,7 +2198,7 @@ std::shared_ptr<BDV_Server_Object> BDVMap::get(Types::BdvId bdvId) const
    return iter->second;
 }
 
-std::map<Types::BdvId, std::shared_ptr<BDV_Server_Object>> BDVMap::get() const
+std::map<Types::BdvId, std::shared_ptr<BdvClient>> BDVMap::get() const
 {
    std::unique_lock<std::mutex> lock(mu);
    return bdvs;

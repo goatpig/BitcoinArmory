@@ -857,8 +857,8 @@ std::pair<SecureBinaryData, SecureBinaryData> SecurePrint::encrypt(
    /*
    2. extend the passphrase
    */
-   Wallets::Encryption::KdfRomix kdf{spKDFBytes, 1, salt_.getRef()};
-   auto encryptionKey = kdf.DeriveKey(passphrase_);
+   auto encryptionKey = Wallets::Encryption::KdfRomix::deriveKey(
+      {spKDFBytes, 1, salt_.getRef()}, passphrase_);
 
    /*
    3. Encrypt the data. We use the libbtc call directly because
@@ -940,10 +940,9 @@ SecureBinaryData SecurePrint::decrypt(
    }
 
    //kdf the passphrase
-   Wallets::Encryption::KdfRomix kdf{spKDFBytes, 1, salt_.getRef()};
-   auto encryptionKey = kdf.DeriveKey(passphrase);
+   auto encryptionKey = Wallets::Encryption::KdfRomix::deriveKey(
+      {spKDFBytes, 1, salt_.getRef()}, passphrase);
 
-   //
    auto decrypt = [this, &encryptionKey](
       const BinaryDataRef& ciphertext, SecureBinaryData& result)->bool
    {

@@ -10,7 +10,7 @@
 #include "BridgeSocket.h"
 #include "./Wallets/Manager.h"
 #include "./Wallets/TxIOCache.h"
-#include "./Wallets/Notifications.h"
+#include "./Notifications.h"
 
 #include <Utils/ArmoryConfig.h>
 #include <Utils/BtcUtils.h>
@@ -37,6 +37,7 @@
 #include <AsyncClient.h>
 #include <TxClasses.h>
 
+#include "BridgeSocket.h"
 #include "DBSetup.h"
 #include "PassphrasePrompt.h"
 
@@ -262,20 +263,20 @@ namespace
       }
    }
 
-   void nodeStatusToCapnp (std::shared_ptr<DBClientClasses::NodeStatus> nodeStatus,
+   void nodeStatusToCapnp (const Node::Status& nodeStatus,
       NodeStatus::Builder& capnNodeStatus)
    {
-      capnNodeStatus.setNode((NodeStatus::NodeState)nodeStatus->state());
-      capnNodeStatus.setRpc((NodeStatus::RpcState)nodeStatus->rpcState());
-      capnNodeStatus.setIsSW(nodeStatus->isSegWitEnabled());
+      capnNodeStatus.setNode((NodeStatus::NodeState)nodeStatus.state);
+      capnNodeStatus.setRpc((NodeStatus::RpcState)nodeStatus.rpcState);
+      capnNodeStatus.setIsSW(nodeStatus.segWitEnabled);
 
       auto capnChainState = capnNodeStatus.initChain();
-      const auto& chainState = nodeStatus->chainStatus();
-      capnChainState.setChainState((ChainStatus::ChainState)chainState.state());
-      capnChainState.setBlockSpeed(chainState.getBlockSpeed());
-      capnChainState.setProgress(chainState.getProgressPct());
-      capnChainState.setEta(chainState.getETA());
-      capnChainState.setBlocksLeft(chainState.getBlocksLeft());
+      const auto& chainStatus = nodeStatus.chainStatus;
+      capnChainState.setChainState((ChainStatus::ChainState)chainStatus.state);
+      capnChainState.setBlockSpeed(chainStatus.blockSpeed);
+      capnChainState.setProgress(chainStatus.progressPct);
+      capnChainState.setEta(chainStatus.etaSeconds);
+      capnChainState.setBlocksLeft(chainStatus.blocksLeft);
    }
 
    void utxosToCapnp(const std::vector<::UTXO>& utxos,
@@ -311,15 +312,15 @@ namespace
    }
 
    Wallets::Progress::Func getWalletProgressLbd(
-      CppBridge* bridgePtr, const CallbackId& callbackId)
+      CppBridge* bridgePtr, const PromptId& promptId)
    {
-      return [bridgePtr, callbackId](
+      return [bridgePtr, promptId](
          std::unique_ptr<Wallets::Progress::State> statePtr)
       {
          capnp::MallocMessageBuilder notifMessage;
          auto fromBridge = notifMessage.initRoot<FromBridge>();
-         auto notif = fromBridge.initNotification();
-         notif.setCallbackId(callbackId);
+         auto notif = fromBridge.initPrompt();
+         notif.setId(promptId);
          auto prog = notif.initWalletProgress();
 
          switch (statePtr->type())
@@ -395,11 +396,11 @@ namespace
       bridgePtr->writeToClient(serialized);
    }
 
-   void sendCallbackCleanup(CppBridge* bridgePtr, const CallbackId& callbackId)
+   void sendPromptCleanup(CppBridge* bridgePtr, const PromptId& promptId)
    {
       capnp::MallocMessageBuilder message;
-      auto notif = message.initRoot<FromBridge>().initNotification();
-      notif.setCallbackId(callbackId);
+      auto notif = message.initRoot<FromBridge>().initPrompt();
+      notif.setId(promptId);
       notif.setCleanup();
       auto serialized = serializeCapnp(message);
       bridgePtr->writeToClient(serialized);
@@ -435,20 +436,20 @@ namespace
       }
    }
 
-   std::function<std::unique_ptr<Passphrase::Params>(void)> getSetPassFunc(
-      CppBridge* bridgePtr, const CallbackId& callbackId, bool priv)
+   std::function<std::unique_ptr<Passphrase::PassAndParams>(void)> getSetPassFunc(
+      CppBridge* bridgePtr, const PromptId& promptId, bool priv)
    {
-      return [bridgePtr, callbackId, priv]()->std::unique_ptr<Passphrase::Params>
+      return [bridgePtr, promptId, priv]()
       {
          auto counterBd = fortuna.generateRandom(4);
-         auto notifCounter = *(uint32_t*)counterBd.getPtr();
+         auto replyId = *(uint32_t*)counterBd.getPtr();
 
          //create set passphrase notif
          capnp::MallocMessageBuilder notifMessage;
          auto fromBridge = notifMessage.initRoot<FromBridge>();
-         auto notif = fromBridge.initNotification();
-         notif.setCallbackId(callbackId);
-         notif.setCounter(notifCounter);
+         auto notif = fromBridge.initPrompt();
+         notif.setId(promptId);
+         notif.setReplyId(replyId);
          auto wltCrt = notif.initSetPassphrase();
          if (priv) {
             wltCrt.setPrivatePass();
@@ -458,69 +459,70 @@ namespace
          auto notifSerialized = serializeCapnp(notifMessage);
 
          //reply handler
-         auto prom = std::make_shared<std::promise<Seeds::PromptReply>>();
+         auto prom = std::make_shared<std::promise<Passphrase::PromptReply>>();
          auto fut = prom->get_future();
-         auto replyLbd = [prom](const Seeds::PromptReply& reply)->bool
+         auto replyLbd = [prom](const Passphrase::PromptReply& reply)->bool
          {
             prom->set_value(reply);
             return true;
          };
 
          //push prompt to caller
-         ServerPushWrapper wrapper{notifCounter, replyLbd, std::move(notifSerialized)};
-         bridgePtr->callbackWriter(wrapper);
+         bridgePtr->promptClient(
+            std::move(notifSerialized),
+            PromptReplyWrapper{replyId, replyLbd}
+         );
 
          //wait on reply
          auto reply = fut.get();
          if (!reply.success) {
-            return std::make_unique<Passphrase::Params>();
+            return std::make_unique<Passphrase::PassAndParams>();
          }
-         return std::make_unique<Passphrase::Params>(reply.passParams);
+         return std::make_unique<Passphrase::PassAndParams>(reply.passAndParams);
       };
    }
 
    std::function<void(AutomationStep)> getAutomationNotifFunc(
-      CppBridge* bridgePtr, const CallbackId& callbackId)
+      CppBridge* bridgePtr, const PromptId& promptId)
    {
-      return [bridgePtr, callbackId](AutomationStep step)
+      return [bridgePtr, promptId](AutomationStep step)
       {
-         if (callbackId.empty()) {
+         if (promptId.empty()) {
             return;
          }
 
          capnp::MallocMessageBuilder message;
          auto fromBridge = message.initRoot<FromBridge>();
-         auto notif = fromBridge.initNotification();
-         notif.setCallbackId(callbackId);
+         auto notif = fromBridge.initPrompt();
+         notif.setId(promptId);
 
          if (step == AutomationStep::Cleanup) {
             notif.setCleanup();
          } else {
-            auto automationNotif = notif.initAutomation();
             switch (step)
             {
                case AutomationStep::SpawnNode:
-                  automationNotif.setSpawnNode();
+                  notif.setAutomation(Prompt::AutomationProgress::SPAWN_NODE);
                   break;
 
                case AutomationStep::SpawnDb:
-                  automationNotif.setSpawnDb();
+                  notif.setAutomation(Prompt::AutomationProgress::SPAWN_DB);
                   break;
 
                case AutomationStep::ConnectToDb:
-                  automationNotif.setConnectToDb();
+                  notif.setAutomation(Prompt::AutomationProgress::CONNECT_TO_DB);
                   break;
 
                case AutomationStep::ShutdownDb:
-                  automationNotif.setShutdownDb();
+                  notif.setAutomation(Prompt::AutomationProgress::SHUTDOWN_DB);
                   break;
 
                case AutomationStep::ShutdownNode:
-                  automationNotif.setShutdownNode();
+                  notif.setAutomation(Prompt::AutomationProgress::SHUTDOWN_NODE);
                   break;
 
                case AutomationStep::Done:
-                  automationNotif.setDone();
+                  notif.setAutomation(Prompt::AutomationProgress::DONE);
                   break;
             }
          }
@@ -535,36 +537,72 @@ namespace
 ////  CppBridge
 ////
 ////////////////////////////////////////////////////////////////////////////////
-CppBridge::CppBridge() :
-   path_(Config::getDataDir()),
+CppBridge::CppBridge(std::shared_ptr<Network::PersistentSocket> sockPtr) :
+   sockPtr_(sockPtr), path_(Config::getDataDir()),
    dbOffline_(Config::NetworkSettings::isOffline())
 {
-   wltManager_ = std::make_shared<WalletManager>(path_);
-   wltManager_->setBdvCallback([this](BinaryData& data)
-      { writeToClient(data); }
-   );
-   wltManager_->setCleanupCallback([this]()
-      { reset(); }
-   );
+   notifQueue_ = std::make_shared<NotifQueue>();
+   wltManager_ = std::make_shared<WalletManager>(path_, notifQueue_);
+   runNotificationProcessingThread();
 }
 
 CppBridge::~CppBridge()
 {
-   wltManager_->cleanupBDV();
-}
+   /*
+   On CppBridge dtor, we have to cleanup the bridge notification thread.
+   We also have to release all PromptReplyHandlers. These are prompts awaiting
+   a reply from the client. See PassphrasePrompt.h for what prompts are.
+   */
+   {
+      //grab the prompt locks, this ensures no new prompt can register
+      std::unique_lock<std::mutex> lock(promptReplyHandlersMu_);
 
-void CppBridge::disconnectFromDb()
-{
-   if (bdvPtr_ && bdvPtr_->isValid()) {
-      bdvPtr_->unregisterFromDB();
+      /*
+      Terminate the notification queue, this will have the notification thread
+      exit its loop. The handler registration loop checks that the notif queue
+      is valid, so this also acts as the flag flip to reject new prompt
+      registrations.
+      */
+      notifQueue_->terminate();
+
+      //release all reply handlers
+      for (auto& handlerPair : promptReplyHandlers_) {
+         handlerPair.second(Passphrase::PromptReply{false, false, {}});
+      }
+
+      /* edge case:
+      It is the resonsibility of the notification thread to set and clear
+      the BDV object. Under the hood, a BDV object is a WebSocketClient object.
+
+      The connectToIp command will have the WebSocketClient object prompt the
+      client (to verify the server key).
+
+      Therefor there is a window for WebSocketClient and ~CppBridge to deadlock,
+      as they both want the handler lock.
+
+      With the notifQueue terminated, we are guaranteed no new prompts can be
+      registered. We can therefor safely release the prompt lock, knowing that
+      if the BDV object isn't cleaned up yet, it will not be able to prompt the
+      client regardless.
+      */
    }
-   wltManager_->cleanupBDV();
+
+   //wait on the notif thread
+   if (notifThread_.joinable()) {
+      notifThread_.join();
+   }
+
+   //at this point the notification loop is down, meaning the WalletManager
+   //update process does not run anymore (it lives in that loop). We can now
+   //safely cleanup the manager too.
+   wltManager_.reset();
 }
 
-void CppBridge::setWriteLambda(
-   const std::function<void(std::unique_ptr<WritePayload_Bridge>)>& lbd)
+void CppBridge::cleanupDbConnection()
 {
-   writeLambda_ = lbd;
+   notifQueue_->push_back(
+      std::make_unique<Notifications::Push::Notif_Disconnected>(
+         std::string{}));
 }
 
 std::shared_ptr<AsyncClient::BlockDataViewer> CppBridge::bdvPtr() const
@@ -607,13 +645,164 @@ void CppBridge::writeToClient(BinaryData& payload) const
 {
    auto payloadPtr = std::make_unique<WritePayload_Bridge>();
    payloadPtr->data = std::move(payload);
-   writeLambda_(std::move(payloadPtr));
+   sockPtr_->pushPayload(std::move(payloadPtr), nullptr);
 }
 
-void CppBridge::callbackWriter(ServerPushWrapper& wrapper)
+void CppBridge::promptClient(BinaryData payload, PromptReplyWrapper wrapper)
 {
-   setCallbackHandler(wrapper);
-   writeToClient(wrapper.payload);
+   registerPromptReplyHandler(wrapper);
+   writeToClient(payload);
+}
+
+////////
+void CppBridge::runNotificationProcessingThread()
+{
+   /***
+   The bridge feeds a ServerPushHandler object to the WebSocketClient object
+   that bdvPtr_ wraps around. On pushes from ArmoryDB, the wsclient passes
+   the packets to the ServerPushHandler.
+
+   Most of the push actions require passing the data up the chain, to the
+   client. The push notif type deals with that.
+
+   isRegistered, push and disconnected notifs are handled here, the rest is
+   passed to wltManager->updateStateFromDB
+   ***/
+   using namespace Notifications;
+
+   auto thr = [this]()
+   {
+      auto cleanup = [this]()
+      {
+         if (bdvPtr_) {
+            if (bdvPtr_->isValid()) {
+               bdvPtr_->unregisterFromDB();
+            }
+            wltManager_->cleanupBdvPtr();
+            bdvPtr_.reset();
+            auto message = Serialization::getServerDisconnectedPacket();
+            writeToClient(message);
+         }
+      };
+
+      while (true) {
+         std::unique_ptr<Push::Payload> payload;
+         try {
+            payload = std::move(notifQueue_->pop_front());
+         } catch (const Threading::StopBlockingLoop&) {
+            //notification loop exit condition
+            break;
+         }
+
+         switch (payload->type)
+         {
+            case Push::PayloadType::IS_REGISTERED:
+            {
+               if (bdvPtr_ == nullptr) {
+                  //nothing to do
+                  break;
+               }
+
+               if (isDbRunning()) {
+                  //if we automate the db, we have to tell it to
+                  //start parsing the chain
+                  if (payload->socketName == bdvPtr_->getSocketName()) {
+                     bdvPtr_->start();
+                  }
+               }
+               break;
+            }
+
+            case Push::PayloadType::PASS_TO_CLIENT:
+            {
+               auto passAlongPtr = dynamic_cast<Push::Command_PassAlong*>(
+                  payload.get());
+               if (passAlongPtr == nullptr || passAlongPtr->packet.empty()) {
+                  throw std::runtime_error("invalid passAlong command");
+               }
+               writeToClient(passAlongPtr->packet);
+               break;
+            }
+
+            case Push::PayloadType::DISCONNECTED:
+            {
+               if (bdvPtr_ == nullptr) {
+                  //nothing to do
+                  break;
+               }
+
+               if (payload->socketName == bdvPtr_->getSocketName() ||
+                  payload->socketName.empty()) {
+                  //cleanup the bdv if either the socket that originated the dc
+                  //notif matches the current bdv, or it was served with no name
+                  cleanup();
+               }
+               break;
+            }
+
+            case Push::PayloadType::CONNECT_TO_IP:
+            {
+               auto command = dynamic_cast<Push::Command_ConnectToIp*>(
+                  payload.get());
+               if (command == nullptr) {
+                  throw std::runtime_error("invalid connectToIp command");
+               }
+               connectToIp(*command);
+               break;
+            }
+
+            case Push::PayloadType::CONNECT_TO_PEER:
+            {
+               auto command = dynamic_cast<Push::Command_ConnectToPeer*>(
+                  payload.get());
+               if (command == nullptr) {
+                  throw std::runtime_error("invalid connectToPeer command");
+               }
+               connectToPeer(*command);
+               break;
+            }
+
+            case Push::PayloadType::RUN_AUTOMATION_CONTEXT:
+            {
+               auto command = dynamic_cast<Push::Command_RunAutomationContext*>(
+                  payload.get());
+               if (command == nullptr) {
+                  throw std::runtime_error("invalid runAutomationContext command");
+               }
+               runAutomationContext(*command);
+               break;
+            }
+
+            default:
+               if (payload->syncWalletState() != SyncState::NoSync) {
+                  /*
+                  This notification can lead to calls which require a
+                  live bdv, so let's run some sanity checks first
+                  */
+                  if (bdvPtr_ == nullptr) {
+                     //no bdv, skip
+                     break;
+                  } else if (bdvPtr_->getSocketName() != payload->socketName) {
+                     //also skip notifications where the originating bdv
+                     //connection mismatches the current one
+                     break;
+                  }
+               }
+               if (!wltManager_->updateStateFromDB(std::move(payload))) {
+                  //wallet manager update failed, drop the bdv connection
+                  cleanup();
+               }
+         }
+      }
+
+      //cleanup once the notification loop has exited
+      cleanup();
+   };
+
+   if (notifThread_.joinable()) {
+      throw std::runtime_error("already running a notif processing thread");
+   }
+   notifThread_ = std::thread(thr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -680,13 +869,13 @@ BinaryData CppBridge::listWallets(MessageId msgId)
 
 ////////
 void CppBridge::unlockControlHeader(const std::string& path,
-   const CallbackId& callbackId, MessageId refId)
+   const PromptId& promptId, MessageId refId)
 {
-   auto thrLbd = [this, callbackId, path, refId](void)->void
+   auto thrLbd = [this, promptId, path, refId](void)->void
    {
       auto passPromptObj = std::make_shared<BridgePassphrasePrompt>(
-         callbackId, [this](ServerPushWrapper wrapper) {
-            this->callbackWriter(wrapper);
+         promptId, [this](BinaryData payload, PromptReplyWrapper wrapper) {
+            this->promptClient(std::move(payload), std::move(wrapper));
       });
       auto lbd = passPromptObj->getLambda();
 
@@ -730,10 +919,10 @@ bool CppBridge::stageWallet(const Wallets::WalletId& walletId, bool stage)
 
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::migrateWallet(const std::filesystem::path& wltPath,
-   const CallbackId& callbackId, MessageId refId)
+   const PromptId& promptId, MessageId refId)
 {
    auto migrateLbd = [this] (const std::filesystem::path wltPath,
-      const std::string callbackId, MessageId refId)
+      const PromptId promptId, MessageId refId)
    {
       //prepare reply
       capnp::MallocMessageBuilder message;
@@ -742,21 +931,21 @@ void CppBridge::migrateWallet(const std::filesystem::path& wltPath,
       reply.setReferenceId(refId);
 
       //set passphrase functions
-      auto setCtrlPassFunc = getSetPassFunc(this, callbackId, false);
-      auto setPrivPassFunc = getSetPassFunc(this, callbackId, true);
+      auto setCtrlPassFunc = getSetPassFunc(this, promptId, false);
+      auto setPrivPassFunc = getSetPassFunc(this, promptId, true);
 
       //creation params for the wallet receiving the migration
       Wallets::IO::CreateWalletParams params{
-         wltManager_->getWalletDir(),
+         wltManager_->getWalletsDir(),
          Passphrase::SetNew{setPrivPassFunc},
          Passphrase::SetNew{setCtrlPassFunc},
-         getWalletProgressLbd(this, callbackId), 0
+         getWalletProgressLbd(this, promptId), 0
       };
 
       //function to unlock private keys in the origin wallet
       auto passPromptObj = std::make_shared<BridgePassphrasePrompt>(
-         callbackId, [this](ServerPushWrapper wrapper) {
-            this->callbackWriter(wrapper);
+         promptId, [this](BinaryData payload, PromptReplyWrapper wrapper) {
+            this->promptClient(std::move(payload), std::move(wrapper));
       });
       auto unlockLbd = passPromptObj->getLambda();
 
@@ -772,22 +961,22 @@ void CppBridge::migrateWallet(const std::filesystem::path& wltPath,
          reply.setError(e.what());
       }
 
-      sendCallbackCleanup(this, callbackId);
+      sendPromptCleanup(this, promptId);
       auto response = serializeCapnp(message);
       this->writeToClient(response);
    };
 
-   std::thread thr(migrateLbd, wltPath, callbackId, refId);
+   std::thread thr(migrateLbd, wltPath, promptId, refId);
    if (thr.joinable()) {
       thr.detach();
    }
 }
 
 void CppBridge::forkWatchingOnly(const Wallets::WalletId& wltId,
-   const CallbackId& callbackId, MessageId refId)
+   const PromptId& promptId, MessageId refId)
 {
    auto forkLbd = [this](const Wallets::WalletId wltId,
-      const CallbackId callbackId, MessageId refId)
+      const PromptId promptId, MessageId refId)
    {
       //prepare reply
       capnp::MallocMessageBuilder message;
@@ -795,9 +984,9 @@ void CppBridge::forkWatchingOnly(const Wallets::WalletId& wltId,
       auto reply = fromBridge.initReply();
       reply.setReferenceId(refId);
 
-      auto wltCont = wltManager_->getWalletContainer(wltId);
+      auto wltCont = wltManager_->getContainer(wltId);
       try {
-         auto ctrlPassFunc = getSetPassFunc(this, callbackId, false);
+         auto ctrlPassFunc = getSetPassFunc(this, promptId, false);
          auto woPath = wltCont->forkWatchingOnly(
             Passphrase::SetNew{ctrlPassFunc});
 
@@ -809,12 +998,12 @@ void CppBridge::forkWatchingOnly(const Wallets::WalletId& wltId,
          reply.setError(e.what());
       }
 
-      sendCallbackCleanup(this, callbackId);
+      sendPromptCleanup(this, promptId);
       auto response = serializeCapnp(message);
       this->writeToClient(response);
    };
 
-   std::thread thr(forkLbd, wltId, callbackId, refId);
+   std::thread thr(forkLbd, wltId, promptId, refId);
    if (thr.joinable()) {
       thr.detach();
    }
@@ -1019,12 +1208,11 @@ namespace {
    }
 }
 
-////////////////////////////////////////////////////////////////////////////////
 void CppBridge::exportKeys(const Wallets::WalletId& wltId,
    const Wallets::AddressAccountId& accId,
-   bool includePrivateKeys, const CallbackId& callbackId, MessageId msgId)
+   bool includePrivateKeys, const PromptId& promptId, MessageId msgId)
 {
-   auto func = [this, wltId, accId, includePrivateKeys, callbackId, msgId]()
+   auto func = [this, wltId, accId, includePrivateKeys, promptId, msgId]()
    {
       std::vector<ExportedKeyData> exportedKeys;
       BinaryData serialized;
@@ -1044,7 +1232,7 @@ void CppBridge::exportKeys(const Wallets::WalletId& wltId,
       };
 
       try {
-         auto wltContainer = wltManager_->getWalletContainer(wltId);
+         auto wltContainer = wltManager_->getContainer(wltId);
          auto wltPtr = wltContainer->getWalletPtr();
          auto wltSingle = std::dynamic_pointer_cast<
             Wallets::AssetWallet_Single>(wltPtr);
@@ -1058,8 +1246,8 @@ void CppBridge::exportKeys(const Wallets::WalletId& wltId,
             }
 
             passPromptObj = std::make_shared<BridgePassphrasePrompt>(
-               callbackId, [this](ServerPushWrapper wrapper){
-                  this->callbackWriter(wrapper);
+               promptId, [this](BinaryData payload, PromptReplyWrapper wrapper){
+                  this->promptClient(std::move(payload), std::move(wrapper));
                });
             auto lbd = passPromptObj->getLambda();
             ExportKeysCleanup cleanupGuard{passPromptObj};
@@ -1094,7 +1282,7 @@ BinaryData CppBridge::loadWallets(MessageId msgId)
 ////////////////////////////////////////////////////////////////////////////////
 WalletPtr CppBridge::getWalletPtr(const Wallets::WalletId& wltId) const
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId);
+   auto wltContainer = wltManager_->getContainer(wltId);
    return wltContainer->getWalletPtr();
 }
 
@@ -1107,7 +1295,7 @@ BinaryData CppBridge::createWalletsPacket(MessageId msgId)
    auto mgrReply = reply.initWalletManager();
 
    //grab wallet map
-   auto wltContMap = wltManager_->getWalletContainerMap();
+   auto wltContMap = wltManager_->getContainerMap();
    auto wltPackets = mgrReply.initLoadWallets(wltContMap.size());
 
    unsigned i=0;
@@ -1152,7 +1340,7 @@ bool CppBridge::deleteWallet(const Wallets::WalletId& wltId)
 
 ////////////////////////////////////////////////////////////////////////////////
 // peers db stuff
-void CppBridge::loadPeersDb(const CallbackId& callbackId, MessageId refId)
+void CppBridge::loadPeersDb(const PromptId& promptId, MessageId refId)
 {
    /*
    * Should call this method from a dedicated thread
@@ -1168,8 +1356,8 @@ void CppBridge::loadPeersDb(const CallbackId& callbackId, MessageId refId)
 
    try {
       auto passPromptObj = std::make_shared<BridgePassphrasePrompt>(
-         callbackId, [this](ServerPushWrapper wrapper) {
-            this->callbackWriter(wrapper);
+         promptId, [this](BinaryData payload, PromptReplyWrapper wrapper) {
+            this->promptClient(std::move(payload), std::move(wrapper));
       });
       peersDb_ = std::make_shared<NetworkPeers::ClientStore>(
          Wallets::IO::ReadOnlyFileParams{
@@ -1183,7 +1371,7 @@ void CppBridge::loadPeersDb(const CallbackId& callbackId, MessageId refId)
          short term solution: auto generate the auth peer db if its missing
          long term soution: implement UI for user to boostrap/encrypt the store
       ***/
-      auto setCtrlPassFunc = getSetPassFunc(this, callbackId, false);
+      auto setCtrlPassFunc = getSetPassFunc(this, promptId, false);
       auto wlt = NetworkPeers::PeerStore::bootstrapWallet(
          Wallets::IO::CreateFileParams{
             path_ / CLIENT_AUTH_PEER_FILENAME,
@@ -1391,8 +1579,16 @@ void CppBridge::setPeerLabel(
 
 ////////////////////////////////////////////////////////////////////////////////
 // db connection routines
-void CppBridge::connectToIp(const std::string& ip, const std::string& port,
-   const CallbackId& callbackId, MessageId refId)
+void CppBridge::connectToIp(const std::string& ip, Network::port_t port,
+   const PromptId& promptId, MessageId refId)
+{
+   notifQueue_->push_back(
+      std::make_unique<Notifications::Push::Command_ConnectToIp>(
+         ip, port, promptId, refId));
+}
+
+void CppBridge::connectToIp(
+   const Notifications::Push::Command_ConnectToIp& command)
 {
    /*
    * Should call this method from a dedicated thread
@@ -1402,12 +1598,10 @@ void CppBridge::connectToIp(const std::string& ip, const std::string& port,
    * Peers store is ignored, a throw away public key is generated by the client
    * at connection time.
    */
-   LOGINFO << "connecting to ip";
-
    capnp::MallocMessageBuilder message;
    auto fromBridge = message.initRoot<FromBridge>();
    auto reply = fromBridge.initReply();
-   reply.setReferenceId(refId);
+   reply.setReferenceId(command.msgId);
 
    if (dbOffline_) {
       LOGWARN << "attempt to connect to DB in offline mode, ignoring";
@@ -1427,36 +1621,36 @@ void CppBridge::connectToIp(const std::string& ip, const std::string& port,
       return;
    }
 
-   auto presentServerKeyCallback = [callbackId, this]
+   auto presentServerKeyCallback = [promptId=command.promptId, this]
    (const BinaryData& key)->bool
    {
       auto counterBd = fortuna.generateRandom(4);
-      auto notifCounter = *(uint32_t*)counterBd.getPtr();
+      auto replyId = *(uint32_t*)counterBd.getPtr();
       NetworkPeers::PeerKey peerKey{key, NetworkPeers::PeerType::ServerOneWay};
 
       //create present pubkey notif
       capnp::MallocMessageBuilder notifMessage;
       auto fromBridge = notifMessage.initRoot<FromBridge>();
-      auto notif = fromBridge.initNotification();
-      notif.setCallbackId(callbackId);
-      notif.setCounter(notifCounter);
+      auto notif = fromBridge.initPrompt();
+      notif.setId(promptId);
+      notif.setReplyId(replyId);
       notif.setPresentPubkey(peerKey.toHumanReadable());
       auto notifSerialized = serializeCapnp(notifMessage);
 
       //reply handler
-      auto prom = std::make_shared<std::promise<Seeds::PromptReply>>();
+      auto prom = std::make_shared<std::promise<Passphrase::PromptReply>>();
       auto fut = prom->get_future();
-      auto replyLbd = [prom](const Seeds::PromptReply& reply)->bool
+      auto replyLbd = [prom](const Passphrase::PromptReply& reply)->bool
       {
          prom->set_value(reply);
          return true;
       };
 
       //push prompt to caller
-      ServerPushWrapper wrapper{
-         notifCounter, replyLbd,
-         std::move(notifSerialized)};
-      callbackWriter(wrapper);
+      promptClient(
+         std::move(notifSerialized),
+         PromptReplyWrapper{replyId, replyLbd}
+      );
 
       //wait on reply
       auto reply = fut.get();
@@ -1467,8 +1661,8 @@ void CppBridge::connectToIp(const std::string& ip, const std::string& port,
    try {
       bdvPtr_ = setupClientConnection(
          std::make_shared<NetworkPeers::ClientStore>(),
-         ip, port, true, presentServerKeyCallback,
-         wltManager_->getBdvCallback());
+         command.ip, command.port, true, presentServerKeyCallback,
+         std::make_shared<Notifications::Push::NotifHandler>(notifQueue_));
       if (bdvPtr_ == nullptr) {
          throw std::runtime_error("connectToIP failed");
       }
@@ -1479,13 +1673,26 @@ void CppBridge::connectToIp(const std::string& ip, const std::string& port,
    } catch (const std::exception& e) {
       reply.setSuccess(false);
       reply.setError(e.what());
+
+      //on failed connect attempt, also push a disconnected notif
+      auto message = Notifications::Serialization::getServerDisconnectedPacket();
+      this->writeToClient(message);
    }
 
    auto response = serializeCapnp(message);
    this->writeToClient(response);
 }
 
+////////
 void CppBridge::connectToPeer(const std::string& peerKey, MessageId refId)
+{
+   notifQueue_->push_back(
+      std::make_unique<Notifications::Push::Command_ConnectToPeer>(
+         peerKey, refId));
+}
+
+void CppBridge::connectToPeer(
+   const Notifications::Push::Command_ConnectToPeer& command)
 {
    /*
    * Should call this method from a dedicated thread
@@ -1500,7 +1707,7 @@ void CppBridge::connectToPeer(const std::string& peerKey, MessageId refId)
    capnp::MallocMessageBuilder message;
    auto fromBridge = message.initRoot<FromBridge>();
    auto reply = fromBridge.initReply();
-   reply.setReferenceId(refId);
+   reply.setReferenceId(command.msgId);
 
    if (dbOffline_) {
       LOGWARN << "attempt to connect to DB in offline mode, ignoring";
@@ -1526,11 +1733,11 @@ void CppBridge::connectToPeer(const std::string& peerKey, MessageId refId)
          throw std::runtime_error(
             "have to load peers db before attemping connection to a peer");
       }
-      auto peerObj = NetworkPeers::PeerKey::fromHumanReadable(peerKey);
+      auto peerObj = NetworkPeers::PeerKey::fromHumanReadable(command.peerKey);
       auto peers = peersDb_->getNarrowSet(peerObj);
 
       bdvPtr_ = setupClientConnection(peers, peerObj,
-         wltManager_->getBdvCallback());
+         std::make_shared<Notifications::Push::NotifHandler>(notifQueue_));
       if (bdvPtr_ == nullptr) {
          throw std::runtime_error("connecToPeer failed");
       }
@@ -1540,8 +1747,12 @@ void CppBridge::connectToPeer(const std::string& peerKey, MessageId refId)
       reply.setSuccess(true);
    } catch (const std::exception& e) {
       reply.setSuccess(false);
-      reply.setError(std::string{"failed connect to peer with error: "} +
-         e.what());
+      reply.setError(std::format(
+         "failed connect to peer with error: {}", e.what()));
+
+      //on failed connect attempt, also push a disconnected notif
+      auto message = Notifications::Serialization::getServerDisconnectedPacket();
+      this->writeToClient(message);
    }
 
    auto response = serializeCapnp(message);
@@ -1566,96 +1777,95 @@ void CppBridge::setAutomationContext(std::unique_ptr<AutomationContext> ctxPtr)
    automationContext_ = std::move(ctxPtr);
 }
 
-void CppBridge::runAutomationContext(CallbackId cbId, MessageId refId)
+void CppBridge::runAutomationContext(PromptId promptId, MessageId refId)
 {
-   auto threadBody = [this, cbId, refId]()
-   {
-      LOGINFO << "running automation context";
-
-      capnp::MallocMessageBuilder message;
-      auto fromBridge = message.initRoot<FromBridge>();
-      auto reply = fromBridge.initReply();
-      reply.setReferenceId(refId);
-
-      //sanity checks
-      if (dbOffline_) {
-         reply.setError("cannot automate db in offline mode");
-         reply.setSuccess(false);
-         auto response = serializeCapnp(message);
-         this->writeToClient(response);
-         return;
-      }
-
-      if (automationContext_ == nullptr) {
-         reply.setError("missing automation context");
-         reply.setSuccess(false);
-         auto response = serializeCapnp(message);
-         this->writeToClient(response);
-         return;
-      }
-
-      if (bdvPtr_ != nullptr) {
-         reply.setError("already connected to db!");
-         reply.setSuccess(false);
-         auto response = serializeCapnp(message);
-         this->writeToClient(response);
-         return;
-      }
-
-      //run the context
-      auto notifyFunc = getAutomationNotifFunc(this, cbId);
-      try {
-         if (!automationContext_->run(notifyFunc)) {
-            //no automation, return
-            reply.setSuccess(true);
-            auto response = serializeCapnp(message);
-            this->writeToClient(response);
-            return;
-         }
-
-         //connect to db
-         notifyFunc(AutomationStep::ConnectToDb);
-         auto peers = automationContext_->getPeerStore();
-         auto port = std::to_string(automationContext_->getDbPort());
-         bdvPtr_ = setupClientConnection(peers,
-            "127.0.0.1", port,
-            false, nullptr,
-            wltManager_->getBdvCallback());
-         if (bdvPtr_ == nullptr) {
-            throw std::runtime_error("automatedDb connection failed");
-         }
-         wltManager_->setBdvPtr(bdvPtr_, true);
-
-         //reply to caller
-         notifyFunc(AutomationStep::Done);
-         reply.setSuccess(true);
-      } catch (const std::exception& e) {
-         LOGWARN << "automation context failure: " << e.what();
-         reply.setSuccess(false);
-         reply.setError(e.what());
-      }
-
-      notifyFunc(AutomationStep::Cleanup);
-      auto response = serializeCapnp(message);
-      this->writeToClient(response);
-   };
-
-   std::thread thr{threadBody};
-   if (thr.joinable()) {
-      thr.detach();
-   }
+   notifQueue_->push_back(
+      std::make_unique<Notifications::Push::Command_RunAutomationContext>(
+         promptId, refId));
 }
 
-void CppBridge::cleanupAutomationContext(CallbackId cbId, MessageId refId)
+void CppBridge::runAutomationContext(
+   const Notifications::Push::Command_RunAutomationContext& command)
 {
-   auto threadBody = [this, refId, cbId]()
+   LOGINFO << "running automation context";
+
+   capnp::MallocMessageBuilder message;
+   auto fromBridge = message.initRoot<FromBridge>();
+   auto reply = fromBridge.initReply();
+   reply.setReferenceId(command.msgId);
+
+   //sanity checks
+   if (dbOffline_) {
+      reply.setError("cannot automate db in offline mode");
+      reply.setSuccess(false);
+      auto response = serializeCapnp(message);
+      this->writeToClient(response);
+      return;
+   }
+
+   if (automationContext_ == nullptr) {
+      reply.setError("missing automation context");
+      reply.setSuccess(false);
+      auto response = serializeCapnp(message);
+      this->writeToClient(response);
+      return;
+   }
+
+   if (bdvPtr_ != nullptr) {
+      reply.setError("already connected to db!");
+      reply.setSuccess(false);
+      auto response = serializeCapnp(message);
+      this->writeToClient(response);
+      return;
+   }
+
+   //run the context
+   auto notifyFunc = getAutomationNotifFunc(this, command.callbackId);
+   try {
+      if (!automationContext_->run(notifyFunc)) {
+         //no automation, return
+         reply.setSuccess(true);
+         auto response = serializeCapnp(message);
+         this->writeToClient(response);
+         return;
+      }
+
+      //connect to db
+      notifyFunc(AutomationStep::ConnectToDb);
+      auto peers = automationContext_->getPeerStore();
+      bdvPtr_ = setupClientConnection(peers,
+         "127.0.0.1", automationContext_->getDbPort(),
+         false, nullptr,
+         std::make_shared<Notifications::Push::NotifHandler>(notifQueue_));
+      if (bdvPtr_ == nullptr) {
+         throw std::runtime_error("automatedDb connection failed");
+      }
+      wltManager_->setBdvPtr(bdvPtr_);
+
+      //reply to caller
+      notifyFunc(AutomationStep::Done);
+      reply.setSuccess(true);
+   } catch (const std::exception& e) {
+      LOGWARN << "automation context failure: " << e.what();
+      reply.setSuccess(false);
+      reply.setError(e.what());
+   }
+
+   notifyFunc(AutomationStep::Cleanup);
+   auto response = serializeCapnp(message);
+   this->writeToClient(response);
+}
+
+void CppBridge::cleanupAutomationContext(PromptId promptId, MessageId refId)
+{
+   auto threadBody = [this, refId, promptId]()
    {
       capnp::MallocMessageBuilder message;
       auto fromBridge = message.initRoot<FromBridge>();
       auto reply = fromBridge.initReply();
       reply.setReferenceId(refId);
 
-      auto notifFunc = getAutomationNotifFunc(this, cbId);
+      auto notifFunc = getAutomationNotifFunc(this, promptId);
       try {
          if (automationContext_ != nullptr) {
             automationContext_->cleanup(notifFunc);
@@ -1702,22 +1912,22 @@ void CppBridge::registerWallet(const Wallets::WalletId& wltId,
 
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::createBackupStringForWallet(const Wallets::WalletId& wltId,
-   bool isPriv, const CallbackId& callbackId, MessageId msgId)
+   bool isPriv, const PromptId& promptId, MessageId msgId)
 {
-   auto func = [this, wltId, isPriv, callbackId, msgId]()
+   auto func = [this, wltId, isPriv, promptId, msgId]()
    {
       std::unique_ptr<Seeds::WalletBackup> backupData;
       std::string error;
       try {
          //grab wallet
-         auto wltContainer = wltManager_->getWalletContainer(wltId);
+         auto wltContainer = wltManager_->getContainer(wltId);
 
          //grab the backup
          if (isPriv) {
             //setup passphrase prompt
             auto passPromptObj = std::make_shared<BridgePassphrasePrompt>(
-               callbackId, [this](ServerPushWrapper wrapper){
-                  this->callbackWriter(wrapper);
+               promptId, [this](BinaryData payload, PromptReplyWrapper wrapper){
+                  this->promptClient(std::move(payload), std::move(wrapper));
                });
             auto lbd = passPromptObj->getLambda();
 
@@ -1757,10 +1967,16 @@ void CppBridge::createBackupStringForWallet(const Wallets::WalletId& wltId,
       auto backupE16 = dynamic_cast<Seeds::Backup_Easy16*>(
          backupData.get());
       if (backupE16 != nullptr) {
-         //secure print passphrase
+         /*
+         secure print passphrase: unlike the backup lines, it isn't padded
+         with a NUL, which capnp::Text::Reader expects after the data, so
+         copy it into a builder of the right size instead
+         */
          auto spPass = backupE16->getSpPass();
-         backupStringCapnp.setSpPass(
-            capnp::Text::Reader(spPass.data(), spPass.size()));
+         auto spPassText = backupStringCapnp.initSpPass(spPass.size());
+         if (!spPass.empty()) {
+            memcpy(spPassText.begin(), spPass.data(), spPass.size());
+         }
 
          {
             //cleartext root
@@ -1840,21 +2056,21 @@ void CppBridge::createBackupStringForWallet(const Wallets::WalletId& wltId,
 
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::changeWalletPassphrase(const Wallets::WalletId& wltId,
-   const CallbackId& callbackId, bool isPriv, MessageId msgId)
+   const PromptId& promptId, bool isPriv, MessageId msgId)
 {
-   auto func = [this, wltId, callbackId, isPriv, msgId]()
+   auto func = [this, wltId, promptId, isPriv, msgId]()
    {
       std::shared_ptr<BridgePassphrasePrompt> unlockObj;
       unlockObj = std::make_shared<BridgePassphrasePrompt>(
-         callbackId, [this](ServerPushWrapper wrapper){
-            this->callbackWriter(wrapper);
+         promptId, [this](BinaryData payload, PromptReplyWrapper wrapper){
+            this->promptClient(std::move(payload), std::move(wrapper));
          });
       Passphrase::SetNew setNewFunc = getSetPassFunc(
-         this, callbackId, isPriv);
+         this, promptId, isPriv);
 
       try {
          //grab wallet
-         auto wltContainer = wltManager_->getWalletContainer(wltId);
+         auto wltContainer = wltManager_->getContainer(wltId);
 
          //trigger passphrase change
          auto unlockFunc = unlockObj->getLambda();
@@ -1864,8 +2080,8 @@ void CppBridge::changeWalletPassphrase(const Wallets::WalletId& wltId,
          sendSuccess(this, msgId, false, e.what());
       }
 
-      //tell caller to cleanup the callback id
-      sendCallbackCleanup(this, callbackId);
+      //tell caller to cleanup the prompt id
+      sendPromptCleanup(this, promptId);
    };
 
    std::thread thr(func);
@@ -1878,7 +2094,7 @@ void CppBridge::changeWalletPassphrase(const Wallets::WalletId& wltId,
 void CppBridge::restoreWallet(
    const std::vector<std::string_view>& lines_sv,
    const std::string_view& spPass_sv,
-   const CallbackId& callbackId, MessageId refId)
+   const PromptId& promptId, MessageId refId)
 {
    //NOTE: easy16 only for now, will need a dedicated call for BIP39
 
@@ -1901,17 +2117,17 @@ void CppBridge::restoreWallet(
 
    //
    auto restoreLbd = [
-      this, refId, callbackId, isWO](
+      this, refId, promptId, isWO](
       std::unique_ptr<Seeds::WalletBackup> backup)
    {
-      auto createCallbackMessage = [callbackId](
-         const Seeds::RestorePrompt& prompt, uint32_t notifCounter)->BinaryData
+      auto createCallbackMessage = [promptId](
+         const Seeds::RestorePrompt& prompt, uint32_t replyId)->BinaryData
       {
          capnp::MallocMessageBuilder message;
          auto promptCapnp = message.initRoot<FromBridge>();
-         auto notifCapnp = promptCapnp.initNotification();
-         notifCapnp.setCallbackId(callbackId);
-         notifCapnp.setCounter(notifCounter);
+         auto notifCapnp = promptCapnp.initPrompt();
+         notifCapnp.setId(promptId);
+         notifCapnp.setReplyId(replyId);
 
          switch (prompt.promptType)
          {
@@ -1997,63 +2213,71 @@ void CppBridge::restoreWallet(
       };
 
       auto callback = [this, createCallbackMessage](
-         const Seeds::RestorePrompt& prompt)->Seeds::PromptReply
+         const Seeds::RestorePrompt& prompt)->Passphrase::PromptReply
       {
          if (prompt.needsReply()) {
             auto counterBd = fortuna.generateRandom(4);
-            auto notifCounter = *(uint32_t*)counterBd.getPtr();
-            auto message = createCallbackMessage(prompt, notifCounter);
+            auto replyId = *(uint32_t*)counterBd.getPtr();
+            auto message = createCallbackMessage(prompt, replyId);
 
             //setup reply lambda
-            auto prom = std::make_shared<std::promise<Seeds::PromptReply>>();
+            auto prom = std::make_shared<std::promise<Passphrase::PromptReply>>();
             auto fut = prom->get_future();
-            auto replyLbd = [prom](const Seeds::PromptReply& reply)->bool
+            auto replyLbd = [prom](const Passphrase::PromptReply& reply)->bool
             {
                prom->set_value(reply);
                return true;
             };
 
             //push prompt to caller
-            ServerPushWrapper wrapper{notifCounter, replyLbd, std::move(message)};
-            callbackWriter(wrapper);
+            promptClient(
+               std::move(message),
+               PromptReplyWrapper{replyId, replyLbd}
+            );
 
             //wait on reply
             return fut.get();
          } else {
-            auto message = createCallbackMessage(prompt, 0);
-            ServerPushWrapper wrapper{0, nullptr, std::move(message)};
-            callbackWriter(wrapper);
+            promptClient(
+               createCallbackMessage(prompt, 0),
+               PromptReplyWrapper{0, nullptr}
+            );
             return {false, false, {}};
          }
       };
 
-      auto setNewCtrlFunc = [callback]()->std::unique_ptr<Passphrase::Params>
+      auto setNewCtrlFunc = [callback]()
       {
          auto reply = callback(Seeds::RestorePrompt{
             Seeds::RestorePromptType::ControlPassphrase});
          if (!reply.success) {
-            return std::make_unique<Passphrase::Params>();
+            return std::make_unique<Passphrase::PassAndParams>();
          }
-         return std::make_unique<Passphrase::Params>(reply.passParams);
+         return std::make_unique<Passphrase::PassAndParams>(
+            reply.passAndParams);
       };
 
-      auto setNewPrivFunc = [callback]()->std::unique_ptr<Passphrase::Params>
+      auto setNewPrivFunc = [callback]()
       {
          auto reply = callback(Seeds::RestorePrompt{
             Seeds::RestorePromptType::PrivatePassphrase});
          if (!reply.success) {
-            return std::make_unique<Passphrase::Params>();
+            return std::make_unique<Passphrase::PassAndParams>();
          }
-         return std::make_unique<Passphrase::Params>(reply.passParams);
+         return std::make_unique<Passphrase::PassAndParams>(
+            reply.passAndParams);
       };
 
-      auto tempDir = wltManager_->getWalletDir() / "temp";
+      auto tempDir = wltManager_->getWalletsDir() / "temp";
+      bool success = false;
+      bool fatal = false;
+      std::string fatalError;
       try {
          //create a temp folder where the wallet will be generated
          FileUtils::createDirectory(tempDir);
 
          //create wallet from backup
-         auto progFunc = getWalletProgressLbd(this, callbackId);
+         auto progFunc = getWalletProgressLbd(this, promptId);
          Wallets::IO::CreateWalletParams params{
             tempDir,
             Passphrase::SetNew{setNewPrivFunc},
@@ -2081,7 +2305,7 @@ void CppBridge::restoreWallet(
             restoreResult.wltPtr.reset();
 
             //grab the old wallet
-            auto oldWlt = wltManager_->getWalletContainer(newWltID);
+            auto oldWlt = wltManager_->getContainer(newWltID);
             auto oldWltSingle = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(
                oldWlt->getWalletPtr());
 
@@ -2121,7 +2345,7 @@ void CppBridge::restoreWallet(
          }
 
          //move new wallet file in datadir
-         auto newPath = wltManager_->getWalletDir() / newWltPath.filename();
+         auto newPath = wltManager_->getWalletsDir() / newWltPath.filename();
          std::filesystem::rename(newWltPath, newPath);
 
          //reload new wallet
@@ -2135,15 +2359,13 @@ void CppBridge::restoreWallet(
 
          //put first address in use, or the GUI will have nothing to display
          if (!restoreResult.merge) {
-            auto wltContainer = wltManager_->getWalletContainer(newWltID);
+            auto wltContainer = wltManager_->getContainer(newWltID);
             auto wltPtr = wltContainer->getWalletPtr();
             auto accPtr = wltContainer->getAddressAccount();
             accPtr->getNewAddress(wltPtr->getIface());
          }
 
-         //cleanup & success
-         sendCallbackCleanup(this, callbackId);
-         sendSuccess(this, refId);
+         success = true;
       } catch (const Seeds::RestoreUserException& e) {
          /*
          These type of errors are the result of user actions. They should have
@@ -2154,17 +2376,29 @@ void CppBridge::restoreWallet(
          LOGWARN << "[restoreFromBackup] user exception: " << e.what();
       } catch (const std::exception& e) {
          LOGERR << "[restoreFromBackup] fatal error: " << e.what();
+         fatal = true;
+         fatalError = e.what();
+      }
 
+      /*
+      Delete the temp folder before replying: the client can start another
+      restore as soon as it has the reply, and that restore works in the
+      same folder.
+      */
+      FileUtils::removeDirectory(tempDir);
+
+      if (success) {
+         //cleanup & success
+         sendPromptCleanup(this, promptId);
+         sendSuccess(this, refId);
+      } else if (fatal) {
          /*
          Report error to client
          */
          Seeds::RestorePrompt errorPrompt{Seeds::RestorePromptType::Failure};
-         errorPrompt.error = e.what();
+         errorPrompt.error = fatalError;
          callback(errorPrompt);
       }
-
-      //delete the temp folder
-      FileUtils::removeDirectory(tempDir);
    };
 
    auto worker = std::thread(restoreLbd, std::move(backup));
@@ -2353,16 +2587,14 @@ void CppBridge::getPageCountForDelegate(const std::string& id, MessageId msgId)
 BinaryData CppBridge::getNodeStatus(MessageId msgId)
 {
    //grab node status
-   auto promPtr = std::make_shared<
-      std::promise<std::shared_ptr<DBClientClasses::NodeStatus>>>();
-   auto fut = promPtr->get_future();
-   auto lbd = [promPtr](
-      ReturnMessage<std::shared_ptr<DBClientClasses::NodeStatus>> result)->void
+   std::promise<Node::Status> prom;
+   auto fut = prom.get_future();
+   auto lbd = [&prom](ReturnMessage<Node::Status> result)
    {
       try {
-         promPtr->set_value(result.get());
+         prom.set_value(result.get());
       } catch (const std::exception&) {
-         promPtr->set_exception(std::current_exception());
+         prom.set_exception(std::current_exception());
       }
    };
    bdvPtr_->getNodeStatus(lbd);
@@ -2396,7 +2628,7 @@ BinaryData CppBridge::getBalanceAndCount(const Wallets::WalletId& wltId,
    auto bnc = walletReply.initGetBalanceAndCount();
 
    try {
-      auto wltContainer = wltManager_->getWalletContainer(wltId, accId);
+      auto wltContainer = wltManager_->getContainer(wltId, accId);
       bnc.setFull(wltContainer->getFullBalance());
       bnc.setSpendable(wltContainer->getSpendableBalance());
       bnc.setUnconfirmed(wltContainer->getUnconfirmedBalance());
@@ -2414,7 +2646,7 @@ BinaryData CppBridge::getBalanceAndCount(const Wallets::WalletId& wltId,
 BinaryData CppBridge::getAddrCombinedList(const Wallets::WalletId& wltId,
    const Wallets::AddressAccountId& accId, MessageId msgId)
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId, accId);
+   auto wltContainer = wltManager_->getContainer(wltId, accId);
    auto addrMap = wltContainer->getAddrBalanceMap();
 
    capnp::MallocMessageBuilder message;
@@ -2456,9 +2688,9 @@ BinaryData CppBridge::getAddrCombinedList(const Wallets::WalletId& wltId,
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::extendAddressPool(const Wallets::WalletId& wltId,
    const Wallets::AddressAccountId& accId, unsigned count, bool isNew,
-   const CallbackId& callbackId, MessageId msgId)
+   const PromptId& promptId, MessageId msgId)
 {
-   auto extendChain = [this, msgId, callbackId](
+   auto extendChain = [this, msgId, promptId](
       const Wallets::WalletId& wltId,
       const Wallets::AddressAccountId accId,
       unsigned count, bool isNew)
@@ -2469,12 +2701,12 @@ void CppBridge::extendAddressPool(const Wallets::WalletId& wltId,
       auto now = std::chrono::system_clock::now();
 
       //count notif
-      auto notifyCount = [this, callbackId, tickTotal](int currentCount)
+      auto notifyCount = [this, promptId, tickTotal](int currentCount)
       {
          capnp::MallocMessageBuilder message;
          auto fromBridge = message.initRoot<FromBridge>();
-         auto notif = fromBridge.initNotification();
-         notif.setCallbackId(callbackId);
+         auto notif = fromBridge.initPrompt();
+         notif.setId(promptId);
 
          auto progressNotif = notif.initWalletProgress();
          auto countNotif = progressNotif.initExtendChain();
@@ -2520,7 +2752,7 @@ void CppBridge::extendAddressPool(const Wallets::WalletId& wltId,
       this->writeToClient(replySerialized);
 
       //cleanup
-      sendCallbackCleanup(this, callbackId);
+      sendPromptCleanup(this, promptId);
    };
 
    //run chain extention in another thread
@@ -2533,21 +2765,21 @@ void CppBridge::extendAddressPool(const Wallets::WalletId& wltId,
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::createWallet(Seeds::SeedType sType,
    SecureBinaryData extraEntropy, Wallets::IO::CreateWalletParams params,
-   const CallbackId& callbackId, MessageId refId)
+   const PromptId& promptId, MessageId refId)
 {
-   auto setCtrlPassFunc = getSetPassFunc(this, callbackId, false);
-   auto setPrivPassFunc = getSetPassFunc(this, callbackId, true);
+   auto setCtrlPassFunc = getSetPassFunc(this, promptId, false);
+   auto setPrivPassFunc = getSetPassFunc(this, promptId, true);
 
    auto paramsCopy = std::make_unique<Wallets::IO::CreateWalletParams>(
       params.folder,
       Passphrase::SetNew{setPrivPassFunc},
       Passphrase::SetNew(setCtrlPassFunc),
-      getWalletProgressLbd(this, callbackId),
+      getWalletProgressLbd(this, promptId),
       params.lookup, params.label, params.description
    );
 
    //this is a long process (several seconds), run in its own thread
-   auto createWltFunc = [this, sType, callbackId,
+   auto createWltFunc = [this, sType, promptId,
       extraEntropy=std::move(extraEntropy),
       refId](std::unique_ptr<Wallets::IO::CreateWalletParams> paramPtr) {
       //prepare reply
@@ -2570,7 +2802,7 @@ void CppBridge::createWallet(Seeds::SeedType sType,
       }
 
       //callback cleanup
-      sendCallbackCleanup(this, callbackId);
+      sendPromptCleanup(this, promptId);
 
       //reply to caller
       auto replySerialized = serializeCapnp(replyMessage);
@@ -2614,9 +2846,9 @@ BinaryData CppBridge::getWalletPacket(const Wallets::WalletId& wltId,
 {
    std::shared_ptr<WalletContainer> wltContainer = nullptr;
    if (accId.isValid()) {
-      wltContainer = wltManager_->getWalletContainer(wltId, accId);
+      wltContainer = wltManager_->getContainer(wltId, accId);
    } else {
-      wltContainer = wltManager_->getWalletContainer(wltId);
+      wltContainer = wltManager_->getContainer(wltId);
       accId = wltContainer->getAccountId();
    }
 
@@ -2651,7 +2883,7 @@ void CppBridge::getAddress(const Wallets::WalletId& wltId,
 
    auto addrPtr = wltManager_->getNewAddress(wltId, accId, addrType, addrKind);
    if (addrPtr) {
-      auto wltContainer = wltManager_->getWalletContainer(wltId, accId);
+      auto wltContainer = wltManager_->getContainer(wltId, accId);
       auto wltPtr = wltContainer->getWalletPtr();
       auto accPtr = wltContainer->getAddressAccount();
 
@@ -2671,9 +2903,21 @@ void CppBridge::getAddress(const Wallets::WalletId& wltId,
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::getTxsByHash(const std::set<Types::TxHash>& hashes, MessageId msgId)
 {
-   auto func = [this, hashes, msgId]()
+   //the db for what the cache can't serve as is (no valid copy, an
+   //unpooled copy, a zc copy no txio points to), its answers go in the
+   //cache, then each hash gets its best valid copy from the cache. The
+   //thread waits on the db, so it doesn't capture this
+   auto bdvPtr = bdvPtr_;
+   if (dbOffline_ || bdvPtr == nullptr || !bdvPtr->isValid()) {
+      bdvPtr = nullptr;
+   }
+   auto func = [wltManager = wltManager_, sockPtr = sockPtr_,
+      bdvPtr, hashes, msgId]() mutable
    {
-      auto txioCache = wltManager_->txioCache();
+      wltManager->fetchTxs(bdvPtr, hashes);
+      bdvPtr.reset();
+
+      auto txioCache = wltManager->txioCache();
       ReentrantLock lock(txioCache.get());
       auto dbCache = txioCache->getDBCache();
 
@@ -2681,9 +2925,9 @@ void CppBridge::getTxsByHash(const std::set<Types::TxHash>& hashes, MessageId ms
       txs.reserve(hashes.size());
       for (const auto& txHash : hashes) {
          try {
-            txs.emplace_back(dbCache->getTxByHash(txHash));
+            txs.emplace_back(txioCache->getTxByHash(txHash));
          } catch (const std::out_of_range&) {
-            //no tx for this hash
+            //no valid tx for this hash
             continue;
          }
       }
@@ -2692,22 +2936,24 @@ void CppBridge::getTxsByHash(const std::set<Types::TxHash>& hashes, MessageId ms
       auto fromBridge = message.initRoot<FromBridge>();
       auto reply = fromBridge.initReply();
       reply.setReferenceId(msgId);
-      if (txs.empty()) {
-         reply.setSuccess(false);
-         reply.setError("no txs found for requested hashes");
-      } else {
-         auto serviceReply = reply.initService();
-         auto capnTxs = serviceReply.initGetTxsByHash(txs.size());
+      //hashes with no tx are left out, finding none is not an error
+      {
+         auto managerReply = reply.initWalletManager();
+         auto capnTxs = managerReply.initGetTxsByHash(txs.size());
 
          size_t count = 0;
          for (const auto& tx : txs) {
             auto capnTx = capnTxs[count++];
             auto txKey = tx.getDBKey();
-            if (Types::isThisAZCKey(txKey)) {
+            if (Types::isThisAZCKey(txKey) ||
+               Types::isThisAnUnpooledKey(txKey)) {
+               //not in a block: a zc has the time of its mempool entry
+               //if the tx carries it, getTxTime gives UINT32_MAX otherwise
                capnTx.setHeight(UINT32_MAX);
                capnTx.setTimestamp(tx.getTxTime());
                capnTx.setTxIndex(UINT32_MAX);
             } else {
+               //getTxByHash only gives a mined tx whose header is cached
                auto header = dbCache->getHeader(
                   Types::getBlockIDFromTxKey(txKey));
                capnTx.setHeight(header->blockHeight);
@@ -2728,14 +2974,27 @@ void CppBridge::getTxsByHash(const std::set<Types::TxHash>& hashes, MessageId ms
          reply.setSuccess(true);
       }
 
-      auto serialized = serializeCapnp(message);
-      this->writeToClient(serialized);
+      auto payload = std::make_unique<WritePayload_Bridge>();
+      payload->data = serializeCapnp(message);
+
+      //once the reply is out, the bridge may be gone. Let go of the manager
+      //first, so its last copy doesn't close the wallets on this thread
+      //while the caller opens them again: LMDB can't have a db open twice
+      //in one process
+      wltManager.reset();
+      sockPtr->pushPayload(std::move(payload), nullptr);
    };
 
    std::thread run{func};
    if (run.joinable()) {
       run.detach();
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void CppBridge::addUnpooledTxs(const std::vector<BinaryData>& rawTxs)
+{
+   wltManager_->addUnpooledTxs(rawTxs);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2904,7 +3163,7 @@ BinaryData CppBridge::setAddressTypeFor(const Wallets::WalletId& wltId,
    const Wallets::AddressAccountId& accId, const BinaryDataRef& idRef,
    uint32_t addrType, MessageId msgId) const
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId, accId);
+   auto wltContainer = wltManager_->getContainer(wltId, accId);
    auto wltPtr = wltContainer->getWalletPtr();
    auto assetId = Wallets::AssetId::deserializeKey(
       idRef, PROTO_ASSETID_PREFIX);
@@ -2934,7 +3193,7 @@ void CppBridge::setupNewCoinSelectionInstance(const Wallets::WalletId& wltId,
    const Wallets::AddressAccountId& accId,
    unsigned height, MessageId msgId)
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId, accId);
+   auto wltContainer = wltManager_->getContainer(wltId, accId);
    auto csId = fortuna.generateRandom(6).toHexStr();
    auto insertIter = csMap_.emplace(csId,
       std::shared_ptr<CoinSelection::CoinSelectionInstance>()).first;
@@ -2984,7 +3243,7 @@ CppBridge::coinSelectionInstance(const std::string& csId) const
 void CppBridge::createAddressBook(const Wallets::WalletId& wltId,
    const Wallets::AddressAccountId& accId, MessageId msgId)
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId, accId);
+   auto wltContainer = wltManager_->getContainer(wltId, accId);
    auto addrBook = wltContainer->getAddressBook();
 
    capnp::MallocMessageBuilder message;
@@ -3023,7 +3282,7 @@ void CppBridge::createAddressBook(const Wallets::WalletId& wltId,
 void CppBridge::setComment(const Wallets::WalletId& wltId,
    const std::string& hash, const std::string& comment)
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId);
+   auto wltContainer = wltManager_->getContainer(wltId);
    wltContainer->setComment(hash, comment);
 }
 
@@ -3031,7 +3290,7 @@ void CppBridge::setComment(const Wallets::WalletId& wltId,
 void CppBridge::setWalletLabels(const Wallets::WalletId& wltId,
    const std::string& label, const std::string& desc)
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId);
+   auto wltContainer = wltManager_->getContainer(wltId);
    wltContainer->setLabels(label, desc);
 }
 
@@ -3040,7 +3299,7 @@ void CppBridge::getUTXOs(const Wallets::WalletId& wltId,
    const Wallets::AddressAccountId& accId,
    uint64_t value, bool zc, bool rbf, MessageId msgId)
 {
-   auto wltContainer = wltManager_->getWalletContainer(wltId, accId);
+   auto wltContainer = wltManager_->getContainer(wltId, accId);
    auto utxos = wltContainer->getUTXOs(value, zc, rbf);
 
    capnp::MallocMessageBuilder message;
@@ -3064,8 +3323,8 @@ BinaryData CppBridge::initNewSigner(MessageId msgId)
    signerMap_.emplace(id, std::make_shared<CppBridgeSignerStruct>(
       [this](const Wallets::WalletId& wltId)->auto {
          return this->getWalletPtr(wltId); },
-      [this](ServerPushWrapper wrapper) {
-         callbackWriter(wrapper);
+      [this](BinaryData payload, PromptReplyWrapper wrapper) {
+         promptClient(std::move(payload), std::move(wrapper));
       }
    ));
 
@@ -3100,6 +3359,8 @@ std::shared_ptr<CppBridgeSignerStruct> CppBridge::signerInstance(
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::broadcastTxs(const std::vector<BinaryData>& rawTxVec, bool isRPC)
 {
+   //cached as unpooled until the db reports them
+   addUnpooledTxs(rawTxVec);
    if (!isRPC) {
       bdvPtr_->broadcastZC(rawTxVec);
    } else {
@@ -3112,8 +3373,10 @@ void CppBridge::broadcastTxs(const std::vector<BinaryData>& rawTxVec, bool isRPC
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::getBlockTimeByHeight(uint32_t height, MessageId msgId) const
 {
-   auto dbCache = wltManager_->getDbCache();
-   auto header = dbCache->getHeaderForHeight(height);
+   auto header = [this, height]() {
+      ReentrantLock lock(wltManager_->txioCache().get());
+      return wltManager_->getDbCache()->getHeaderForHeight(height);
+   }();
 
    capnp::MallocMessageBuilder message;
    auto fromBridge = message.initRoot<FromBridge>();
@@ -3121,8 +3384,8 @@ void CppBridge::getBlockTimeByHeight(uint32_t height, MessageId msgId) const
    reply.setReferenceId(msgId);
 
    if (header != nullptr) {
-      auto service = reply.initService();
-      service.setGetBlockTimeByHeight(header->timestamp);
+      auto managerReply = reply.initWalletManager();
+      managerReply.setGetBlockTimeByHeight(header->timestamp);
       reply.setSuccess(true);
    } else {
       reply.setSuccess(false);
@@ -3136,24 +3399,22 @@ void CppBridge::getBlockTimeByHeight(uint32_t height, MessageId msgId) const
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::getFeeSchedule(const std::string& strat, MessageId msgId) const
 {
-   auto callback = [this, msgId](ReturnMessage<
-      std::map<uint32_t, DBClientClasses::FeeEstimateStruct>> feeResult)
+   auto callback = [this, msgId](ReturnMessage<Node::FeeSchedule> feeResult)
    {
       capnp::MallocMessageBuilder message;
       auto fromBridge = message.initRoot<FromBridge>();
       auto reply = fromBridge.initReply();
       reply.setReferenceId(msgId);
       try {
-         auto feeMap = feeResult.get();
-
+         auto schedule = feeResult.get();
          auto service = reply.initService();
-         auto capnFees = service.initGetFeeSchedule(feeMap.size());
+         auto capnFees = service.initGetFeeSchedule(schedule.estimates.size());
          unsigned i=0;
-         for (const auto& fee : feeMap) {
+         for (const auto& fee : schedule.estimates) {
             auto capnFee = capnFees[i++];
             capnFee.setTarget(fee.first);
-            capnFee.setFeeByte(fee.second.val_);
-            capnFee.setSmartFee(fee.second.isSmart_);
+            capnFee.setFeeByte(fee.second.feeByte);
+            capnFee.setSmartFee(fee.second.smartFee);
          }
          reply.setSuccess(true);
       } catch (const ClientMessageError& e) {
@@ -3168,31 +3429,38 @@ void CppBridge::getFeeSchedule(const std::string& strat, MessageId msgId) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void CppBridge::setCallbackHandler(ServerPushWrapper& wrapper)
+void CppBridge::registerPromptReplyHandler(PromptReplyWrapper& wrapper)
 {
-   if (wrapper.referenceId == 0 || wrapper.handler == nullptr) {
+   if (wrapper.replyId == 0 || wrapper.handler == nullptr) {
       return;
    }
 
-   std::unique_lock<std::mutex> lock(callbackHandlerMu_);
-   auto result = callbackHandlers_.emplace(
-      wrapper.referenceId, std::move(wrapper.handler));
+   std::unique_lock<std::mutex> lock(promptReplyHandlersMu_);
+   if (!notifQueue_->isValid()) {
+      //~CppBridge already released the pending prompts, nothing will
+      //answer this one: reject it
+      wrapper.handler(Passphrase::PromptReply{false, false, {}});
+      return;
+   }
+
+   auto result = promptReplyHandlers_.emplace(
+      wrapper.replyId, std::move(wrapper.handler));
    if (!result.second) {
       throw std::runtime_error("handler collision");
    }
 }
 
 ////
-CallbackHandler CppBridge::getCallbackHandler(uint32_t id)
+PromptReplyHandler CppBridge::getPromptReplyHandler(uint32_t id)
 {
-   std::unique_lock<std::mutex> lock(callbackHandlerMu_);
-   auto handlerIter = callbackHandlers_.find(id);
-   if (handlerIter == callbackHandlers_.end()) {
+   std::unique_lock<std::mutex> lock(promptReplyHandlersMu_);
+   auto handlerIter = promptReplyHandlers_.find(id);
+   if (handlerIter == promptReplyHandlers_.end()) {
       throw std::runtime_error("missing handler");
    }
 
    auto handler = std::move(handlerIter->second);
-   callbackHandlers_.erase(handlerIter);
+   promptReplyHandlers_.erase(handlerIter);
    return handler;
 }
 
@@ -3205,7 +3473,7 @@ void CppBridge::getUnlockTime(
    {
       try {
          //get wallet
-         auto wltContainer = wltManager_->getWalletContainer(walletId);
+         auto wltContainer = wltManager_->getContainer(walletId);
          auto wlt = wltContainer->getWalletPtr();
 
          //get kdf
@@ -3253,7 +3521,7 @@ void CppBridge::getUnlockTime(
 bool CppBridge::doesWalletHaveImports(const Wallets::WalletId& walletId) const
 {
    //get wallet
-   auto wltContainer = wltManager_->getWalletContainer(walletId);
+   auto wltContainer = wltManager_->getContainer(walletId);
    auto wlt = wltContainer->getWalletPtr();
 
    //look for address imports
@@ -3289,27 +3557,27 @@ bool CppBridge::doesWalletHaveImports(const Wallets::WalletId& walletId) const
 ////////////////////////////////////////////////////////////////////////////////
 CppBridgeSignerStruct::CppBridgeSignerStruct(
    std::function<WalletPtr(const Wallets::WalletId&)> getWalletFunc,
-   std::function<void(ServerPushWrapper)> writeFunc) :
-   getWalletFunc_(getWalletFunc), writeFunc_(writeFunc)
+   std::function<void(BinaryData, PromptReplyWrapper)> promptFunc) :
+   getWalletFunc_(getWalletFunc), promptFunc_(promptFunc)
 {
    signer = std::make_unique<Signing::Signer>();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridgeSignerStruct::signTx(const Wallets::WalletId& wltId,
-   const CallbackId& callbackId, MessageId referenceId)
+   const PromptId& promptId, MessageId referenceId)
 {
    //grab wallet
    auto wltPtr = getWalletFunc_(wltId);
 
    //run signature process in its own thread, as it's an async process
-   auto signLbd = [this, wltPtr, callbackId, referenceId](void)->void
+   auto signLbd = [this, wltPtr, promptId, referenceId](void)->void
    {
       bool success = true;
 
       //create passphrase lambda
       auto passPromptObj = std::make_shared<BridgePassphrasePrompt>(
-         callbackId, writeFunc_);
+         promptId, promptFunc_);
       auto passLbd = passPromptObj->getLambda();
 
       try {
@@ -3342,8 +3610,10 @@ void CppBridgeSignerStruct::signTx(const Wallets::WalletId& wltId,
       reply.setSuccess(success);
       reply.setReferenceId(referenceId);
 
-      ServerPushWrapper wrapper{ 0, nullptr, serializeCapnp(message) };
-      writeFunc_(std::move(wrapper));
+      promptFunc_(
+         serializeCapnp(message),
+         PromptReplyWrapper{0, nullptr}
+      );
 
       //wind down passphrase prompt
       passPromptObj->cleanup();
