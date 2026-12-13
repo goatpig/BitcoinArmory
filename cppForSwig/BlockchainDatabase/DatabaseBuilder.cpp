@@ -359,7 +359,9 @@ bool Builder::init()
    if (Config::DBSettings::checkTxHints()) {
       checkTxHintsIntegrity();
    }
-   cycleDatabases();
+   //no db cycling until the new scanner: it only drops the mmaps, and a read
+   //tx open at that moment makes the close throw out of init
+   //cycleDatabases();
 
    /* blockchain object now has the longest chain, update address history */
    if (Config::DBSettings::getDbType() != ARMORY_DB_TYPE::Super) {
@@ -376,7 +378,7 @@ bool Builder::init()
    TIMER_START("scanning");
    while (true) {
       auto topScannedBlockHash = initTransactionHistory(reorgState);
-      cycleDatabases();
+      //cycleDatabases(); (see above)
 
       if (blockchain_->top()->getThisHash() == topScannedBlockHash) {
          break;

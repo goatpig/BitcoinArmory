@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <list>
 #include <vector>
 #include <functional>
@@ -274,6 +275,6 @@ public:
    std::map<DB_SELECT, std::vector<std::shared_ptr<DatabaseContainer>>> dbHashTables_;
 
 private:
-   bool     dbIsOpen_;
+   std::atomic<bool> dbIsOpen_{false};
    uint32_t ldbBlockSize_;
 };
