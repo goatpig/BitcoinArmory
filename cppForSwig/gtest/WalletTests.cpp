@@ -98,6 +98,37 @@ namespace
       return SecureBinaryData(brr.get_BinaryData(len));
    }
 
+   struct CipherId
+   {
+      struct Comparator
+      {
+         using is_transparent = void;
+         bool operator()(const CipherId& lhs, const CipherId& rhs) const
+         {
+            return lhs.keyId < rhs.keyId;
+         }
+
+         bool operator()(const CipherId& lhs, const EncryptionKeyId& rhs) const
+         {
+            return lhs.keyId < rhs;
+         }
+
+         bool operator()(const EncryptionKeyId& lhs, const CipherId& rhs) const
+         {
+            return lhs < rhs.keyId;
+         }
+      };
+
+      const EncryptionKeyId keyId;
+      const KdfId kdfId;
+
+      bool operator==(const CipherId& rhs) const
+      {
+         return keyId == rhs.keyId && kdfId == rhs.kdfId;
+      }
+   };
+   using CipherIdSet = std::set<CipherId, CipherId::Comparator>;
+
    struct DecryptedDataContainerEx : private Encryption::DecryptedDataContainer
    {
       std::vector<SecureBinaryData> getMasterKeyIVs() const
@@ -138,18 +169,20 @@ namespace
 
       //<key id, kdf id> of each cipher wrapping the master key, i.e. which
       //kdf protects each passphrase
-      std::map<EncryptionKeyId, KdfId> getMasterKeyCiphers() const
+      CipherIdSet getMasterKeyCipherIds() const
       {
-         std::map<EncryptionKeyId, KdfId> result;
          auto iter = encryptedKeys_.find(getMasterEncryptionKeyId());
          if (iter == encryptedKeys_.end()) {
-            return result;
+            return {};
          }
 
+         CipherIdSet result;
          auto encrKeyPtr = (EncryptionKeyEx*)iter->second.get();
          for (auto& cipherPair : encrKeyPtr->getCipherDataMap()) {
-            result.emplace(cipherPair.first,
-               cipherPair.second->cipher->getKdfId());
+            result.emplace(CipherId{
+               cipherPair.first,
+               cipherPair.second->cipher->getKdfId()
+            });
          }
          return result;
       }
@@ -159,7 +192,7 @@ namespace
       memory and salt, so same id, same keys, same cost). Kdfs added later
       by the container are not counted until this runs again.
       */
-      void countDerivations(const std::shared_ptr<KdfCounts>& counts)
+      void bindCounterToKDFDerivations(const std::shared_ptr<KdfCounts>& counts)
       {
          for (auto& kdfPair : kdfMap_) {
             if (std::dynamic_pointer_cast<CountingRomix>(kdfPair.second)) {
@@ -195,14 +228,13 @@ namespace
    }
 
    //kdf of the single cipher added between 2 snapshots of the master key
-   KdfId addedCipherKdf(const std::map<EncryptionKeyId, KdfId>& before,
-      const std::map<EncryptionKeyId, KdfId>& after)
+   KdfId addedCipherKdf(const CipherIdSet& before, const CipherIdSet& after)
    {
       KdfId result;
       unsigned count = 0;
       for (const auto& cipher : after) {
-         if (before.count(cipher.first) == 0) {
-            result = cipher.second;
+         if (before.count(cipher.keyId) == 0) {
+            result = cipher.kdfId;
             ++count;
          }
       }
@@ -230,12 +262,12 @@ namespace
    stops at the one that protects the passphrase. Kdf ids come from random
    salts, so how many kdfs run before the right one changes from run to run.
    */
-   KdfCounts unlockPasses(const std::map<EncryptionKeyId, KdfId>& ciphers,
+   KdfCounts expectedCountForUnlock(const CipherIdSet& ciphers,
       const KdfId& passKdf)
    {
       std::set<KdfId> kdfs;
       for (const auto& cipher : ciphers) {
-         kdfs.insert(cipher.second);
+         kdfs.insert(cipher.kdfId);
       }
 
       KdfCounts result;
@@ -4840,7 +4872,7 @@ TEST_F(WalletsTest, SeedEncryption)
    //the passphrase kdf meets its 350ms calibration
    checkTargetKdf(wlt->getPrimaryKdf(), 350ms);
    auto counts = std::make_shared<KdfCounts>();
-   getDecrEx(wlt)->countDerivations(counts);
+   getDecrEx(wlt)->bindCounterToKDFDerivations(counts);
 
    //grab without passphrase lbd, should fail
    try {
@@ -6151,11 +6183,11 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    check which kdf protects each passphrase. Each kdf's own cost is checked
    once against its calibration (checkTargetKdf).
    */
-   auto counts = std::make_shared<KdfCounts>();
-   getDecrEx(assetWlt)->countDerivations(counts);
+   auto sharedCounts = std::make_shared<KdfCounts>();
+   getDecrEx(assetWlt)->bindCounterToKDFDerivations(sharedCounts);
 
    //test wallet unlock: one derivation of the 1ms kdf
-   auto countsBefore = *counts;
+   auto countsBefore = *sharedCounts;
    EXPECT_TRUE(unlock(assetWlt, asset0_single, passphrase));
 
    //check wallet has 1 KDF on record
@@ -6181,7 +6213,7 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
       }
    }
    ASSERT_NE(firstKdf, nullptr);
-   EXPECT_EQ(countsSince(countsBefore, *counts),
+   EXPECT_EQ(countsSince(countsBefore, *sharedCounts),
       (KdfCounts{{firstKdf->getId(), 1}}));
 
    //encrypt the wallet
@@ -6232,16 +6264,16 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
 
    //the new passphrase is alone on the master key, behind the new kdf,
    //which meets its 500ms calibration
-   auto ciphers = getDecrEx(assetWlt)->getMasterKeyCiphers();
-   ASSERT_EQ(ciphers.size(), 1U);
-   EXPECT_EQ(ciphers.begin()->second, kdf2Id);
+   const auto masterCipherIds = getDecrEx(assetWlt)->getMasterKeyCipherIds();
+   ASSERT_EQ(masterCipherIds.size(), 1U);
+   EXPECT_EQ(masterCipherIds.begin()->kdfId, kdf2Id);
    checkTargetKdf(secondKdf, 500ms);
 
    //test unlock with new passphrase and stronger kdf
-   getDecrEx(assetWlt)->countDerivations(counts);
-   countsBefore = *counts;
+   getDecrEx(assetWlt)->bindCounterToKDFDerivations(sharedCounts);
+   countsBefore = *sharedCounts;
    EXPECT_TRUE(unlock(assetWlt, asset0_single, newPassphrase));
-   EXPECT_EQ(countsSince(countsBefore, *counts), (KdfCounts{{kdf2Id, 1}}));
+   EXPECT_EQ(countsSince(countsBefore, *sharedCounts), (KdfCounts{{kdf2Id, 1}}));
 
    //shutdown wallet, reopen, check new kdf is there
    auto walletId = assetWlt->getID();
@@ -6253,9 +6285,9 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    ASSERT_EQ(walletId, reloadWlt->getID());
    auto reloadAssetWlt = std::dynamic_pointer_cast<AssetWallet_Single>(reloadWlt);
    ASSERT_NE(reloadAssetWlt, nullptr);
-   auto masterCiphers = [&reloadAssetWlt](void)
+   auto getMasterCipherIds = [&reloadAssetWlt](void)
    {
-      return getDecrEx(reloadAssetWlt)->getMasterKeyCiphers();
+      return getDecrEx(reloadAssetWlt)->getMasterKeyCipherIds();
    };
 
    /*
@@ -6264,21 +6296,31 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    added (if any) and the derivations it ran. Kdfs on file are counted, a
    kdf the operation adds is counted from the next operation on.
    */
-   using OpStart = std::pair<std::map<EncryptionKeyId, KdfId>, KdfCounts>;
-   auto opStart = [&](void)->OpStart
+   struct OpStartResult
    {
-      getDecrEx(reloadAssetWlt)->countDerivations(counts);
-      return { masterCiphers(), *counts };
+      const CipherIdSet cipherIds;
+      const KdfCounts countsSnapshot;
    };
-   auto opEnd = [&](const OpStart& start)->std::pair<KdfId, KdfCounts>
+   struct OpEndResult
    {
-      auto passes = countsSince(start.second, *counts);
-      auto ciphersAfter = masterCiphers();
+      const KdfId kdfIdOfTheAddedEncryptionKey;
+      const KdfCounts countsSnapshot;
+   };
+
+   auto opStart = [&](void)->OpStartResult
+   {
+      getDecrEx(reloadAssetWlt)->bindCounterToKDFDerivations(sharedCounts);
+      return { getMasterCipherIds(), *sharedCounts };
+   };
+   auto opEnd = [&](const OpStartResult& start)->OpEndResult
+   {
+      auto passes = countsSince(start.countsSnapshot, *sharedCounts);
+      auto ciphersAfter = getMasterCipherIds();
 
       KdfId added;
       for (const auto& cipher : ciphersAfter) {
-         if (start.first.count(cipher.first) == 0) {
-            added = addedCipherKdf(start.first, ciphersAfter);
+         if (start.cipherIds.count(cipher.keyId) == 0) {
+            added = addedCipherKdf(start.cipherIds, ciphersAfter);
             break;
          }
       }
@@ -6298,14 +6340,14 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
       auto op = opStart();
       EXPECT_TRUE(unlock(reloadAssetWlt, asset0_reloaded, pass));
       auto result = opEnd(op);
-      EXPECT_EQ(result.second, unlockPasses(op.first, passKdf));
+      EXPECT_EQ(result.countsSnapshot, expectedCountForUnlock(op.cipherIds, passKdf));
    };
 
    //try to decrypt with first passphrase, should fail
    ASSERT_TRUE(failUnlock(reloadAssetWlt, passphrase));
 
    //test unlock with new passphrase and stronger kdf
-   EXPECT_EQ(masterCiphers(), ciphers);
+   EXPECT_EQ(getMasterCipherIds(), masterCipherIds);
    checkUnlock(newPassphrase, kdf2Id);
 
    //add another passphrase, reuse kdf
@@ -6326,12 +6368,12 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
       auto result = opEnd(op);
 
       //reuse: the new passphrase sits on the kdf of the unlocking one
-      EXPECT_EQ(result.first, kdf2Id);
+      EXPECT_EQ(result.kdfIdOfTheAddedEncryptionKey, kdf2Id);
 
       //one pass to unlock, one pass to encrypt
-      auto expected = unlockPasses(op.first, kdf2Id);
+      auto expected = expectedCountForUnlock(op.cipherIds, kdf2Id);
       ++expected[kdf2Id];
-      EXPECT_EQ(result.second, expected);
+      EXPECT_EQ(result.countsSnapshot, expected);
    }
 
    //unlock with 3rd pass
@@ -6345,27 +6387,27 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    to sit on a kdf that meets the requested target, no 2 kdfs on file may
    be similar, and a reused kdf costs the pass that encrypts with it.
    */
-   auto checkSetNew = [&](const OpStart& op,
-      const std::pair<KdfId, KdfCounts>& result,
+   auto validateNewPassphrase = [&](const OpStartResult& op,
+      const OpEndResult& result,
       const KdfId& unlockKdf, std::chrono::milliseconds target)
    {
       SCOPED_TRACE("new kdf for " + std::to_string(target.count()) + "ms");
       auto kdfs = getDecrEx(reloadAssetWlt)->getKdfMap();
       expectNoSimilarKdfs(kdfs);
 
-      auto kdfIter = kdfs.find(result.first);
+      auto kdfIter = kdfs.find(result.kdfIdOfTheAddedEncryptionKey);
       ASSERT_TRUE(kdfIter != kdfs.end());
 
-      auto expected = unlockPasses(op.first, unlockKdf);
+      auto expected = expectedCountForUnlock(op.cipherIds, unlockKdf);
       auto wasOnFile = std::dynamic_pointer_cast<CountingRomix>(
          kdfIter->second) != nullptr;
       if (wasOnFile) {
          //counted kdf: the pass that encrypts the new passphrase shows up
-         ++expected[result.first];
+         ++expected[result.kdfIdOfTheAddedEncryptionKey];
       } else {
          checkTargetKdf(kdfIter->second, target);
       }
-      EXPECT_EQ(result.second, expected);
+      EXPECT_EQ(result.countsSnapshot, expected);
    };
 
    //add a 4th passphrase, same unlock target as current kdf
@@ -6384,8 +6426,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          pass4
       );
       auto result = opEnd(op);
-      checkSetNew(op, result, kdf2Id, 500ms);
-      kdf4Id = result.first;
+      validateNewPassphrase(op, result, kdf2Id, 500ms);
+      kdf4Id = result.kdfIdOfTheAddedEncryptionKey;
    }
 
    //the wallet has the first 2 KDFs on record, plus the 4th passphrase's
@@ -6409,13 +6451,13 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          pass5
       );
       auto result = opEnd(op);
-      checkSetNew(op, result, kdf4Id, 1500ms);
+      validateNewPassphrase(op, result, kdf4Id, 1500ms);
 
       //new kdf should be bigger
       auto kdfs = getDecrEx(reloadAssetWlt)->getKdfMap();
       EXPECT_EQ(kdfs.size(), kdf4IsNew ? 5U : 4U);
       thirdKdf = std::dynamic_pointer_cast<Encryption::KeyDerivationFunction_Romix>(
-         kdfs.at(result.first));
+         kdfs.at(result.kdfIdOfTheAddedEncryptionKey));
       ASSERT_NE(thirdKdf, nullptr);
       EXPECT_FALSE(thirdKdf->isSimilar(secondKdf.get()));
       EXPECT_GE(thirdKdf->memTarget(), secondKdf->memTarget());
@@ -6440,12 +6482,12 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          nPass2
       );
       auto result = opEnd(op);
-      EXPECT_EQ(result.first, kdf2Id);
+      EXPECT_EQ(result.kdfIdOfTheAddedEncryptionKey, kdf2Id);
 
       //one pass to unlock, one pass to encrypt
-      auto expected = unlockPasses(op.first, kdf2Id);
+      auto expected = expectedCountForUnlock(op.cipherIds, kdf2Id);
       ++expected[kdf2Id];
-      EXPECT_EQ(result.second, expected);
+      EXPECT_EQ(result.countsSnapshot, expected);
    }
 
    //fail unlock with old pass 2
@@ -6470,8 +6512,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          nPass3
       );
       auto result = opEnd(op);
-      checkSetNew(op, result, kdf2Id, 1500ms);
-      kdf6Id = result.first;
+      validateNewPassphrase(op, result, kdf2Id, 1500ms);
+      kdf6Id = result.kdfIdOfTheAddedEncryptionKey;
    }
 
    //fail unlock with old pass 3
@@ -6516,8 +6558,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          passObj
       );
       auto result = opEnd(op);
-      checkSetNew(op, result, kdf6Id, 0ms);
-      return result.first;
+      validateNewPassphrase(op, result, kdf6Id, 0ms);
+      return result.kdfIdOfTheAddedEncryptionKey;
    };
 
    auto kdfCount = getDecrEx(reloadAssetWlt)->getKdfMap().size();
@@ -6632,12 +6674,12 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    //encrypt with new pass
    KdfId passKdfId;
    {
-      auto before = getDecrEx(assetWlt)->getMasterKeyCiphers();
+      auto before = getDecrEx(assetWlt)->getMasterKeyCipherIds();
       Passphrase::SetNew newPassObj{changePassLbd};
       assetWlt->changePrivateKeyPassphrase({}, newPassObj);
 
       //the new passphrase sits on a kdf that meets its 1200ms target
-      passKdfId = addedCipherKdf(before, getDecrEx(assetWlt)->getMasterKeyCiphers());
+      passKdfId = addedCipherKdf(before, getDecrEx(assetWlt)->getMasterKeyCipherIds());
       checkTargetKdf(getDecrEx(assetWlt)->getKdfMap().at(passKdfId), 1200ms);
    }
 
@@ -6645,8 +6687,8 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    Count key derivations instead of timing unlocks against absolute limits:
    the passphrase kdf has to run exactly once per unlock.
    */
-   auto counts = std::make_shared<KdfCounts>();
-   getDecrEx(assetWlt)->countDerivations(counts);
+   auto sharedCounts = std::make_shared<KdfCounts>();
+   getDecrEx(assetWlt)->bindCounterToKDFDerivations(sharedCounts);
    const KdfCounts onePass{{passKdfId, 1}};
 
    //check the wallet can't be decrypted without a passphrase anymore
@@ -6677,19 +6719,19 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    };
 
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt->lockDecryptedContainer(newPassLbd);
       auto& decryptedKey = assetWlt->getDecryptedValue(asset0_single->getPrivKey());
       ASSERT_EQ(decryptedKey, privkey_ex);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt->lockDecryptedContainer(newPassLbd);
       auto& decryptedKey = assetWlt->getDecryptedValue(root_single->getPrivKey());
       ASSERT_EQ(decryptedKey, clearRoot);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    //try to add the same passphrase
@@ -6716,30 +6758,30 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
       return std::make_unique<Passphrase::PassAndParams>(newPass2, true);
    };
    {
-      auto before = getDecrEx(assetWlt)->getMasterKeyCiphers();
-      auto countsBefore = *counts;
+      auto before = getDecrEx(assetWlt)->getMasterKeyCipherIds();
+      auto countsBefore = *sharedCounts;
       Passphrase::SetNew newPassObj{changePass2Lbd};
       assetWlt->addPrivateKeyPassphrase(newPassLbd, newPassObj);
 
       //reuse: the new passphrase sits on the same kdf
-      EXPECT_EQ(addedCipherKdf(before, getDecrEx(assetWlt)->getMasterKeyCiphers()),
+      EXPECT_EQ(addedCipherKdf(before, getDecrEx(assetWlt)->getMasterKeyCipherIds()),
          passKdfId);
 
       //2 KDF extensions: one for current key, one for new key
-      EXPECT_EQ(countsSince(countsBefore, *counts),
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts),
          (KdfCounts{{passKdfId, 2}}));
    }
 
    //check old pass works
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt->lockDecryptedContainer(newPassLbd);
       auto decryptedKey = assetWlt->getDecryptedValue(asset0_single->getPrivKey());
       ASSERT_EQ(decryptedKey, privkey_ex);
       decryptedKey = assetWlt->getDecryptedValue(root_single->getPrivKey());
       ASSERT_EQ(decryptedKey, clearRoot);
       //only need to extend passprhase once for both decryption
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    //check new pass works
@@ -6750,13 +6792,13 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    };
 
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt->lockDecryptedContainer(newPass2Lbd);
       auto decryptedKey = assetWlt->getDecryptedValue(asset0_single->getPrivKey());
       ASSERT_EQ(decryptedKey, privkey_ex);
       decryptedKey = assetWlt->getDecryptedValue(root_single->getPrivKey());
       ASSERT_EQ(decryptedKey, clearRoot);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    //reload the wallet
@@ -6772,7 +6814,7 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    auto assetWlt2 = std::dynamic_pointer_cast<AssetWallet_Single>(wlt2);
    ASSERT_NE(assetWlt2, nullptr);
    wlt2.reset();
-   getDecrEx(assetWlt2)->countDerivations(counts);
+   getDecrEx(assetWlt2)->bindCounterToKDFDerivations(sharedCounts);
 
    auto asset1 = TestUtils::getMainAccountAssetForIndex(assetWlt2, 0);
    auto asset1_single = std::dynamic_pointer_cast<Assets::AssetEntry_Single>(asset1);
@@ -6786,23 +6828,23 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
 
    //check old pass works
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(newPassLbd);
       auto decryptedKey = assetWlt2->getDecryptedValue(asset1_single->getPrivKey());
       ASSERT_EQ(decryptedKey, privkey_ex);
       decryptedKey = assetWlt2->getDecryptedValue(root1_single->getPrivKey());
       ASSERT_EQ(decryptedKey, clearRoot);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(newPass2Lbd);
       auto decryptedKey = assetWlt2->getDecryptedValue(asset1_single->getPrivKey());
       ASSERT_EQ(decryptedKey, privkey_ex);
       decryptedKey = assetWlt2->getDecryptedValue(root1_single->getPrivKey());
       ASSERT_EQ(decryptedKey, clearRoot);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    //delete old pass
@@ -6840,19 +6882,19 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
 
    //check new pass works
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(newPass2Lbd);
       auto& decryptedKey = assetWlt2->getDecryptedValue(asset1_single->getPrivKey());
       ASSERT_EQ(decryptedKey, privkey_ex);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(newPass2Lbd);
       auto& decryptedKey = assetWlt2->getDecryptedValue(root1_single->getPrivKey());
       ASSERT_EQ(decryptedKey, clearRoot);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    //delete new pass
@@ -6943,19 +6985,19 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
    //encrypt with new pass
    KdfId passKdfId;
    {
-      auto before = getDecrEx(assetWlt)->getMasterKeyCiphers();
+      auto before = getDecrEx(assetWlt)->getMasterKeyCipherIds();
       Passphrase::SetNew newPassObj{changePassLbd};
       assetWlt->changePrivateKeyPassphrase({}, newPassObj);
 
       //the new passphrase sits on a kdf that meets its 1200ms target
       passKdfId = addedCipherKdf(
-         before, getDecrEx(assetWlt)->getMasterKeyCiphers());
+         before, getDecrEx(assetWlt)->getMasterKeyCipherIds());
       checkTargetKdf(getDecrEx(assetWlt)->getKdfMap().at(passKdfId), 1200ms);
    }
 
    //count key derivations: one per unlock
-   auto counts = std::make_shared<KdfCounts>();
-   getDecrEx(assetWlt)->countDerivations(counts);
+   auto sharedCounts = std::make_shared<KdfCounts>();
+   getDecrEx(assetWlt)->bindCounterToKDFDerivations(sharedCounts);
    const KdfCounts onePass{{passKdfId, 1}};
 
    //check the wallet can't be decrypted without a passphrase anymore
@@ -6978,13 +7020,13 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
    };
 
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt->lockDecryptedContainer(newPassLbd);
       auto clearTextSeed = Seeds::ClearTextSeed::deserialize(
          assetWlt->getDecryptedValue(assetWlt->getEncryptedSeed()));
       auto seedBip32 = dynamic_cast<Seeds::ClearTextSeed_BIP32*>(clearTextSeed.get());
       EXPECT_EQ(seedBip32->getRawEntropy(), rawEntropy);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    //reload the wallet
@@ -6998,7 +7040,7 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
    auto assetWlt2 = std::dynamic_pointer_cast<AssetWallet_Single>(wlt);
    ASSERT_NE(assetWlt2, nullptr);
    wlt.reset();
-   getDecrEx(assetWlt2)->countDerivations(counts);
+   getDecrEx(assetWlt2)->bindCounterToKDFDerivations(sharedCounts);
 
    //check the wallet can't be decrypted without a passphrase
    try {
@@ -7011,13 +7053,13 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
 
    //check the new pass works
    {
-      auto countsBefore = *counts;
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(newPassLbd);
       auto clearTextSeed = Seeds::ClearTextSeed::deserialize(
          assetWlt2->getDecryptedValue(assetWlt2->getEncryptedSeed()));
       auto seedBip32 = dynamic_cast<Seeds::ClearTextSeed_BIP32*>(clearTextSeed.get());
       EXPECT_EQ(seedBip32->getRawEntropy(), rawEntropy);
-      EXPECT_EQ(countsSince(countsBefore, *counts), onePass);
+      EXPECT_EQ(countsSince(countsBefore, *sharedCounts), onePass);
    }
 
    //delete the new pass
