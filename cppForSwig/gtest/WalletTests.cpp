@@ -6200,7 +6200,7 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
       EXPECT_EQ(kdfs.size(), 2);
 
       for (const auto& kdf : kdfs) {
-         if (kdf.first == Encryption::passthroughKdfId) {
+         if (kdf.first == Encryption::PASSTHROUGH_KDF_ID) {
             continue;
          }
 
@@ -6241,7 +6241,7 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
       EXPECT_EQ(kdfs.size(), 3);
 
       for (const auto& kdf : kdfs) {
-         if (kdf.first == Encryption::passthroughKdfId) {
+         if (kdf.first == Encryption::PASSTHROUGH_KDF_ID) {
             continue;
          }
 
@@ -6529,7 +6529,7 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
 
       std::set<KdfId> known{ firstKdf->getId(), kdf2Id, kdf3Id, kdf4Id, kdf6Id };
       for (const auto& kdf : kdfs) {
-         if (kdf.first == Encryption::passthroughKdfId) {
+         if (kdf.first == Encryption::PASSTHROUGH_KDF_ID) {
             continue;
          }
          EXPECT_EQ(known.count(kdf.first), 1U);

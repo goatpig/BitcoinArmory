@@ -104,7 +104,7 @@ std::shared_ptr<AddressAccount> AssetWallet::createAccount(
    it's a 256 bits rng pull already
    */
    auto cipher = std::make_unique<Encryption::Cipher_AES>(
-      KdfId{Encryption::passthroughKdfId},
+      KdfId{Encryption::PASSTHROUGH_KDF_ID},
       decryptedData_->getMasterEncryptionKeyId());
 
    //instantiate AddressAccount object from AccountType

@@ -69,7 +69,7 @@ namespace Armory
 
          ///////////////////////////////////////////////////////////////////////
          using namespace std::string_view_literals;
-         constexpr std::string_view passthroughKdfId = "PASSTHROUGH_SENTINEL"sv;
+         constexpr std::string_view PASSTHROUGH_KDF_ID = "PASSTHROUGH_SENTINEL"sv;
 
          ////////
          class KeyDerivationFunction

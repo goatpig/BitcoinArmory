@@ -383,7 +383,7 @@ void KeyDerivationFunction_Romix::prettyPrint() const
 ////////////////////////////////////////////////////////////////////////////////
 // KeyDerivationFunction_Passthrough
 KeyDerivationFunction_Passthrough::KeyDerivationFunction_Passthrough() :
-   KeyDerivationFunction(), id_{passthroughKdfId}
+   KeyDerivationFunction(), id_{PASSTHROUGH_KDF_ID}
 {}
 
 KeyDerivationFunction_Passthrough::~KeyDerivationFunction_Passthrough()
