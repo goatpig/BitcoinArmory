@@ -191,7 +191,14 @@ namespace Armory
 
          void completed(void)
          {
-            completed_.store(true, std::memory_order_release);
+            {
+               //same as terminate(): set the flag under the lock
+               std::unique_lock<std::mutex> lock(condVarMutex_);
+               completed_.store(true, std::memory_order_release);
+            }
+
+            //return once no consumer is left in pop_front: clear() resets
+            //the flag right after this
             while (waiting_.load(std::memory_order_relaxed) > 0) {
                condVar_.notify_all();
             }

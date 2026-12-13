@@ -526,6 +526,91 @@ TEST_F(ContainerTests, TimedQueue_TerminateWakesConsumers)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ContainerTests, BlockingQueue_CompletedWakesConsumers)
+{
+   /*
+   completed() runs while the consumers are still entering pop_front, after a
+   delay that changes with each trial: a consumer that is counted as waiting
+   but hasn't read the flag yet has to see it or get the notification. The
+   consumers are detached and own the queue, so a lost wakeup fails the test
+   instead of hanging it.
+   */
+   const unsigned trials = 20000;
+   const unsigned consumers = 2;
+   unsigned lostAt = 0;
+   for (unsigned trial = 1; trial <= trials && lostAt == 0; trial++) {
+      auto queue = std::make_shared<BlockingQueue<int>>();
+      auto stopped = std::make_shared<std::atomic<unsigned>>(0);
+      auto go = std::make_shared<std::atomic<bool>>(false);
+      for (unsigned i = 0; i < consumers; i++) {
+         std::thread([queue, stopped, go]() {
+            while (!go->load()) {}
+            try {
+               queue->pop_front();
+            } catch (const StopBlockingLoop&) {
+               ++*stopped;
+            } catch (...) {}
+         }).detach();
+      }
+
+      go->store(true);
+      for (unsigned spin = trial % 64; spin > 0; spin--) {
+         std::this_thread::yield();
+      }
+      queue->completed();
+
+      auto deadline = std::chrono::steady_clock::now() + 5s;
+      while (stopped->load() < consumers) {
+         if (std::chrono::steady_clock::now() > deadline) {
+            lostAt = trial;
+            break;
+         }
+         std::this_thread::yield();
+      }
+   }
+   EXPECT_EQ(lostAt, 0U) << "a consumer missed completed()";
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ContainerTests, BlockingQueue_ClearLetsConsumersOut)
+{
+   /*
+   clear() resets the completed flag right after completed() returns, so
+   completed() has to wait for the consumers inside pop_front to leave it:
+   a consumer parked on the empty queue gets out with StopBlockingLoop.
+   */
+   const unsigned trials = 100;
+   unsigned stuckAt = 0;
+   for (unsigned trial = 1; trial <= trials && stuckAt == 0; trial++) {
+      auto queue = std::make_shared<BlockingQueue<int>>();
+      auto stopped = std::make_shared<std::atomic<bool>>(false);
+      std::thread([queue, stopped]() {
+         try {
+            queue->pop_front();
+         } catch (const StopBlockingLoop&) {
+            stopped->store(true);
+         } catch (...) {}
+      }).detach();
+
+      while (queue->waiting() == 0) {
+         std::this_thread::yield();
+      }
+      queue->clear();
+
+      auto deadline = std::chrono::steady_clock::now() + 5s;
+      while (!stopped->load()) {
+         if (std::chrono::steady_clock::now() > deadline) {
+            stuckAt = trial;
+            queue->terminate();
+            break;
+         }
+         std::this_thread::yield();
+      }
+   }
+   EXPECT_EQ(stuckAt, 0U) << "a consumer stayed in pop_front after clear()";
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ContainerTests, TimedQueue_Concurrent)
 {
    TimedQueue<uint64_t> theStack;
