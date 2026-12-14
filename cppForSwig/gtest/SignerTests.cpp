@@ -9520,6 +9520,60 @@ TEST_F(ExtrasTest, PSBT_OutputMustMatchTxOut)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_DuplicateKey)
+{
+   //two entries with the same key in one map
+   {
+      auto map = READHEX("0100" "0101" "0100" "0102" "00");
+      BinaryRefReader brr(map.getRef());
+      EXPECT_THROW(BtcUtils::getPSBTDataPairs(brr), std::runtime_error);
+   }
+
+   //same values under different keys are fine
+   {
+      auto map = READHEX("0100" "0101" "0101" "0101" "00");
+      BinaryRefReader brr(map.getRef());
+      std::map<BinaryDataRef, BinaryDataRef> pairs;
+      EXPECT_NO_THROW(pairs = BtcUtils::getPSBTDataPairs(brr));
+      EXPECT_EQ(pairs.size(), 2U);
+      EXPECT_EQ(brr.getSizeRemaining(), 0U);
+   }
+
+   //a global map with the unsigned tx twice
+   {
+      BinaryData txHash;
+      txHash.resize(32);
+      memset(txHash.getPtr(), 0xaa, 32);
+      auto p2wpkh = BtcUtils::getP2WPKHOutputScript(
+         READHEX("1111111111111111111111111111111111111111"));
+      UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2wpkh);
+
+      Signer signer;
+      signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 1000));
+      auto psbt = signer.toPSBT();
+      EXPECT_NO_THROW(Signer::fromPSBT(psbt));
+
+      //magic (5) | key len (1) | type (1) | the unsigned tx entry...
+      BinaryRefReader brr(psbt.getRef());
+      brr.advance(5);
+      auto keyLen = brr.get_var_int();
+      brr.advance(keyLen);
+      auto valLen = brr.get_var_int();
+      brr.advance(valLen);
+      auto entryEnd = brr.getPosition();
+
+      BinaryWriter bw;
+      bw.put_BinaryDataRef(psbt.getSliceRef(0, entryEnd));
+      bw.put_BinaryDataRef(psbt.getSliceRef(5, entryEnd - 5));
+      bw.put_BinaryDataRef(psbt.getSliceRef(entryEnd,
+         psbt.getSize() - entryEnd));
+      EXPECT_ANY_THROW(Signer::fromPSBT(bw.getDataRef()));
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from

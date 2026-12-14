@@ -1917,7 +1917,10 @@ std::map<BinaryDataRef, BinaryDataRef> BtcUtils::getPSBTDataPairs(
       auto vallen = brr.get_var_int();
       auto val = brr.get_BinaryDataRef(vallen);
 
-      result.emplace(key, val);
+      //BIP174: keys are unique within a map
+      if (!result.emplace(key, val).second) {
+         throw std::runtime_error("duplicate PSBT key");
+      }
    }
    return result;
 }
