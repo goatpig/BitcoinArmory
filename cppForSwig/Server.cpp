@@ -583,7 +583,7 @@ void WebSocketServer::prepareWriteThread()
             needs_rekey = true;
          } else {
             auto time_sec = std::chrono::duration_cast<std::chrono::seconds>(
-               rightnow - statePtr->outKeyTimePoint_);
+               rightnow - *statePtr->outKeyTimePoint_);
             if (time_sec.count() >= AEAD_REKEY_INTVERVAL_SECONDS) {
                needs_rekey = true;
             }
@@ -608,7 +608,7 @@ void WebSocketServer::prepareWriteThread()
             statePtr->bip151Connection_->rekeyOuterSession();
 
             //set outkey timepoint to rightnow
-            statePtr->outKeyTimePoint_ = rightnow;
+            *statePtr->outKeyTimePoint_ = rightnow;
          }
       }
 
@@ -763,6 +763,10 @@ ClientConnection::ClientConnection(struct lws *wsi, uint64_t id,
 
    run_ = std::make_shared<std::atomic<int>>();
    run_->store(0, std::memory_order_relaxed);
+
+   readLeftOverData_ = std::make_shared<BinaryData>();
+   outKeyTimePoint_ = std::make_shared<
+      std::chrono::time_point<std::chrono::system_clock>>();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -783,17 +787,17 @@ void ClientConnection::processReadQueue(
          continue;
       }
 
-      if (!readLeftOverData_.empty()) {
-         readLeftOverData_.append(packetData);
-         packetData = std::move(readLeftOverData_);
-         readLeftOverData_.clear();
+      if (!readLeftOverData_->empty()) {
+         readLeftOverData_->append(packetData);
+         packetData = std::move(*readLeftOverData_);
+         readLeftOverData_->clear();
       }
 
       if (bip151Connection_->connectionComplete()) {
          if (packetData.getSize() < POLY1305MACLEN + 4) {
             //append to the leftover data until we have a packet that's at least
             //as large as the MAC length + the encrypted packet size
-            readLeftOverData_ = std::move(packetData);
+            *readLeftOverData_ = std::move(packetData);
             continue;
          }
 
@@ -825,7 +829,7 @@ void ClientConnection::processReadQueue(
                to the previous left over until we have enough data to decrypt for the
                advertized packet size.
                */
-               readLeftOverData_ = std::move(packetData);
+               *readLeftOverData_ = std::move(packetData);
                continue;
             }
 
@@ -930,7 +934,7 @@ void ClientConnection::processAEADHandshake(
 
          case ArmoryAEAD::HandshakeState::Completed:
          {
-            outKeyTimePoint_ = std::chrono::system_clock::now();
+            *outKeyTimePoint_ = std::chrono::system_clock::now();
             return true;
          }
 

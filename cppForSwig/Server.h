@@ -105,12 +105,17 @@ public:
 
 private:
    const uint64_t id_;
-   BinaryData readLeftOverData_;
+
+   //the connection map stores copies of this object: the state that is
+   //written after the connection is set up lives behind shared_ptrs, so
+   //every copy sees it
+   std::shared_ptr<BinaryData> readLeftOverData_;
 
 public:
    std::shared_ptr<BIP151Connection> bip151Connection_;
    std::shared_ptr<std::atomic<unsigned>> writeLock_, readLock_;
-   std::chrono::time_point<std::chrono::system_clock> outKeyTimePoint_;
+   std::shared_ptr<std::chrono::time_point<std::chrono::system_clock>>
+      outKeyTimePoint_;
    std::shared_ptr<std::atomic<int>> run_;
 
    std::shared_ptr<Armory::Threading::Queue<BinaryData>> readQueue_;
