@@ -103,7 +103,11 @@ void BlockDataManagerThread::run()
          if (Config::DBSettings::enableZC()) {
             auto purgeFuture = bdm->zeroConfCont()->pushNewBlockNotification(
                reorgState);
-            purgePacket = purgeFuture.get();
+            try {
+               purgePacket = purgeFuture.get();
+            } catch (const std::future_error&) {
+               //zc was shut down before the purge was queued
+            }
          }
 
          //notify bdvs
