@@ -52,16 +52,30 @@ void BIP32_Node::setupNode(btc_hdnode* node) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::setupFromNode(const btc_hdnode* node)
+void BIP32_Node::wipeNode(btc_hdnode& node)
+{
+   //volatile writes, so they aren't dropped on a node about to go out of
+   //scope
+   auto ptr = reinterpret_cast<volatile uint8_t*>(&node);
+   for (size_t i = 0; i < sizeof(btc_hdnode); i++) {
+      ptr[i] = 0;
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void BIP32_Node::setupFromNode(btc_hdnode& node)
 {
    init();
-   memcpy(chaincode_.getPtr(), node->chain_code, BTC_BIP32_CHAINCODE_SIZE);
-   memcpy(privkey_.getPtr(), node->private_key, BTC_ECKEY_PKEY_LENGTH);
-   memcpy(pubkey_.getPtr(), node->public_key, BTC_ECKEY_COMPRESSED_LENGTH);
+   memcpy(chaincode_.getPtr(), node.chain_code, BTC_BIP32_CHAINCODE_SIZE);
+   memcpy(privkey_.getPtr(), node.private_key, BTC_ECKEY_PKEY_LENGTH);
+   memcpy(pubkey_.getPtr(), node.public_key, BTC_ECKEY_COMPRESSED_LENGTH);
 
-   depth_ = node->depth;
-   child_num_ = node->child_num;
-   parentFingerprint_ = node->fingerprint;
+   depth_ = node.depth;
+   child_num_ = node.child_num;
+   parentFingerprint_ = node.fingerprint;
+
+   //the keys live in this object now, wipe the node
+   wipeNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -87,8 +101,10 @@ SecureBinaryData BIP32_Node::encodeBase58() const
          Armory::Config::BitcoinSettings::getChainParams(),
          (char*)result.getPtr(), result_len);
    } else {
+      wipeNode(node);
       throw std::runtime_error("uninitialized BIP32 object, cannot encode");
    }
+   wipeNode(node);
 
    auto finalLen = strnlen(result.getCharPtr(), result_len);
    if (finalLen == 0 || finalLen == result_len) {
@@ -106,9 +122,10 @@ void BIP32_Node::decodeBase58(const char* str)
    //b58 decode
    if (!btc_hdnode_deserialize(
       str, Armory::Config::BitcoinSettings::getChainParams(), &node)) {
+      wipeNode(node);
       throw std::runtime_error("invalid bip32 serialized string");
    }
-   setupFromNode(&node);
+   setupFromNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -116,9 +133,10 @@ void BIP32_Node::initFromSeed(const SecureBinaryData& seed)
 {
    btc_hdnode node;
    if (!btc_hdnode_from_seed(seed.getPtr(), seed.getSize(), &node)) {
+      wipeNode(node);
       throw std::runtime_error("failed to setup seed");
    }
-   setupFromNode(&node);
+   setupFromNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -165,7 +183,7 @@ void BIP32_Node::initFromPrivateKey(
    auto node = getHDNodeFromPrivateKey(
       depth, leaf_id, fingerPrint,
       privKey, chaincode);
-   setupFromNode(&node);
+   setupFromNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -237,9 +255,10 @@ void BIP32_Node::derivePrivate(unsigned id)
    btc_hdnode node;
    setupNode(&node);
    if (!btc_hdnode_private_ckd(&node, id)) {
+      wipeNode(node);
       throw std::runtime_error("failed to derive bip32 private key");
    }
-   setupFromNode(&node);
+   setupFromNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -248,9 +267,10 @@ void BIP32_Node::derivePublic(unsigned id)
    btc_hdnode node;
    setupNode(&node);
    if (!btc_hdnode_public_ckd(&node, id)) {
+      wipeNode(node);
       throw std::runtime_error("failed to derive bip32 public key");
    }
-   setupFromNode(&node);
+   setupFromNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
