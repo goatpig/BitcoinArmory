@@ -9640,6 +9640,82 @@ TEST_F(ExtrasTest, LegacySigner_SkippedSpenderKeepsInputIndex)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, LegacyTxSigCollect_MultisigSigIndex)
+{
+   std::vector<BinaryData> pubkeys {
+      READHEX("029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f"),
+      READHEX("02dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d7"),
+      READHEX("03089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc")
+   };
+
+   //2-of-3 multisig, paid to as P2SH
+   BinaryWriter bwMs;
+   bwMs.put_uint8_t(0x52); //OP_2
+   for (const auto& pubkey : pubkeys) {
+      bwMs.put_uint8_t(33);
+      bwMs.put_BinaryData(pubkey);
+   }
+   bwMs.put_uint8_t(0x53); //OP_3
+   bwMs.put_uint8_t(OP_CHECKMULTISIG);
+   auto msScript = bwMs.getData();
+   auto scriptHash = BtcUtils::getHash160(msScript);
+   auto p2shScript = BtcUtils::getP2SHScript(scriptHash);
+
+   //supporting tx, one output to the multisig
+   BinaryWriter bwTx;
+   bwTx.put_uint32_t(1);
+   bwTx.put_var_int(1);
+   bwTx.put_BinaryData(READHEX(std::string(64, '0')));
+   bwTx.put_uint32_t(0);
+   bwTx.put_var_int(0);
+   bwTx.put_uint32_t(UINT32_MAX);
+   bwTx.put_var_int(1);
+   bwTx.put_uint64_t(100000000);
+   bwTx.put_var_int(p2shScript.getSize());
+   bwTx.put_BinaryData(p2shScript);
+   bwTx.put_uint32_t(0);
+   auto supportingTx = bwTx.getData();
+   auto txHash = BtcUtils::getHash256(supportingTx);
+
+   //only the second key signs: the legacy format carries an empty sig for
+   //the first and third keys
+   auto sig1 = READHEX("3006020101020102");
+   std::string ustx;
+   {
+      UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2shScript);
+      Signer signer;
+      signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+      signer.addSupportingTx(supportingTx.getRef());
+
+      auto feed = std::make_shared<ResolverFeed_SpenderResolutionChecks>();
+      feed->hashMap.emplace(scriptHash, msScript);
+      signer.setFeed(feed);
+      signer.resolvePublicData();
+      ASSERT_TRUE(signer.isResolved());
+
+      SecureBinaryData sigData1(sig1);
+      signer.injectSignature(0, sigData1, 1);
+
+      ASSERT_TRUE(signer.canLegacySerialize());
+      ustx = signer.toString(SignerStringFormat::TxSigCollect_Legacy);
+   }
+
+   //the PSBT of the deserialized signer carries a partial sig entry
+   //(key type 0x02 | pubkey -> sig) for the key that signed, only
+   auto signer2 = Signer::fromString(ustx);
+   auto psbtHex = signer2.toPSBT().toHexStr();
+   auto partialSigHex = [](const BinaryData& pubkey, const BinaryData& sig)
+   {
+      return "2202" + pubkey.toHexStr() + "08" + sig.toHexStr();
+   };
+   EXPECT_NE(psbtHex.find(partialSigHex(pubkeys[1], sig1)), std::string::npos);
+   EXPECT_EQ(psbtHex.find("2202" + pubkeys[0].toHexStr()), std::string::npos);
+   EXPECT_EQ(psbtHex.find("2202" + pubkeys[2].toHexStr()), std::string::npos);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 class ExtrasTest_Mainnet : public ::testing::Test
 {
 protected:
