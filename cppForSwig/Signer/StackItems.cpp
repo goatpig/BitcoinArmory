@@ -147,6 +147,9 @@ void StackItem_MultiSig::merge(const StackItem* obj)
 
 void StackItem_MultiSig::setSig(unsigned id, SecureBinaryData& sig)
 {
+   if (id >= pubkeyVec.size()) {
+      throw ScriptException("multisig sig index out of range");
+   }
    sigs.emplace(id, std::move(sig));
 }
 

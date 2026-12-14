@@ -1543,7 +1543,7 @@ std::map<BinaryData, BinaryData> ScriptSpender::getPartialSigs() const
 
    std::map<BinaryData, BinaryData> sigMap;
    for (const auto& sigPair : stackItemMultisig->sigs) {
-      if (sigPair.first > stackItemMultisig->pubkeyVec.size()) {
+      if (sigPair.first >= stackItemMultisig->pubkeyVec.size()) {
          LOGWARN << "sig index out of bounds";
          break;
       }

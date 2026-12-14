@@ -9716,6 +9716,32 @@ TEST_F(ExtrasTest, LegacyTxSigCollect_MultisigSigIndex)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, Multisig_SigIndexOutOfRange)
+{
+   BinaryWriter bwMs;
+   bwMs.put_uint8_t(0x51); //OP_1
+   for (unsigned i=0; i<2; i++) {
+      bwMs.put_uint8_t(33);
+      bwMs.put_BinaryData(READHEX(i == 0 ?
+         "029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f" :
+         "02dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d7"));
+   }
+   bwMs.put_uint8_t(0x52); //OP_2
+   bwMs.put_uint8_t(OP_CHECKMULTISIG);
+   auto msScript = bwMs.getData();
+
+   StackItem_MultiSig msItem(0, msScript);
+   SecureBinaryData sig(READHEX("3006020101020101"));
+   SecureBinaryData sigCopy = sig;
+   EXPECT_THROW(msItem.setSig(2, sigCopy), ScriptException);
+   EXPECT_TRUE(msItem.sigs.empty());
+
+   sigCopy = sig;
+   EXPECT_NO_THROW(msItem.setSig(1, sigCopy));
+   EXPECT_EQ(msItem.sigs.size(), 1U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 class ExtrasTest_Mainnet : public ::testing::Test
 {
 protected:
