@@ -27,6 +27,7 @@
 #include <Wallets/Accounts/AddressAccounts.h>
 #include <Signer/ScriptSpender.h>
 #include <Signer/PSBT.h>
+#include <Signer/LegacySigner.h>
 #include <BDM_mainthread.h>
 #include <CoinSelection.h>
 
@@ -9594,6 +9595,48 @@ TEST_F(ExtrasTest, BitcoinMessage)
       EXPECT_TRUE(Signing::verifyMessageSignature(
          msgBD, addr->getPrefixedHash(), sigDecodeBD));
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, LegacySigner_SkippedSpenderKeepsInputIndex)
+{
+   auto sig = READHEX("3006020101020101");
+
+   //legacy signer state: 12 bytes (version, locktime, flags), not segwit,
+   //2 spenders: the first one fails to deserialize, the second one carries
+   //a sig in its serialized script
+   BinaryWriter spender2;
+   spender2.put_uint8_t(0);    //flags
+   spender2.put_uint8_t(0);    //sighash type
+   spender2.put_uint32_t(0);   //sequence
+   spender2.put_uint8_t(0x06); //PREFIX_OUTPOINT
+   spender2.put_var_int(36);
+   spender2.put_BinaryData(READHEX(std::string(72, '0')));
+   spender2.put_uint64_t(0);   //value
+   spender2.put_uint8_t(0x01); //SERIALIZED_SCRIPT_PREFIX
+   spender2.put_var_int(sig.getSize() + 1);
+   spender2.put_uint8_t(sig.getSize());
+   spender2.put_BinaryData(sig);
+
+   BinaryWriter state;
+   state.put_BinaryData(READHEX(std::string(24, '0')));
+   state.put_uint8_t(0);       //not segwit
+   state.put_var_int(2);
+   state.put_var_int(1);
+   state.put_uint8_t(0);       //too short, fails to deserialize
+   state.put_var_int(spender2.getSize());
+   state.put_BinaryData(spender2.getData());
+
+   BinaryWriter ext;
+   ext.put_uint8_t(0x30);      //USTX_EXT_SIGNERSTATE
+   ext.put_var_int(state.getSize());
+   ext.put_BinaryData(state.getData());
+
+   auto legacySigner = LegacySigner::Signer::deserExtState(ext.getDataRef());
+   auto sigs = legacySigner.getSigs();
+   ASSERT_EQ(sigs.size(), 1U);
+   EXPECT_EQ(sigs.begin()->first, 1U);
+   EXPECT_EQ(sigs.begin()->second, sig);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
