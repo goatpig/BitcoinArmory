@@ -59,6 +59,7 @@ LIST(APPEND WALLETS_SOURCES
 LIST(APPEND LIBARMORYCOMMON_SOURCES
     lmdbpp/lmdbpp.cpp
     Network/WebSocketMessage.cpp
+    Network/LWSContext.cpp
     Network/SocketObject.cpp
     Network/StringSockets.cpp
     Network/WebSocketClient.cpp

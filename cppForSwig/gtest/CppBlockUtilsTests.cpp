@@ -29,6 +29,7 @@
 #include <Signer/ScriptSpender.h>
 #include <Network/WebSocketClient.h>
 #include <Network/WebSocketMessage.h>
+#include <Network/LWSContext.h>
 #include <Utils/BIP15x_Handshake.h>
 #include <Network/SocketWritePayload.h>
 #include <BlockchainDatabase/BlockchainData.h>

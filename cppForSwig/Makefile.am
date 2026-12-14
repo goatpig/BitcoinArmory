@@ -195,7 +195,8 @@ ARMORYCOMMON_SOURCE_FILES = capnp/Types.capnp.c++ \
 	Network/SocketObject.cpp \
 	TxClasses.cpp \
 	Network/WebSocketClient.cpp \
-	Network/WebSocketMessage.cpp
+	Network/WebSocketMessage.cpp \
+	Network/LWSContext.cpp
 
 ################################################################################
 ## LMDB (DB used by Armory). On macOS, don't use SYSV semaphores (the default),

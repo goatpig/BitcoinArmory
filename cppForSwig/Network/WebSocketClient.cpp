@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "WebSocketClient.h"
+#include "LWSContext.h"
 #include <Utils/BIP15x_Handshake.h>
 #include <Utils/ArmoryConfig.h>
 #include <Wallets/AuthorizedPeers.h>

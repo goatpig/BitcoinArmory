@@ -15,6 +15,7 @@
 #include <Wallets/AuthorizedPeers.h>
 #include <Ledgers/LedgerEntry.h>
 #include <Network/WebSocketMessage.h>
+#include <Network/LWSContext.h>
 #include "BDM_Server.h"
 
 using namespace Armory;
