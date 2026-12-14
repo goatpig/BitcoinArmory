@@ -110,6 +110,12 @@ ScriptRecipient::fromScript(BinaryDataRef dataRef)
    if (result_ptr == nullptr) {
       throw ScriptRecipientException("unexpected recipient script");
    }
+
+   //the recipient is rebuilt from the type and payload read above, it
+   //has to serialize back to the very same output, value included
+   if (result_ptr->getSerializedScript() != dataRef) {
+      throw ScriptRecipientException("recipient does not match its output");
+   }
    return result_ptr;
 }
 

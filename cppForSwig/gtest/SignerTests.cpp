@@ -9457,6 +9457,69 @@ TEST_F(ExtrasTest, PSBT_InputBip32_UncompressedKey)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_OutputMustMatchTxOut)
+{
+   auto makeTxOut = [](uint64_t value, const BinaryData& script)->BinaryData
+   {
+      BinaryWriter bw;
+      bw.put_uint64_t(value);
+      bw.put_var_int(script.getSize());
+      bw.put_BinaryData(script);
+      return bw.getData();
+   };
+
+   auto fromPSBT = [](const BinaryData& rawTxOut)
+   {
+      TxOut txout(rawTxOut.getRef());
+      auto emptyMap = READHEX("00");
+      BinaryRefReader brr(emptyMap.getRef());
+      return ScriptRecipient::fromPSBT(brr, txout);
+   };
+
+   //OP_RETURN with a single push and no value round trips
+   {
+      auto rawTxOut = makeTxOut(0, READHEX("6a02aaaa"));
+      std::shared_ptr<ScriptRecipient> recipient;
+      EXPECT_NO_THROW(recipient = fromPSBT(rawTxOut));
+      ASSERT_NE(recipient, nullptr);
+      EXPECT_EQ(recipient->getSerializedScript(), rawTxOut);
+   }
+
+   //OP_RETURN with a second push
+   EXPECT_THROW(fromPSBT(makeTxOut(0, READHEX("6a02aaaa02bbbb"))),
+      ScriptRecipientException);
+
+   //OP_RETURN carrying a value
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX("6a02aaaa"))),
+      ScriptRecipientException);
+
+   //p2pkh sized and prefixed, but not ending in OP_EQUALVERIFY OP_CHECKSIG
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX(
+      "76a914111111111111111111111111111111111111111187ad"))),
+      ScriptRecipientException);
+
+   //p2sh sized and prefixed, but not ending in OP_EQUAL
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX(
+      "a914111111111111111111111111111111111111111188"))),
+      ScriptRecipientException);
+
+   //the standard ones still round trip
+   for (const auto& script : {
+      READHEX("76a914111111111111111111111111111111111111111188ac"),
+      READHEX("a914111111111111111111111111111111111111111187"),
+      READHEX("00141111111111111111111111111111111111111111"),
+      READHEX("0020111111111111111111111111111111111111111111111111111111111111"
+         "1111")})
+   {
+      auto rawTxOut = makeTxOut(1000, script);
+      std::shared_ptr<ScriptRecipient> recipient;
+      EXPECT_NO_THROW(recipient = fromPSBT(rawTxOut));
+      ASSERT_NE(recipient, nullptr);
+      EXPECT_EQ(recipient->getSerializedScript(), rawTxOut);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from
