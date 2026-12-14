@@ -386,6 +386,15 @@ BinaryData Serialization::getServerDisconnectedPacket()
    return serializeCapnp(message);
 }
 
+BinaryData Serialization::getBdvDroppedPacket()
+{
+   capnp::MallocMessageBuilder message;
+   auto fromBridge = message.initRoot<Codec::Bridge::FromBridge>();
+   auto capnNotif = fromBridge.initNotification();
+   capnNotif.setBdvDropped();
+   return serializeCapnp(message);
+}
+
 BinaryData Serialization::getNodeStatusPacket(const Node::Status& nodeStatus)
 {
    capnp::MallocMessageBuilder message;

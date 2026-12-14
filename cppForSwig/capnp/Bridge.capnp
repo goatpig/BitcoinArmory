@@ -142,6 +142,10 @@ struct Notification {
       error                @11: Text;
       invalidatedZcs       @12: List(Types.Hash);
       broadcastError       @13: BroadcastError;
+
+      #sent in place of disconnected when the bridge drops the db
+      #connection after failing to update the wallets state
+      bdvDropped           @14: Void;
    }
 }
 

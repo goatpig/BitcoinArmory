@@ -66,6 +66,10 @@ class BlockDataManager(object):
       elif which == 'disconnected':
          self.bdmState = BDM_UNINITIALIZED
 
+      elif which == 'bdvDropped':
+         #the bridge won't reconnect, connecting again takes a restart
+         self.bdmState = BDM_OFFLINE
+
       for listener in self.cppNotificationListenerList:
          listener(notifProto)
 
