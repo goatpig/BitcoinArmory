@@ -60,6 +60,9 @@ bool BlockDataManagerThread::shutdown()
    if (pimpl->run) {
       pimpl->run = false;
       pimpl->bdm->shutdown();
+
+      //let the bdm thread exit before its db and builder are freed
+      join();
       pimpl->bdm->cleanup();
    }
 
