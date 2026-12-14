@@ -53,6 +53,7 @@ class BDV_Payload
 {
 private:
    const uint32_t messageId_;
+   const bool isFlag_;
    BinaryData packetData_;
    BdvPtr bdvPtr_;
    const Armory::Types::BdvId bdvID_;
@@ -67,6 +68,7 @@ public:
 
    uint32_t getMessageID(void) const;
    uint64_t getBdvID(void) const;
+   bool isFlag(void) const;
    const BinaryDataRef& getPubkey(void) const;
 
    const BinaryData& getData(void) const;
