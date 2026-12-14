@@ -9818,6 +9818,76 @@ TEST_F(ExtrasTest, Interpreter_IfAndCastToBool)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, GetRelevantPubkeys_EmptyPush)
+{
+   auto sig = READHEX("3006020101020101");
+   auto pubkey = READHEX(
+      "029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f");
+   auto p2pkhScript = BtcUtils::getP2PKHScript(BtcUtils::getHash160(pubkey));
+
+   //final input script: <sig> <pubkey>, then empty pushes: one followed
+   //by a push starting with 0x02 (what an empty push would be read as),
+   //and one at the very end
+   BinaryWriter bwScript;
+   bwScript.put_uint8_t(sig.getSize());
+   bwScript.put_BinaryData(sig);
+   bwScript.put_uint8_t(pubkey.getSize());
+   bwScript.put_BinaryData(pubkey);
+   bwScript.put_uint8_t(0x4c); //OP_PUSHDATA1, 0 bytes
+   bwScript.put_uint8_t(0);
+   bwScript.put_uint8_t(2);    //2 byte push
+   bwScript.put_uint16_t(0);
+   bwScript.put_uint8_t(0x4c); //OP_PUSHDATA1, 0 bytes
+   bwScript.put_uint8_t(0);
+
+   //supporting tx, one output to the pubkey
+   BinaryWriter bwTx;
+   bwTx.put_uint32_t(1);
+   bwTx.put_var_int(1);
+   bwTx.put_BinaryData(READHEX(std::string(64, '0')));
+   bwTx.put_uint32_t(0);
+   bwTx.put_var_int(0);
+   bwTx.put_uint32_t(UINT32_MAX);
+   bwTx.put_var_int(1);
+   bwTx.put_uint64_t(100000000);
+   bwTx.put_var_int(p2pkhScript.getSize());
+   bwTx.put_BinaryData(p2pkhScript);
+   bwTx.put_uint32_t(0);
+   auto supportingTx = bwTx.getData();
+   auto txHash = BtcUtils::getHash256(supportingTx);
+
+   UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2pkhScript);
+   Signer signer;
+   signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+   signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+      READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+   signer.addSupportingTx(supportingTx.getRef());
+
+   //the input map ends with its 0, then the output map's 0
+   auto psbt = signer.toPSBT();
+   ASSERT_EQ(psbt.getSliceRef(psbt.getSize() - 2, 2), READHEX("0000"));
+
+   //add the final input script to the input map
+   BinaryWriter bw;
+   bw.put_BinaryDataRef(psbt.getSliceRef(0, psbt.getSize() - 2));
+   bw.put_var_int(1);
+   bw.put_uint8_t(0x07); //PSBT_IN_FINAL_SCRIPTSIG
+   bw.put_var_int(bwScript.getSize());
+   bw.put_BinaryData(bwScript.getData());
+   bw.put_uint8_t(0);    //end of the input map
+   bw.put_uint8_t(0);    //end of the output map
+
+   auto signer2 = Signer::fromPSBT(bw.getDataRef());
+   auto spender = signer2.getSpender(0);
+   ASSERT_TRUE(spender->isResolved());
+
+   auto keys = spender->getRelevantPubkeys();
+   ASSERT_EQ(keys.size(), 1U);
+   EXPECT_EQ(keys[0].sig, sig);
+   EXPECT_EQ(keys[0].pubkey, pubkey);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 class ExtrasTest_Mainnet : public ::testing::Test
 {
 protected:
