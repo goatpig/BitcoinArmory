@@ -5150,7 +5150,7 @@ if True:
    dbSettings = dlg.databaseTab.collectSettings()
    if dbSettings['scenario'] == SCENARIO_DB_OFFLINE:
       CLI_OPTIONS.offline = True
-      TheBDM.setState(BDM_OFFLINE)
+      TheBDM.bdmState = BDM_OFFLINE
 
    dbConnectionEstablished = (
       dlg.connectionSuccess
