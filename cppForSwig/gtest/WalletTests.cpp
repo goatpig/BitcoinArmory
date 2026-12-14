@@ -12263,6 +12263,35 @@ TEST_F(BackupTests, BackupStrings_BIP32_FromBase58)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BackupTests, BIP39_EntropyLength)
+{
+   //BIP39 takes 16 to 32 bytes of entropy, in steps of 4
+   for (unsigned len=16; len<=32; len++) {
+      auto entropy = Cryptography::PRNG::generateRandomStrong(len);
+      bool valid = (len % 4) == 0;
+
+      Seeds::ClearTextSeed_BIP39 seed(entropy,
+         Seeds::ClearTextSeed_BIP39::Dictionnary::English_Trezor);
+      if (valid) {
+         EXPECT_NE(seed.getRootNode(), nullptr) << len;
+      } else {
+         EXPECT_THROW(seed.getRootNode(), std::runtime_error) << len;
+      }
+
+      std::unique_ptr<Seeds::ClearTextSeed> seedPtr(
+         new Seeds::ClearTextSeed_BIP39(entropy,
+            Seeds::ClearTextSeed_BIP39::Dictionnary::English_Trezor));
+      if (valid) {
+         EXPECT_NE(Seeds::Helpers::getBIP39BackupString(
+            std::move(seedPtr)), nullptr) << len;
+      } else {
+         EXPECT_THROW(Seeds::Helpers::getBIP39BackupString(
+            std::move(seedPtr)), std::runtime_error) << len;
+      }
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BackupTests, BackupStrings_BIP39)
 {
    //create a legacy wallet
