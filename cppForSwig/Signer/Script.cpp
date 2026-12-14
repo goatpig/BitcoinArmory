@@ -21,13 +21,11 @@ namespace
 {
    bool notZero(const BinaryData& data)
    {
-      //TODO: check for negative zero as well
-      if (!data.empty()) {
-         auto ptr = data.getPtr();
-         for (unsigned i = 0; i < data.getSize(); i++) {
-            if (*(ptr++) != 0) {
-               return true;
-            }
+      auto ptr = data.getPtr();
+      for (unsigned i = 0; i < data.getSize(); i++) {
+         if (ptr[i] != 0) {
+            //0x80 as the last byte is negative zero
+            return i != data.getSize() - 1 || ptr[i] != 0x80;
          }
       }
       return false;
@@ -335,42 +333,62 @@ void StackInterpreter::op_if(BinaryRefReader& brr, bool isOutputScript)
    BinaryRefReader thisIfBlock(
       brr.get_BinaryDataRef(innerBlock.getPosition()));
 
-   try {
-      //verify top stack item
-      op_verify();
+   //OP_IF carries the rest of the script, so each IF that follows
+   //another one runs a level deeper: keep that bounded, no valid script
+   //has more opcodes than this
+   if (ifDepth_ >= 201) {
+      throw ScriptException("too many OP_IF");
+   }
+   struct DepthGuard
+   {
+      unsigned& depth;
+      ~DepthGuard(void) { --depth; }
+   } depthGuard{++ifDepth_};
 
+   //the top stack item picks the branch. Only a false condition goes to
+   //the else branch, a failure inside the if branch fails the script
+   bool condition = true;
+   try {
+      op_verify();
+   } catch (const ScriptException&) {
+      condition = false;
+   }
+
+   if (condition) {
       //reset isValid flag
       isValid_ = false;
 
       //process block
-      processScript(thisIfBlock, isOutputScript);
+      ScriptParser::parseScript(thisIfBlock);
 
       //exit if statement
       seekToEndIf(brr);
-   } catch (const ScriptException&) {
+   } else {
       //move to next opcode
       auto opcode = brr.get_uint8_t();
-      if (opcode == OP_ENDIF) {
-         return;
-      }
+      if (opcode == OP_ELSE) {
+         //look for else or endif opcode
+         innerBlock = brr.fork();
+         seekToNextIfSwitch(innerBlock);
 
-      if (opcode != OP_ELSE) {
+         thisIfBlock = BinaryRefReader(
+            brr.get_BinaryDataRef(innerBlock.getPosition()));
+
+         //reset isValid flag
+         isValid_ = false;
+
+         //process block
+         ScriptParser::parseScript(thisIfBlock);
+
+         //exit if statement
+         seekToEndIf(brr);
+      } else if (opcode != OP_ENDIF) {
          throw ScriptException("expected OP_ELSE");
       }
-
-      //look for else or endif opcode
-      innerBlock = brr.fork();
-      seekToNextIfSwitch(innerBlock);
-
-      thisIfBlock = BinaryRefReader(
-         brr.get_BinaryDataRef(innerBlock.getPosition()));
-
-      //process block
-      processScript(thisIfBlock, isOutputScript);
-
-      //exit if statement
-      seekToEndIf(brr);
    }
+
+   //OP_IF carries the rest of the script, run what follows OP_ENDIF
+   ScriptParser::parseScript(brr);
 }
 
 void StackInterpreter::op_0()

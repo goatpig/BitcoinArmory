@@ -61,6 +61,7 @@ namespace Armory
 
          bool isValid_ = false;
          unsigned opcount_ = 0;
+         unsigned ifDepth_ = 0;
 
          unsigned flags_;
 

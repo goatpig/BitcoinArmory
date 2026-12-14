@@ -9742,6 +9742,82 @@ TEST_F(ExtrasTest, Multisig_SigIndexOutOfRange)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, Interpreter_IfAndCastToBool)
+{
+   //spends a bare output script with the given input script, returns
+   //whether the scripts leave a true value on the stack
+   auto evaluate = [](const BinaryData& inputScript,
+      const BinaryData& outputScript)->bool
+   {
+      auto txHash = READHEX(std::string(64, '2'));
+      UTXO utxo(2000, UINT32_MAX, UINT16_MAX, 0, txHash, outputScript);
+
+      BinaryWriter bw;
+      bw.put_uint32_t(1);
+      bw.put_var_int(1);
+      bw.put_BinaryData(txHash);
+      bw.put_uint32_t(0);
+      bw.put_var_int(inputScript.getSize());
+      bw.put_BinaryData(inputScript);
+      bw.put_uint32_t(UINT32_MAX);
+      bw.put_var_int(1);
+      bw.put_uint64_t(1000);
+      bw.put_var_int(1);
+      bw.put_uint8_t(0x51);
+      bw.put_uint32_t(0);
+      auto rawTx = bw.getData();
+
+      auto bctx = BCTX::parse(rawTx);
+      TransactionVerifier verifier(*bctx, std::vector<UTXO>{utxo});
+
+      //run the scripts like the verifier does, without the sig count
+      //check that a script without sigs never passes
+      StackInterpreter interpreter(&verifier, 0);
+      try {
+         interpreter.processScript(inputScript.getRef(), false);
+         interpreter.processScript(outputScript.getRef(), true);
+         interpreter.checkState();
+      } catch (const ScriptException&) {
+         return false;
+      }
+      return true;
+   };
+
+   //IF 1 ELSE 0 ENDIF
+   auto ifElse = READHEX("6351670068");
+   EXPECT_TRUE(evaluate(READHEX("51"), ifElse));
+   EXPECT_FALSE(evaluate(READHEX("00"), ifElse));
+
+   //what follows ENDIF runs: IF ENDIF 0
+   EXPECT_FALSE(evaluate(READHEX("5151"), READHEX("636800")));
+   EXPECT_TRUE(evaluate(READHEX("5151"), READHEX("636851")));
+
+   //a failure in the IF branch doesn't run the ELSE branch:
+   //IF 0 VERIFY ELSE 1 ENDIF
+   auto failingIf = READHEX("6300696751" "68");
+   EXPECT_FALSE(evaluate(READHEX("51"), failingIf));
+   EXPECT_TRUE(evaluate(READHEX("00"), failingIf));
+
+   //IFs in a row are fine, too many of them fail the script
+   std::string ifs;
+   for (unsigned i=0; i<100; i++) {
+      ifs += "516368";
+   }
+   EXPECT_TRUE(evaluate(READHEX("51"), READHEX(ifs + "51")));
+   for (unsigned i=0; i<200; i++) {
+      ifs += "516368";
+   }
+   EXPECT_FALSE(evaluate(READHEX("51"), READHEX(ifs + "51")));
+
+   //negative zero is false, as a condition and as the final stack item
+   EXPECT_FALSE(evaluate(READHEX("0180"), ifElse));
+   EXPECT_FALSE(evaluate(READHEX("0180"), READHEX("61")));
+   EXPECT_FALSE(evaluate(READHEX("020080"), READHEX("61")));
+   EXPECT_TRUE(evaluate(READHEX("020180"), READHEX("61")));
+   EXPECT_TRUE(evaluate(READHEX("028000"), READHEX("61")));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 class ExtrasTest_Mainnet : public ::testing::Test
 {
 protected:
