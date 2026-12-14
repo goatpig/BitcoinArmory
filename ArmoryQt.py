@@ -42,7 +42,7 @@ from armoryengine.ArmoryUtils import HMAC256, \
    OS_LINUX, OS_MACOSX, OS_WINDOWS, AllowAsync, USE_TESTNET, USE_REGTEST, \
    CLI_OPTIONS, getVersionString, BTCARMORY_VERSION, \
    LOGINFO, LOGWARN, LOGDEBUG, LOGEXCEPT, LOGERROR, INTERNET_STATUS, \
-   enum, GetExecDir, RightNow, CLI_ARGS, ARMORY_HOME_DIR, DEFAULT, \
+   enum, RightNow, CLI_ARGS, ARMORY_HOME_DIR, DEFAULT, \
    ARMORY_DB_DIR, coin2str, DEFAULT_DATE_FORMAT, \
    unixTimeToFormatStr, binary_to_hex, BTC_HOME_DIR, secondsToHumanTime, \
    LEVELDB_BLKDATA, LEVELDB_HEADERS, LOGPPRINT, hex_to_binary, \
@@ -120,7 +120,6 @@ from ui.MultiSigDialogs import DlgSelectMultiSigOption, DlgLockboxManager, \
                     DlgMergePromNotes, DlgCreatePromNote, DlgImportAsciiBlock
 from ui.Wizards import WalletWizard, TxWizard
 from ui.toolsDialogs import MessageSigningVerificationDialog
-import tempfile
 
 # Set URL handler to warn before opening url
 handler = URLHandler()
@@ -147,7 +146,6 @@ if OS_MACOSX:
 # - Mentions that this must be called before the app (QAPP) is created.
    QtWidgets.QApplication.setDesktopSettingsAware(False)
 
-MODULES_ZIP_DIR_NAME = 'modules'
 
 ################################################################################
 class ArmoryMainWindow(QtWidgets.QMainWindow):
@@ -248,7 +246,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.maxPriorityID = None
       self.satoshiVersions = ['','']  # [curr, avail]
       self.armoryVersions = [getVersionString(BTCARMORY_VERSION), '']
-      self.tempModulesDirName = None
       self.internetStatus = None
       self.firstLoad = False
 
@@ -331,13 +328,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.setupUriRegistration()
 
       self.heartbeatCount = 0
-      self.extraHeartbeatSpecial  = []
-      self.extraHeartbeatAlways   = []
-      self.extraHeartbeatOnline   = []
-      self.extraNewTxFunctions    = []
-      self.extraNewBlockFunctions = []
-      self.extraShutdownFunctions = []
-      self.extraGoOnlineFunctions = []
       self.oneTimeScanAction = {}
 
       self.walletDialogDict = {}
@@ -478,16 +468,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.MAINTABS  = enum('Dash','Ledger')
 
       self.mainDisplayTabs.addTab(self.tabDashboard, self.tr('Dashboard'))
-
-      ##########################################################################
-      if not CLI_OPTIONS.disableModules:
-         if USE_TESTNET or USE_REGTEST:
-            self.loadArmoryModulesNoZip()
-      # Armory Modules are diabled on main net. If enabled it uses zip files to
-      # contain the modules
-      #   else:
-      #      self.loadArmoryModules()
-      ##########################################################################
 
       self.lbDialog = None
 
@@ -809,171 +789,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.PageLineEdit.setText(str(self.mainLedgerCurrentPage))
       filterList = self.wallets.getVisibilityFilter()
       TheBridge.wltManager.updateMainLedgerFilter(filterList)
-
-   ############################################################################
-   def loadArmoryModulesNoZip(self):
-      """
-      This method checks for any .py files in the exec directory
-      """
-      moduleDir = os.path.join(GetExecDir(), MODULES_ZIP_DIR_NAME)
-      if not moduleDir or not os.path.exists(moduleDir):
-         return
-
-      LOGWARN('Attempting to load modules from: %s' % MODULES_ZIP_DIR_NAME)
-
-      # This call does not eval any code in the modules.  It simply
-      # loads the python files as raw chunks of text so we can
-      # check hashes and signatures
-      modMap = getModuleListNoZip(moduleDir)
-      for moduleName,infoMap in modMap.items():
-         module = dynamicImportNoZip(moduleDir, moduleName, globals())
-         plugObj = module.PluginObject(self)
-
-         if not hasattr(plugObj,'getTabToDisplay') or \
-            not hasattr(plugObj,'tabName'):
-            LOGERROR('Module is malformed!  No tabToDisplay or tabName attrs')
-            QtWidgets.QMessageBox.critmoduleName(self, self.tr("Bad Module"), self.tr(
-               'The module you attempted to load (%s) is malformed.  It is '
-               'missing attributes that are needed for Armory to load it. '
-               'It will be skipped.' % moduleName), QtWidgets.QMessageBox.Ok)
-            continue
-
-         verPluginInt = getVersionInt(readVersionString(plugObj.maxVersion))
-         verArmoryInt = getVersionInt(BTCARMORY_VERSION)
-         if verArmoryInt >verPluginInt:
-            reply = QtWidgets.QMessageBox.warning(self, self.tr("Outdated Module"), self.tr(
-               'Module "%s" is only specified to work up to Armory version %2. '
-               'You are using Armory version %3.  Please remove the module if '
-               'you experience any problems with it, or contact the maintainer '
-               'for a new version. '
-               '<br><br> '
-               'Do you want to continue loading the module?' % moduleName),
-               QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-
-            if not reply==QtWidgets.QMessageBox.Yes:
-               continue
-
-         # All plugins should have "tabToDisplay" and "tabName" attributes
-         LOGWARN('Adding module to tab list: "' + plugObj.tabName + '"')
-         self.mainDisplayTabs.addTab(plugObj.getTabToDisplay(), plugObj.tabName)
-
-         # Also inject any extra methods that will be
-         injectFuncList = [ \
-               ['injectHeartbeatAlwaysFunc', 'extraHeartbeatAlways'],
-               ['injectHeartbeatOnlineFunc', 'extraHeartbeatOnline'],
-               ['injectGoOnlineFunc',        'extraGoOnlineFunctions'],
-               ['injectNewTxFunc',           'extraNewTxFunctions'],
-               ['injectNewBlockFunc',        'extraNewBlockFunctions'],
-               ['injectShutdownFunc',        'extraShutdownFunctions'] ]
-
-         # Add any methods
-         for plugFuncName,funcListName in injectFuncList:
-            if not hasattr(plugObj, plugFuncName):
-               continue
-
-            if not hasattr(self, funcListName):
-               LOGERROR('Missing an ArmoryQt list variable: %s' % funcListName)
-               continue
-
-            LOGINFO('Found module function: %s' % plugFuncName)
-            funcList = getattr(self, funcListName)
-            plugFunc = getattr(plugObj, plugFuncName)
-            funcList.append(plugFunc)
-
-   ############################################################################
-   def loadArmoryModules(self):
-      """
-      This method checks for any .zip files in the modules directory
-      """
-      modulesZipDirPath = os.path.join(GetExecDir(), MODULES_ZIP_DIR_NAME)
-      if modulesZipDirPath and os.path.exists(modulesZipDirPath):
-
-         self.tempModulesDirName = tempfile.mkdtemp('modules')
-
-
-         # This call does not eval any code in the modules.  It simply
-         # loads the python files as raw chunks of text so we can
-         # check hashes and signatures
-         modMap = getModuleList(modulesZipDirPath)
-         for moduleName,infoMap in modMap.items():
-            moduleZipPath = os.path.join(modulesZipDirPath, infoMap[MODULE_PATH_KEY])
-            if  infoMap[MODULE_ZIP_STATUS_KEY] == MODULE_ZIP_STATUS.Invalid:
-               reply = QtWidgets.QMessageBox.warning(self, self.tr("Invalid Module"), self.tr(
-                  'Armory detected the following module which is '
-                  '<font color=%s><b>invalid</b></font>:'
-                  '<br><br>'
-                  '   <b>Module Name:</b> %s<br>'
-                  '   <b>Module Path:</b> %s<br>'
-                  '<br><br>'
-                  'Armory will only run a module from a zip file that '
-                  'has the required stucture.' % (htmlColor('TextRed'), moduleName, moduleZipPath)), QtWidgets.QMessageBox.Ok)
-            elif not USE_TESTNET and not USE_REGTEST and infoMap[MODULE_ZIP_STATUS_KEY] == MODULE_ZIP_STATUS.Unsigned:
-               reply = QtWidgets.QMessageBox.warning(self, self.tr("UNSIGNED Module"), self.tr(
-                  'Armory detected the following module which '
-                  '<font color="%s"><b>has not been signed by Armory</b></font> and may be dangerous: '
-                  '<br><br>'
-                  '   <b>Module Name:</b> %s<br>'
-                  '   <b>Module Path:</b> %s<br>'
-                  '<br><br>'
-                  'Armory will not allow you to run this module.' % (htmlColor('TextRed'), moduleName, moduleZipPath)), QtWidgets.QMessageBox.Ok)
-            else:
-
-               ZipFile(moduleZipPath).extract(INNER_ZIP_FILENAME, self.tempModulesDirName)
-               ZipFile(os.path.join(self.tempModulesDirName,INNER_ZIP_FILENAME)).extractall(self.tempModulesDirName)
-
-               plugin = importModule(self.tempModulesDirName, moduleName, globals())
-               plugObj = plugin.PluginObject(self)
-
-               if not hasattr(plugObj,'getTabToDisplay') or \
-                  not hasattr(plugObj,'tabName'):
-                  LOGERROR('Module is malformed!  No tabToDisplay or tabName attrs')
-                  QtWidgets.QMessageBox.critmoduleName(self, self.tr("Bad Module"), self.tr(
-                     'The module you attempted to load (%s) is malformed.  It is '
-                     'missing attributes that are needed for Armory to load it. '
-                     'It will be skipped.' % moduleName), QtWidgets.QMessageBox.Ok)
-                  continue
-
-               verPluginInt = getVersionInt(readVersionString(plugObj.maxVersion))
-               verArmoryInt = getVersionInt(BTCARMORY_VERSION)
-               if verArmoryInt >verPluginInt:
-                  reply = QtWidgets.QMessageBox.warning(self, self.tr("Outdated Module"), self.tr(
-                     'Module %s is only specified to work up to Armory version %s. '
-                     'You are using Armory version %s.  Please remove the module if '
-                     'you experience any problems with it, or contact the maintainer '
-                     'for a new version.'
-                     '<br><br>'
-                     'Do you want to continue loading the module?' % (moduleName,  plugObj.maxVersion, getVersionString(BTCARMORY_VERSION))),
-                           QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-
-                  if not reply==QtWidgets.QMessageBox.Yes:
-                     continue
-
-               # All plugins should have "tabToDisplay" and "tabName" attributes
-               LOGWARN('Adding module to tab list: "' + plugObj.tabName + '"')
-               self.mainDisplayTabs.addTab(plugObj.getTabToDisplay(), plugObj.tabName)
-
-               # Also inject any extra methods that will be
-               injectFuncList = [ \
-                     ['injectHeartbeatAlwaysFunc', 'extraHeartbeatAlways'],
-                     ['injectHeartbeatOnlineFunc', 'extraHeartbeatOnline'],
-                     ['injectGoOnlineFunc',        'extraGoOnlineFunctions'],
-                     ['injectNewTxFunc',           'extraNewTxFunctions'],
-                     ['injectNewBlockFunc',        'extraNewBlockFunctions'],
-                     ['injectShutdownFunc',        'extraShutdownFunctions'] ]
-
-               # Add any methods
-               for plugFuncName,funcListName in injectFuncList:
-                  if not hasattr(plugObj, plugFuncName):
-                     continue
-
-                  if not hasattr(self, funcListName):
-                     LOGERROR('Missing an ArmoryQt list variable: %s' % funcListName)
-                     continue
-
-                  LOGINFO('Found module function: %s' % plugFuncName)
-                  funcList = getattr(self, funcListName)
-                  plugFunc = getattr(plugObj, plugFuncName)
-                  funcList.append(plugFunc)
 
    ############################################################################
    def factoryReset(self):
@@ -4722,10 +4537,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             LOGINFO('BDM state is scanning -- force shutdown BDM')
          else:
             LOGINFO('BDM is safe for clean shutdown')
-
-         # Remove Temp Modules Directory if it exists:
-         if self.tempModulesDirName:
-            shutil.rmtree(self.tempModulesDirName)
 
          if self.dropCleanupPending:
             #handleBdvDropped closes once its cleanup is done
