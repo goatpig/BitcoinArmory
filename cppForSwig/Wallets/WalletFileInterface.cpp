@@ -828,8 +828,13 @@ void WalletDBInterface::compactFile()
             std::filesystem::rename(swapPath, fullDbPath, ec);
          }
          if (FileUtils::pathExists(fullDbPath, 0)) {
-            //nothing was swapped, reopen the old file
+            //nothing was swapped, reopen the old file and drop the copy
             openEnv();
+            try {
+               wipeAndDeleteFile(copyName);
+            } catch (const std::exception&) {
+               LOGWARN << "failed to delete the compacted copy";
+            }
          }
          throw WalletInterfaceException(
             "failed to swap file during wipe operation");
@@ -856,6 +861,11 @@ void WalletDBInterface::wipeAndDeleteFile(const std::filesystem::path& path)
    {
       FileUtils::FileMap fileMap(path, true);
       memset(fileMap.ptr(), 0, fileMap.size());
+
+      //get the zeros to the disk before the file is removed
+      if (!fileMap.sync()) {
+         LOGWARN << "failed to sync the wiped file";
+      }
    }
 
    if (!std::filesystem::remove(path)) {

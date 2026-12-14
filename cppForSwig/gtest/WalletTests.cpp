@@ -7386,15 +7386,10 @@ TEST_F(WalletsTest, CompactFile_SwapFailure)
    std::filesystem::permissions(wltFolder, folderPerms);
    ASSERT_TRUE(swapFailed);
 
-   //wallet file is in place, only the compacted copy is left behind
+   //wallet file is in place, the compacted copy was removed
    ASSERT_TRUE(std::filesystem::exists(filename));
    EXPECT_EQ(std::filesystem::hard_link_count(filename), 1U);
-   unsigned leftovers = 0;
-   for (auto& entry : std::filesystem::directory_iterator(swapFolder)) {
-      EXPECT_EQ(entry.path().filename().string().rfind("compactCopy-", 0), 0U);
-      ++leftovers;
-   }
-   EXPECT_EQ(leftovers, 1U);
+   EXPECT_TRUE(std::filesystem::is_empty(swapFolder));
 
    //wallet is still usable
    addrHashes.insert(wlt->getNewAddress()->getPrefixedHash());
