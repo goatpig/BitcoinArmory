@@ -426,7 +426,8 @@ BinaryDataRef BinaryData::getSliceRef(ssize_t start_pos, size_t nChar) const
       start_pos = getSize() + start_pos;
    }
 
-   if ((size_t)start_pos + nChar > getSize()) {
+   if (start_pos < 0 || (size_t)start_pos > getSize() ||
+      nChar > getSize() - (size_t)start_pos) {
       std::cerr << "getSliceRef: Invalid BinaryData access" << std::endl;
       return {};
    }
@@ -439,7 +440,8 @@ BinaryData BinaryData::getSliceCopy(ssize_t start_pos, size_t nChar) const
       start_pos = getSize() + start_pos;
    }
 
-   if ((size_t)start_pos + nChar > getSize()) {
+   if (start_pos < 0 || (size_t)start_pos > getSize() ||
+      nChar > getSize() - (size_t)start_pos) {
       std::cerr << "getSliceCopy: Invalid BinaryData access" << std::endl;
       return {};
    }
@@ -991,7 +993,8 @@ BinaryDataRef BinaryDataRef::getSliceRef(ssize_t start_pos, size_t nChar) const
       start_pos = nBytes_ + start_pos;
    }
 
-   if (start_pos + nChar > nBytes_) {
+   if (start_pos < 0 || (size_t)start_pos > nBytes_ ||
+      nChar > nBytes_ - (size_t)start_pos) {
       std::cerr << "getSliceRef: Invalid BinaryData access" << std::endl;
       return {};
    }
@@ -1004,7 +1007,8 @@ BinaryData BinaryDataRef::getSliceCopy(ssize_t start_pos, size_t nChar) const
       start_pos = nBytes_ + start_pos;
    }
 
-   if (start_pos + nChar > nBytes_) {
+   if (start_pos < 0 || (size_t)start_pos > nBytes_ ||
+      nChar > nBytes_ - (size_t)start_pos) {
       std::cerr << "getSliceCopy: Invalid BinaryData access" << std::endl;
       return {};
    }
