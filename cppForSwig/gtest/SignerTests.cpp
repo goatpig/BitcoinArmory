@@ -9574,6 +9574,64 @@ TEST_F(ExtrasTest, PSBT_DuplicateKey)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_Bip32PathMustMatchPubkey)
+{
+   auto b58seed = SecureBinaryData::fromString(
+      "tprv8ZgxMBicQKsPd9TeAdPADNnSyH9SSUUbTVeFszDE23Ki6TBB5nCefAdHkK8Fm3qMQR6sHwA56zqRmKmxnHk37JkiFzvncDqoKmPWubu7hDF");
+
+   Wallets::IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{1ms, 0, {}},
+      nullptr, 0
+   };
+   auto wallet = Wallets::AssetWallet_Single::createFromSeed(
+      Seeds::ClearTextSeed_BIP32::fromBase58(b58seed),
+      params);
+
+   BIP32_Node node;
+   node.initFromBase58(b58seed);
+   auto masterFingerprint = node.getThisFingerprint();
+   node.derivePrivate(0x80000000);
+   node.derivePrivate(0x80000000);
+
+   // 0'/0'/0' and 0'/0'/1'
+   std::vector<SecureBinaryData> privKeys;
+   std::vector<BinaryData> pubKeys;
+   for (unsigned i=0; i<2; i++) {
+      auto nodeCopy = node;
+      nodeCopy.derivePrivate(i ^ 0x80000000);
+      privKeys.emplace_back(nodeCopy.movePrivateKey());
+      pubKeys.emplace_back(
+         Cryptography::ECDSA::computePublicKey(privKeys.back(), true));
+   }
+
+   auto lock = wallet->lockDecryptedContainer({});
+
+   //the path leads to the pubkey
+   {
+      auto feed = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
+      feed->setBip32PathForPubkey(pubKeys[0], BIP32_AssetPath(
+         pubKeys[0], {0x80000000, 0x80000000, 0x80000000},
+         masterFingerprint, nullptr));
+      EXPECT_EQ(feed->getPrivKeyForPubkey(pubKeys[0]), privKeys[0]);
+   }
+
+   //the path leads to another key of the wallet: that key is not used,
+   //the pubkey is looked up instead, and this wallet doesn't carry it
+   {
+      auto feed = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
+      feed->setBip32PathForPubkey(pubKeys[0], BIP32_AssetPath(
+         pubKeys[0], {0x80000000, 0x80000000, 0x80000001},
+         masterFingerprint, nullptr));
+      EXPECT_THROW(feed->getPrivKeyForPubkey(pubKeys[0]), NoAssetException);
+
+      //asking again gives the same result
+      EXPECT_THROW(feed->getPrivKeyForPubkey(pubKeys[0]), NoAssetException);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from
