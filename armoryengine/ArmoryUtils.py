@@ -2175,14 +2175,14 @@ def checkAddrBinValid(addrBin, validPrefixes=None):
 
    if not isinstance(validPrefixes, list):
       validPrefixes = [validPrefixes]
-      
+
    prefix = checkAddrType(addrBin)
    return (prefix in validPrefixes)
 
 ################################################################################
 def checkAddrStrValid(addrStr, validPrefixes=[ADDRBYTE, P2SHBYTE]):
    """ Check that a Base58 address-string is valid on this network """
-   if(addrStr == ''):
+   if addrStr == '':
       return False
    return checkAddrBinValid(base58_to_binary(addrStr), validPrefixes)
 
