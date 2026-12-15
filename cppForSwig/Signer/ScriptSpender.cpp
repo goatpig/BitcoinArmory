@@ -1543,7 +1543,7 @@ std::map<BinaryData, BinaryData> ScriptSpender::getPartialSigs() const
 
    std::map<BinaryData, BinaryData> sigMap;
    for (const auto& sigPair : stackItemMultisig->sigs) {
-      if (sigPair.first > stackItemMultisig->pubkeyVec.size()) {
+      if (sigPair.first >= stackItemMultisig->pubkeyVec.size()) {
          LOGWARN << "sig index out of bounds";
          break;
       }
@@ -1576,6 +1576,9 @@ std::map<unsigned, KeyAndSig> ScriptSpender::getRelevantPubkeys() const
       std::map<unsigned, KeyAndSig> result;
       auto splitScript = BtcUtils::splitPushOnlyScriptRefs(finalInputScript_);
       for (const auto& scriptData : splitScript) {
+         if (scriptData.empty()) {
+            continue;
+         }
          uint8_t firstByte = scriptData[0];
          if (firstByte == 0x30) {
             //sig

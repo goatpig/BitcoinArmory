@@ -6,6 +6,7 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
+#include <algorithm>
 #include "Signer.h"
 #include <Utils/BtcUtils.h>
 #include <Utils/Cryptography.h>
@@ -1664,10 +1665,30 @@ void Signer::deserializeState_Legacy(const BinaryDataRef& ref)
          spender->parseScripts(resolver);
       } catch (const std::exception&) {}
 
-      //inject sigs, will throw on failure
+      //inject sigs, will throw on failure. Keys that haven't signed yet
+      //carry an empty sig. A multisig sig goes at the index of its key
+      //in the script.
+      std::vector<BinaryData> msPubkeys;
+      if (scriptType == TxOutScriptType::MULTISIG) {
+         BtcUtils::getMultisigPubKeyList(baseScript, msPubkeys);
+      }
       for (const auto& kas : keysAndSigs) {
+         if (kas.sig.empty()) {
+            continue;
+         }
+
+         unsigned sigId = 0;
+         if (!msPubkeys.empty()) {
+            auto keyIter = std::find(
+               msPubkeys.begin(), msPubkeys.end(), kas.key);
+            if (keyIter == msPubkeys.end()) {
+               throw SignerDeserializationError(
+                  "legacy deser: sig for a key not in the script");
+            }
+            sigId = keyIter - msPubkeys.begin();
+         }
          SecureBinaryData sig(kas.sig);
-         spender->injectSignature(sig, 0);
+         spender->injectSignature(sig, sigId);
       }
 
       //TODO: sighash type

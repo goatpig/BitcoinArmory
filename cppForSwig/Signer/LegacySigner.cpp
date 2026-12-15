@@ -88,6 +88,9 @@ void Signer::deser(BinaryDataRef data)
       {
          LOGWARN << "failed to deser legacy spender";
          LOGWARN << "error: " << e.what();
+
+         //keep its slot so the next spenders keep their input index
+         spenders_.push_back(nullptr);
       }
    }
 
@@ -101,6 +104,9 @@ map<unsigned, SecureBinaryData> Signer::getSigs() const
    for (unsigned i=0; i<spenders_.size(); i++)
    {
       const auto& spender = spenders_[i];
+      if (spender == nullptr)
+         continue;
+
       auto sig = spender->getSig();
       if (sig.empty())
          continue;

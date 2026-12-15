@@ -27,6 +27,7 @@
 #include <Wallets/Accounts/AddressAccounts.h>
 #include <Signer/ScriptSpender.h>
 #include <Signer/PSBT.h>
+#include <Signer/LegacySigner.h>
 #include <BDM_mainthread.h>
 #include <CoinSelection.h>
 
@@ -9594,6 +9595,296 @@ TEST_F(ExtrasTest, BitcoinMessage)
       EXPECT_TRUE(Signing::verifyMessageSignature(
          msgBD, addr->getPrefixedHash(), sigDecodeBD));
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, LegacySigner_SkippedSpenderKeepsInputIndex)
+{
+   auto sig = READHEX("3006020101020101");
+
+   //legacy signer state: 12 bytes (version, locktime, flags), not segwit,
+   //2 spenders: the first one fails to deserialize, the second one carries
+   //a sig in its serialized script
+   BinaryWriter spender2;
+   spender2.put_uint8_t(0);    //flags
+   spender2.put_uint8_t(0);    //sighash type
+   spender2.put_uint32_t(0);   //sequence
+   spender2.put_uint8_t(0x06); //PREFIX_OUTPOINT
+   spender2.put_var_int(36);
+   spender2.put_BinaryData(READHEX(std::string(72, '0')));
+   spender2.put_uint64_t(0);   //value
+   spender2.put_uint8_t(0x01); //SERIALIZED_SCRIPT_PREFIX
+   spender2.put_var_int(sig.getSize() + 1);
+   spender2.put_uint8_t(sig.getSize());
+   spender2.put_BinaryData(sig);
+
+   BinaryWriter state;
+   state.put_BinaryData(READHEX(std::string(24, '0')));
+   state.put_uint8_t(0);       //not segwit
+   state.put_var_int(2);
+   state.put_var_int(1);
+   state.put_uint8_t(0);       //too short, fails to deserialize
+   state.put_var_int(spender2.getSize());
+   state.put_BinaryData(spender2.getData());
+
+   BinaryWriter ext;
+   ext.put_uint8_t(0x30);      //USTX_EXT_SIGNERSTATE
+   ext.put_var_int(state.getSize());
+   ext.put_BinaryData(state.getData());
+
+   auto legacySigner = LegacySigner::Signer::deserExtState(ext.getDataRef());
+   auto sigs = legacySigner.getSigs();
+   ASSERT_EQ(sigs.size(), 1U);
+   EXPECT_EQ(sigs.begin()->first, 1U);
+   EXPECT_EQ(sigs.begin()->second, sig);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, LegacyTxSigCollect_MultisigSigIndex)
+{
+   std::vector<BinaryData> pubkeys {
+      READHEX("029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f"),
+      READHEX("02dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d7"),
+      READHEX("03089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc")
+   };
+
+   //2-of-3 multisig, paid to as P2SH
+   BinaryWriter bwMs;
+   bwMs.put_uint8_t(0x52); //OP_2
+   for (const auto& pubkey : pubkeys) {
+      bwMs.put_uint8_t(33);
+      bwMs.put_BinaryData(pubkey);
+   }
+   bwMs.put_uint8_t(0x53); //OP_3
+   bwMs.put_uint8_t(OP_CHECKMULTISIG);
+   auto msScript = bwMs.getData();
+   auto scriptHash = BtcUtils::getHash160(msScript);
+   auto p2shScript = BtcUtils::getP2SHScript(scriptHash);
+
+   //supporting tx, one output to the multisig
+   BinaryWriter bwTx;
+   bwTx.put_uint32_t(1);
+   bwTx.put_var_int(1);
+   bwTx.put_BinaryData(READHEX(std::string(64, '0')));
+   bwTx.put_uint32_t(0);
+   bwTx.put_var_int(0);
+   bwTx.put_uint32_t(UINT32_MAX);
+   bwTx.put_var_int(1);
+   bwTx.put_uint64_t(100000000);
+   bwTx.put_var_int(p2shScript.getSize());
+   bwTx.put_BinaryData(p2shScript);
+   bwTx.put_uint32_t(0);
+   auto supportingTx = bwTx.getData();
+   auto txHash = BtcUtils::getHash256(supportingTx);
+
+   //only the second key signs: the legacy format carries an empty sig for
+   //the first and third keys
+   auto sig1 = READHEX("3006020101020102");
+   std::string ustx;
+   {
+      UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2shScript);
+      Signer signer;
+      signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+      signer.addSupportingTx(supportingTx.getRef());
+
+      auto feed = std::make_shared<ResolverFeed_SpenderResolutionChecks>();
+      feed->hashMap.emplace(scriptHash, msScript);
+      signer.setFeed(feed);
+      signer.resolvePublicData();
+      ASSERT_TRUE(signer.isResolved());
+
+      SecureBinaryData sigData1(sig1);
+      signer.injectSignature(0, sigData1, 1);
+
+      ASSERT_TRUE(signer.canLegacySerialize());
+      ustx = signer.toString(SignerStringFormat::TxSigCollect_Legacy);
+   }
+
+   //the PSBT of the deserialized signer carries a partial sig entry
+   //(key type 0x02 | pubkey -> sig) for the key that signed, only
+   auto signer2 = Signer::fromString(ustx);
+   auto psbtHex = signer2.toPSBT().toHexStr();
+   auto partialSigHex = [](const BinaryData& pubkey, const BinaryData& sig)
+   {
+      return "2202" + pubkey.toHexStr() + "08" + sig.toHexStr();
+   };
+   EXPECT_NE(psbtHex.find(partialSigHex(pubkeys[1], sig1)), std::string::npos);
+   EXPECT_EQ(psbtHex.find("2202" + pubkeys[0].toHexStr()), std::string::npos);
+   EXPECT_EQ(psbtHex.find("2202" + pubkeys[2].toHexStr()), std::string::npos);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, Multisig_SigIndexOutOfRange)
+{
+   BinaryWriter bwMs;
+   bwMs.put_uint8_t(0x51); //OP_1
+   for (unsigned i=0; i<2; i++) {
+      bwMs.put_uint8_t(33);
+      bwMs.put_BinaryData(READHEX(i == 0 ?
+         "029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f" :
+         "02dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d7"));
+   }
+   bwMs.put_uint8_t(0x52); //OP_2
+   bwMs.put_uint8_t(OP_CHECKMULTISIG);
+   auto msScript = bwMs.getData();
+
+   StackItem_MultiSig msItem(0, msScript);
+   SecureBinaryData sig(READHEX("3006020101020101"));
+   SecureBinaryData sigCopy = sig;
+   EXPECT_THROW(msItem.setSig(2, sigCopy), ScriptException);
+   EXPECT_TRUE(msItem.sigs.empty());
+
+   sigCopy = sig;
+   EXPECT_NO_THROW(msItem.setSig(1, sigCopy));
+   EXPECT_EQ(msItem.sigs.size(), 1U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, Interpreter_IfAndCastToBool)
+{
+   //spends a bare output script with the given input script, returns
+   //whether the scripts leave a true value on the stack
+   auto evaluate = [](const BinaryData& inputScript,
+      const BinaryData& outputScript)->bool
+   {
+      auto txHash = READHEX(std::string(64, '2'));
+      UTXO utxo(2000, UINT32_MAX, UINT16_MAX, 0, txHash, outputScript);
+
+      BinaryWriter bw;
+      bw.put_uint32_t(1);
+      bw.put_var_int(1);
+      bw.put_BinaryData(txHash);
+      bw.put_uint32_t(0);
+      bw.put_var_int(inputScript.getSize());
+      bw.put_BinaryData(inputScript);
+      bw.put_uint32_t(UINT32_MAX);
+      bw.put_var_int(1);
+      bw.put_uint64_t(1000);
+      bw.put_var_int(1);
+      bw.put_uint8_t(0x51);
+      bw.put_uint32_t(0);
+      auto rawTx = bw.getData();
+
+      auto bctx = BCTX::parse(rawTx);
+      TransactionVerifier verifier(*bctx, std::vector<UTXO>{utxo});
+
+      //run the scripts like the verifier does, without the sig count
+      //check that a script without sigs never passes
+      StackInterpreter interpreter(&verifier, 0);
+      try {
+         interpreter.processScript(inputScript.getRef(), false);
+         interpreter.processScript(outputScript.getRef(), true);
+         interpreter.checkState();
+      } catch (const ScriptException&) {
+         return false;
+      }
+      return true;
+   };
+
+   //IF 1 ELSE 0 ENDIF
+   auto ifElse = READHEX("6351670068");
+   EXPECT_TRUE(evaluate(READHEX("51"), ifElse));
+   EXPECT_FALSE(evaluate(READHEX("00"), ifElse));
+
+   //what follows ENDIF runs: IF ENDIF 0
+   EXPECT_FALSE(evaluate(READHEX("5151"), READHEX("636800")));
+   EXPECT_TRUE(evaluate(READHEX("5151"), READHEX("636851")));
+
+   //a failure in the IF branch doesn't run the ELSE branch:
+   //IF 0 VERIFY ELSE 1 ENDIF
+   auto failingIf = READHEX("6300696751" "68");
+   EXPECT_FALSE(evaluate(READHEX("51"), failingIf));
+   EXPECT_TRUE(evaluate(READHEX("00"), failingIf));
+
+   //IFs in a row are fine, too many of them fail the script
+   std::string ifs;
+   for (unsigned i=0; i<100; i++) {
+      ifs += "516368";
+   }
+   EXPECT_TRUE(evaluate(READHEX("51"), READHEX(ifs + "51")));
+   for (unsigned i=0; i<200; i++) {
+      ifs += "516368";
+   }
+   EXPECT_FALSE(evaluate(READHEX("51"), READHEX(ifs + "51")));
+
+   //negative zero is false, as a condition and as the final stack item
+   EXPECT_FALSE(evaluate(READHEX("0180"), ifElse));
+   EXPECT_FALSE(evaluate(READHEX("0180"), READHEX("61")));
+   EXPECT_FALSE(evaluate(READHEX("020080"), READHEX("61")));
+   EXPECT_TRUE(evaluate(READHEX("020180"), READHEX("61")));
+   EXPECT_TRUE(evaluate(READHEX("028000"), READHEX("61")));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, GetRelevantPubkeys_EmptyPush)
+{
+   auto sig = READHEX("3006020101020101");
+   auto pubkey = READHEX(
+      "029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f");
+   auto p2pkhScript = BtcUtils::getP2PKHScript(BtcUtils::getHash160(pubkey));
+
+   //final input script: <sig> <pubkey>, then empty pushes: one followed
+   //by a push starting with 0x02 (what an empty push would be read as),
+   //and one at the very end
+   BinaryWriter bwScript;
+   bwScript.put_uint8_t(sig.getSize());
+   bwScript.put_BinaryData(sig);
+   bwScript.put_uint8_t(pubkey.getSize());
+   bwScript.put_BinaryData(pubkey);
+   bwScript.put_uint8_t(0x4c); //OP_PUSHDATA1, 0 bytes
+   bwScript.put_uint8_t(0);
+   bwScript.put_uint8_t(2);    //2 byte push
+   bwScript.put_uint16_t(0);
+   bwScript.put_uint8_t(0x4c); //OP_PUSHDATA1, 0 bytes
+   bwScript.put_uint8_t(0);
+
+   //supporting tx, one output to the pubkey
+   BinaryWriter bwTx;
+   bwTx.put_uint32_t(1);
+   bwTx.put_var_int(1);
+   bwTx.put_BinaryData(READHEX(std::string(64, '0')));
+   bwTx.put_uint32_t(0);
+   bwTx.put_var_int(0);
+   bwTx.put_uint32_t(UINT32_MAX);
+   bwTx.put_var_int(1);
+   bwTx.put_uint64_t(100000000);
+   bwTx.put_var_int(p2pkhScript.getSize());
+   bwTx.put_BinaryData(p2pkhScript);
+   bwTx.put_uint32_t(0);
+   auto supportingTx = bwTx.getData();
+   auto txHash = BtcUtils::getHash256(supportingTx);
+
+   UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2pkhScript);
+   Signer signer;
+   signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+   signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+      READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+   signer.addSupportingTx(supportingTx.getRef());
+
+   //the input map ends with its 0, then the output map's 0
+   auto psbt = signer.toPSBT();
+   ASSERT_EQ(psbt.getSliceRef(psbt.getSize() - 2, 2), READHEX("0000"));
+
+   //add the final input script to the input map
+   BinaryWriter bw;
+   bw.put_BinaryDataRef(psbt.getSliceRef(0, psbt.getSize() - 2));
+   bw.put_var_int(1);
+   bw.put_uint8_t(0x07); //PSBT_IN_FINAL_SCRIPTSIG
+   bw.put_var_int(bwScript.getSize());
+   bw.put_BinaryData(bwScript.getData());
+   bw.put_uint8_t(0);    //end of the input map
+   bw.put_uint8_t(0);    //end of the output map
+
+   auto signer2 = Signer::fromPSBT(bw.getDataRef());
+   auto spender = signer2.getSpender(0);
+   ASSERT_TRUE(spender->isResolved());
+
+   auto keys = spender->getRelevantPubkeys();
+   ASSERT_EQ(keys.size(), 1U);
+   EXPECT_EQ(keys[0].sig, sig);
+   EXPECT_EQ(keys[0].pubkey, pubkey);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
