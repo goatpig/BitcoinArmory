@@ -2846,7 +2846,7 @@ TEST_F(ZeroConfTests_FullNode, Replace_ZC_Test)
                DB_SELECT::TXHINTS, hashTableIndex, LMDB::Mode::ReadWrite);
 
             //2.1, 2.4 (an non existant tx, to cover deser throws)
-            uint64_t blockID = 5ul << 32;
+            uint64_t blockID = 5ull << 32;
             uint64_t txHintKey;
             std::memcpy(&txHintKey, TestChain::hash32.getPtr(), 8);
             txHintKey = (txHintKey & blockIDMask) | blockID;
@@ -3998,7 +3998,7 @@ TEST_F(ZeroConfTests_FullNode, PoisonTxHints)
          auto tx = db->beginHashTableTx(
             DB_SELECT::TXHINTS, hashTableIndex, LMDB::Mode::ReadWrite);
 
-         uint64_t blockID = 5ul << 32;
+         uint64_t blockID = 5ull << 32;
          uint64_t txHintKey;
          std::memcpy(&txHintKey, ZCHash.getPtr(), 8);
          txHintKey = (txHintKey & blockIDMask) | blockID;
@@ -4225,7 +4225,7 @@ TEST_F(ZeroConfTests_FullNode, PoisonTxHints2)
       auto tx = db->beginHashTableTx(
          DB_SELECT::TXHINTS, hashTableIndex, LMDB::Mode::ReadWrite);
 
-      uint64_t blockID = 5ul << 32;
+      uint64_t blockID = 5ull << 32;
       uint64_t txHintKey;
       std::memcpy(&txHintKey, ZCHash1.getPtr(), 8);
       txHintKey = (txHintKey & blockIDMask) | blockID;
