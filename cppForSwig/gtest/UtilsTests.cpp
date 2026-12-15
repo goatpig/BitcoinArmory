@@ -318,6 +318,41 @@ TEST_F(BinaryDataTest, IndexOp)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BinaryDataTest, SliceBounds)
+{
+   BinaryData bd = READHEX("00010203");
+   BinaryDataRef bdr = bd.getRef();
+   SecureBinaryData sbd(bd.getRef());
+
+   //in range
+   EXPECT_EQ(bd.getSliceRef(1, 3), READHEX("010203"));
+   EXPECT_EQ(bd.getSliceCopy(-2, 2), READHEX("0203"));
+   EXPECT_EQ(bdr.getSliceRef(-4, 4), bd);
+   EXPECT_EQ(bdr.getSliceCopy(1, 2), READHEX("0102"));
+   EXPECT_EQ(sbd.getSliceCopy(3, 1), READHEX("03"));
+   EXPECT_EQ(bd.getSliceRef(4, 0).getSize(), 0U);
+
+   //a length that wraps start + length around
+   auto huge = SIZE_MAX;
+   EXPECT_TRUE(bd.getSliceRef(1, huge).empty());
+   EXPECT_TRUE(bd.getSliceCopy(1, huge).empty());
+   EXPECT_TRUE(bdr.getSliceRef(1, huge).empty());
+   EXPECT_TRUE(bdr.getSliceCopy(1, huge).empty());
+   EXPECT_THROW(sbd.getSliceCopy(1, huge), std::runtime_error);
+
+   //a negative start before the beginning
+   EXPECT_TRUE(bd.getSliceRef(-5, 1).empty());
+   EXPECT_TRUE(bd.getSliceCopy(-5, 1).empty());
+   EXPECT_TRUE(bdr.getSliceRef(-5, 1).empty());
+   EXPECT_TRUE(bdr.getSliceCopy(-5, 1).empty());
+
+   //past the end
+   EXPECT_TRUE(bd.getSliceRef(3, 2).empty());
+   EXPECT_TRUE(bdr.getSliceCopy(5, 0).empty());
+   EXPECT_THROW(sbd.getSliceCopy(5, 0), std::runtime_error);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BinaryDataTest, StartsEndsWith)
 {
    BinaryData a = READHEX("abcd");
