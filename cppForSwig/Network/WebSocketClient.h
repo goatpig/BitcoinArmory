@@ -91,6 +91,7 @@ namespace Armory
       private:
          std::atomic<void*> wsiPtr_;
          std::atomic<void*> contextPtr_;
+         lws_log_cx_t logCx_{};
          const std::string servName_;
          std::atomic<bool> connected_ = { false };
 

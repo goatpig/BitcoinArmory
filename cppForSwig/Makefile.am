@@ -195,7 +195,8 @@ ARMORYCOMMON_SOURCE_FILES = capnp/Types.capnp.c++ \
 	Network/SocketObject.cpp \
 	TxClasses.cpp \
 	Network/WebSocketClient.cpp \
-	Network/WebSocketMessage.cpp
+	Network/WebSocketMessage.cpp \
+	Network/LWSContext.cpp
 
 ################################################################################
 ## lmdbpp, the C++ wrapper of LMDB (DB used by Armory, linked from the system)
