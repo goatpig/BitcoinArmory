@@ -2769,6 +2769,59 @@ TEST_F(BlockUtilsBareWithZCDeathTest, Shutdown_WhileBdmThreadIsBusy)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBareWithZCDeathTest, Shutdown_JoinsBdmThreadBeforeCleanup)
+{
+   /*
+   BlockDataManagerThread::shutdown() freed the db, builder and nodes
+   (BlockDataManager::cleanup) before it joined the bdm thread, so a thread
+   still busy with a new block kept using them after they were freed.
+
+   The bdm thread is parked inside a one time hook (it runs on the bdm thread
+   while a new block is processed) until the test releases it. shutdown()
+   should wait for the thread before cleanup, so the db is still there while
+   the thread is parked. Ran as a death test so a crash is reported as a
+   failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (theBDMt_->bdm()->waitUntilReady(5s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+
+      //park the bdm thread on the new block until the test releases it
+      auto bdm = theBDMt_->bdm();
+      auto parked = std::make_shared<std::promise<void>>();
+      auto parkedFut = parked->get_future();
+      auto release = std::make_shared<std::promise<void>>();
+      auto releaseFut = release->get_future().share();
+      auto hook = std::make_shared<BDVNotificationHook>();
+      hook->func = [parked, releaseFut](BDV_Notification*)
+      {
+         parked->set_value();
+         releaseFut.wait();
+      };
+      bdm->registerOneTimeHook(hook);
+
+      DBTestUtils::mineNewBlock(theBDMt_, TestChain::addrA, 1);
+      if (parkedFut.wait_for(10s) != std::future_status::ready) {
+         std::_Exit(3);
+      }
+
+      std::thread shutdownThr([this](){ theBDMt_->shutdown(); });
+      std::this_thread::sleep_for(500ms);
+
+      //the db is freed by cleanup: it must still be there
+      bool freedEarly = bdm->getIFace() == nullptr;
+      release->set_value();
+      shutdownThr.join();
+      std::_Exit(freedEarly ? 4 : 0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 class BlockUtilsBareEphemeralDeathTest : public BlockUtilsBareWithZC
 {
 public:

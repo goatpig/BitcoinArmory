@@ -4650,6 +4650,54 @@ TEST(ZcActionQueueDeathTest, TwoRejectsForOneBatch)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(ZcActionQueueTests, Shutdown_AnswersQueuedPurge)
+{
+   /*
+   The bdm thread waits on the purge it queues for each new block. A purge
+   still queued when the action queue shuts down was never answered, so that
+   wait never ended. The first purge holds the process thread until shutdown
+   has started, the second one is still queued then.
+   */
+   auto held = std::make_shared<std::promise<void>>();
+   auto heldFut = held->get_future();
+   std::promise<void> release;
+   std::shared_future<void> releaseFut = release.get_future();
+   std::atomic<unsigned> calls{0};
+   auto preprocessQueue = std::make_shared<PreprocessQueue>();
+   ZcActionQueue actionQueue(
+      [held, releaseFut, &calls](ZcActionStruct zas)
+      {
+         if (calls.fetch_add(1) == 0) {
+            held->set_value();
+            releaseFut.wait();
+         }
+         if (zas.resultPromise != nullptr) {
+            zas.resultPromise->set_value(nullptr);
+         }
+      }, preprocessQueue, 0);
+
+   ReorganizationState reorg1, reorg2;
+   auto fut1 = actionQueue.pushNewBlockNotification(reorg1);
+   if (heldFut.wait_for(5s) != std::future_status::ready) {
+      //stop the queue's threads before leaving
+      release.set_value();
+      actionQueue.shutdown();
+      FAIL() << "the first purge never reached the process thread";
+   }
+   auto fut2 = actionQueue.pushNewBlockNotification(reorg2);
+
+   std::thread shutdownThr([&actionQueue](){ actionQueue.shutdown(); });
+   std::this_thread::sleep_for(200ms);
+   release.set_value();
+   shutdownThr.join();
+
+   ASSERT_EQ(fut1.wait_for(1s), std::future_status::ready);
+   ASSERT_EQ(fut2.wait_for(1s), std::future_status::ready);
+   EXPECT_EQ(fut2.get(), nullptr);
+   EXPECT_EQ(calls.load(), 1U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 class ZeroConfTests_FullNodeDeathTest : public ZeroConfTests_FullNode
 {};
 
