@@ -653,7 +653,8 @@ TEST(AutomationContextTests, AutomateNode_Regtest)
    Config::parseArgs(3, argv, Config::ProcessType::Bridge);
 
    Bridge::AutomationContext ctx(
-      tmpDir / "regtest", fakeBin, tmpDir / "db", true, true);
+      tmpDir / "regtest", fakeBin, tmpDir / "db", true, true,
+      BdmInitMode::RESUME, false);
    EXPECT_THROW(ctx.run([](Bridge::AutomationStep){}), std::runtime_error);
 
    for (unsigned i=0; i<50 && !FileUtils::pathExists(argsPath, 0); i++) {
