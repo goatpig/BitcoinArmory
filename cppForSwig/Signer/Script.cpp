@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -310,12 +310,12 @@ void StackInterpreter::processScript(
 
 void StackInterpreter::processScript(BinaryRefReader& brr, bool isOutputScript)
 {
-   if (txStubPtr_ == nullptr)
+   if (txStubPtr_ == nullptr) {
       throw ScriptException("uninitialized stack");
-
-   if (isOutputScript)
+   }
+   if (isOutputScript) {
       outputScriptRef_ = brr.getRawRef();
-
+   }
    opcount_ = 0;
    isValid_ = false;
 
@@ -323,7 +323,7 @@ void StackInterpreter::processScript(BinaryRefReader& brr, bool isOutputScript)
 }
 
 ////////
-void StackInterpreter::op_if(BinaryRefReader& brr, bool isOutputScript)
+void StackInterpreter::op_if(BinaryRefReader& brr)
 {
    //find next if switch offset
    auto innerBlock = brr.fork();
@@ -1047,7 +1047,7 @@ void StackInterpreter::processOpCode(const OpCode& oc)
       case OP_IF:
       {
          BinaryRefReader brr(oc.dataRef);
-         op_if(brr, false);
+         op_if(brr);
          break;
       }
 
@@ -1055,7 +1055,7 @@ void StackInterpreter::processOpCode(const OpCode& oc)
       {
          op_not();
          BinaryRefReader brr(oc.dataRef);
-         op_if(brr, false);
+         op_if(brr);
          break;
       }
 
@@ -1296,7 +1296,7 @@ void StackInterpreter::processOpCode(const OpCode& oc)
       case OP_CODESEPARATOR:
       {
          opcount_ = 0;
-         if (outputScriptRef_.getSize() != 0) {
+         if (!outputScriptRef_.empty()) {
             txStubPtr_->setLastOpCodeSeparator(inputIndex_, oc.offset);
          }
          break;
