@@ -2904,11 +2904,11 @@ TEST_F(StoredBlockObjTest, StoredHeader)
    StoredHeader sbh2;
    sbh2.unserializeFullBlock(rawHead);
 
-   EXPECT_FALSE(sbh1.isValid());
-   EXPECT_FALSE(sbh1.hasFullBlock());
-   EXPECT_EQ(sbh1.getNumTx(), UINT32_MAX);
-   EXPECT_EQ(sbh1.numBytes, UINT32_MAX);
-   EXPECT_EQ(sbh1.getThisHash(), headHashLE);
+   EXPECT_FALSE(sbh2.isValid());
+   EXPECT_FALSE(sbh2.hasFullBlock());
+   EXPECT_EQ(sbh2.getNumTx(), UINT32_MAX);
+   EXPECT_EQ(sbh2.numBytes, UINT32_MAX);
+   EXPECT_EQ(sbh2.getThisHash(), headHashLE);
 
    //deser header from raw block, should succeed
    StoredHeader sbh3;
@@ -2985,7 +2985,7 @@ TEST_F(StoredBlockObjTest, BlockHeader)
       EXPECT_EQ(deseredHeader.getOffset(), 0x10FF000001000000);
       EXPECT_EQ(deseredHeader.getNumTx(), 300);
       EXPECT_EQ(deseredHeader.thisHash, headHashLE);
-      EXPECT_FALSE(bh0.parsedBlockData());
+      EXPECT_FALSE(deseredHeader.parsedBlockData());
       EXPECT_TRUE(deseredHeader.isMerkleValid());
    } catch (const std::exception& e) {
       ASSERT_TRUE(false) << e.what();
@@ -3012,7 +3012,7 @@ TEST_F(StoredBlockObjTest, BlockHeader)
       EXPECT_EQ(deseredHeader.getOffset(), 0x10FF000001000000);
       EXPECT_EQ(deseredHeader.getNumTx(), 300);
       EXPECT_EQ(deseredHeader.thisHash, headHashLE);
-      EXPECT_TRUE(bh0.parsedBlockData());
+      EXPECT_TRUE(deseredHeader.parsedBlockData());
       EXPECT_FALSE(deseredHeader.isMerkleValid());
    } catch (const std::exception& e) {
       ASSERT_TRUE(false) << e.what();
