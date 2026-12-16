@@ -45,7 +45,7 @@ from armoryengine.ArmoryUtils import HMAC256, \
    enum, GetExecDir, RightNow, CLI_ARGS, ARMORY_HOME_DIR, DEFAULT, \
    ARMORY_DB_DIR, coin2str, DEFAULT_DATE_FORMAT, \
    unixTimeToFormatStr, binary_to_hex, BTC_HOME_DIR, secondsToHumanTime, \
-   LEVELDB_BLKDATA, LOGPPRINT, hex_to_binary, \
+   LEVELDB_BLKDATA, LEVELDB_HEADERS, LOGPPRINT, hex_to_binary, \
    getRandomHexits_NotSecure, coin2strNZS, bytesToHumanSize, hash256, \
    DEFAULT_ADDR_TYPE, hex_switchEndian, BLOCKEXPLORE_NAME, getBridgeArgList, \
    getLastBytesOfFile, ARMORY_LOG_FILE, ARMCPP_LOG_FILE, ARMDB_LOG_FILE, \
@@ -79,6 +79,7 @@ from qtdialogs.qtdefines import GETFONT, NETWORKMODE, \
 from qtdialogs.ArmoryDialog import ArmoryDialog
 from qtdialogs.qtdialogs import URLHandler, ArmorySplashScreen, LoadingDisp
 from qtdialogs.DlgMigrateWallet import DlgMigrateWallet
+from qtdialogs.DlgBrowserWarn import DlgBrowserWarn
 from qtdialogs.DlgSendBitcoins import DlgSendBitcoins
 from qtdialogs.DlgAddressBook import DlgAddressBook, createAddrBookButton
 from qtdialogs.DlgEULA import DlgEULA
@@ -159,6 +160,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       super().__init__()
 
       self.isShuttingDown = False
+      self.dropCleanupPending = False
+      self.closeAfterDropCleanup = None
       self.ledgerView = None
 
       # SETUP THE WINDOWS DECORATIONS
@@ -696,19 +699,10 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       execAbout   = lambda: DlgHelpAbout(self).exec_()
 
       actAboutWindow  = self.createAction(self.tr('&About Armory...'), execAbout)
-      actClearMemPool = self.createAction(self.tr('Clear All Unconfirmed'), self.clearMemoryPool)
-      actRescanDB     = self.createAction(self.tr('Rescan Databases'), self.rescanNextLoad)
-      actRebuildDB    = self.createAction(self.tr('Rebuild and Rescan Databases'), self.rebuildNextLoad)
-      actRescanBalance = self.createAction(self.tr('Rescan Balance'), self.rescanBalanceNextLoad)
       actFactoryReset = self.createAction(self.tr('Factory Reset'), self.factoryReset)
 
       self.menusList[MENUS.Help].addAction(actAboutWindow)
       self.menusList[MENUS.Help].addSeparator()
-      self.menusList[MENUS.Help].addSeparator()
-      self.menusList[MENUS.Help].addAction(actClearMemPool)
-      self.menusList[MENUS.Help].addAction(actRescanBalance)
-      self.menusList[MENUS.Help].addAction(actRescanDB)
-      self.menusList[MENUS.Help].addAction(actRebuildDB)
       self.menusList[MENUS.Help].addAction(actFactoryReset)
 
       execMSHack = lambda: DlgSelectMultiSigOption(self,self).exec_()
@@ -988,19 +982,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.closeForReal()
 
    ####################################################
-   def clearMemoryPool(self):
-      touchFile( os.path.join(ARMORY_HOME_DIR, 'clearmempool.flag') )
-      msg = self.tr(
-         'The next time you restart Armory, all unconfirmed transactions will '
-         'be cleared allowing you to retry any stuck transactions.')
-      if not self.doAutoBitcoind:
-         msg += self.tr(
-         '<br><br>Make sure you also restart Bitcoin Core '
-         '(or bitcoind) and let it synchronize again before you restart '
-         'Armory.  Doing so will clear its memory pool as well.')
-      QtWidgets.QMessageBox.information(self, self.tr('Memory Pool'), msg, QtWidgets.QMessageBox.Ok)
-
-   ####################################################
    def registerWidgetActivateTime(self, widget):
       # This is a bit of a hack, but it's a very isolated method to make
       # it easy to link widgets to my entropy accumulator
@@ -1122,41 +1103,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       allEntropy.write(source2.getvalue())
       allEntropy.write(source3)
       return HMAC256(b'Armory Entropy', allEntropy.getvalue())
-
-   ####################################################
-   def rescanNextLoad(self):
-      reply = QtWidgets.QMessageBox.warning(self, self.tr('Queue Rescan?'), self.tr(
-         'The next time you restart Armory, it will rescan the blockchain '
-         'database, and reconstruct your wallet histories from scratch. '
-         'The rescan will take 10-60 minutes depending on your system. '
-         '<br><br> '
-         'Do you wish to force a rescan on the next Armory restart?'), \
-         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-      if reply==QtWidgets.QMessageBox.Yes:
-         touchFile( os.path.join(ARMORY_HOME_DIR, 'rescan.flag') )
-
-   ####################################################
-   def rebuildNextLoad(self):
-      reply = QtWidgets.QMessageBox.warning(self, self.tr('Queue Rebuild?'), self.tr(
-         'The next time you restart Armory, it will rebuild and rescan '
-         'the entire blockchain database.  This operation can take between '
-         '30 minutes and 4 hours depending on your system speed. '
-         '<br><br>'
-         'Do you wish to force a rebuild on the next Armory restart?'), \
-         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-      if reply==QtWidgets.QMessageBox.Yes:
-         touchFile( os.path.join(ARMORY_HOME_DIR, 'rebuild.flag') )
-
-   ####################################################
-   def rescanBalanceNextLoad(self):
-      reply = QtWidgets.QMessageBox.warning(self, self.tr('Queue Balance Rescan?'), self.tr(
-         'The next time you restart Armory, it will rescan the balance of '
-         'your wallets. This operation typically takes less than a minute. '
-         '<br><br>'
-         'Do you wish to force a balance rescan on the next Armory restart?'), \
-         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-      if reply==QtWidgets.QMessageBox.Yes:
-         touchFile( os.path.join(ARMORY_HOME_DIR, 'rescanbalance.flag') )
 
    ####################################################
    def loadFailedManyTimesFunc(self, nFail):
@@ -4565,6 +4511,9 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.setDashboardDetails()
          self.updateStatusBarText()
 
+      elif which == 'bdvDropped':
+         self.handleBdvDropped()
+
       #setup notifs
       elif which == 'setupDone':
          self.registerWalletsWithService()
@@ -4748,6 +4697,14 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          LOGINFO('Attempting to close the main window!')
          TheSignalExecution.executeMethod(QAPP.exit)
 
+      if self.dropCleanupPending:
+         #see handleBdvDropped
+         if self.closeAfterDropCleanup is not None:
+            LOGWARN('closing again, not waiting on the automation cleanup')
+            completeCloseForReal(None)
+            return
+         self.closeAfterDropCleanup = completeCloseForReal
+
       self.showShuttingDownMessage()
       try:
          # Save the main window geometry in the settings file
@@ -4769,6 +4726,10 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          # Remove Temp Modules Directory if it exists:
          if self.tempModulesDirName:
             shutil.rmtree(self.tempModulesDirName)
+
+         if self.dropCleanupPending:
+            #handleBdvDropped closes once its cleanup is done
+            return
 
          automationDlg = DlgAutomations(self, self, False)
          TheBridge.dbSetup.cleanup(
@@ -4836,6 +4797,67 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.loadBlockchainIfNecessary()
       self.setDashboardDetails()
       TheBridge.dbSetup.beginDbSession()
+
+   #############################################################################
+   def handleBdvDropped(self):
+      '''
+      The bridge dropped its db connection after failing to update the
+      wallets state. Take the GUI offline, tell the user, then shut down what
+      the bridge automated, ArmoryDB and Bitcoin Core if automated too, so
+      that neither keeps running unused. The setup manager is disabled in a
+      running session for now, connecting again takes a restart.
+
+      The bridge runs each cleanup in a thread of its own with no lock on the
+      automation context: closeForReal waits on this cleanup rather than
+      start a second one, and quits right away on a second close request
+      since the bridge may never answer.
+      '''
+      LOGWARN('the bridge dropped its db connection')
+      if self.isShuttingDown:
+         return
+
+      self.switchNetworkMode(NETWORKMODE.Offline)
+      self.setDashboardDetails()
+
+      QtWidgets.QMessageBox.warning(self,
+         self.tr('Connection to ArmoryDB Dropped'), self.tr(
+         'Armory failed to update your wallets from ArmoryDB and dropped '
+         'its connection to the database. Armory is now offline: balances '
+         'and transaction history will not update.'
+         '<br><br>'
+         'Armory will now shut down the ArmoryDB instance it started, if '
+         'any, along with Bitcoin Core if it started that too. Your wallets '
+         'remain available for offline operations, such as creating '
+         'receiving addresses or signing offline transactions. To connect '
+         'again, restart Armory.'),
+         QtWidgets.QMessageBox.Ok)
+      if self.isShuttingDown:
+         #closeForReal cleans up the automation context itself
+         return
+
+      def onCleanupDone(success, error):
+         self.dropCleanupPending = False
+         if self.closeAfterDropCleanup is not None:
+            self.closeAfterDropCleanup(None)
+         elif not success:
+            QtWidgets.QMessageBox.warning(self,
+               self.tr('Shutdown Failed'), self.tr(
+               'Armory failed to shut down the ArmoryDB or Bitcoin Core '
+               'instance it started:<br><br>{error}<br><br>'
+               'Restart Armory to connect again. If ArmoryDB or Bitcoin '
+               'Core is still running, close it first.').format(
+                  error=html.escape(error)),
+               QtWidgets.QMessageBox.Ok)
+
+      def onReply(reply):
+         if not reply.success:
+            LOGERROR(f'automation cleanup failed: {reply.error}')
+         TheSignalExecution.executeMethod(
+            onCleanupDone, reply.success, reply.error)
+
+      self.dropCleanupPending = True
+      automationDlg = DlgAutomations(self, self, False)
+      TheBridge.dbSetup.cleanup(automationDlg.promptId, onReply)
 
    #############################################################################
    def setupLedgerViews(self):
@@ -5072,7 +5094,7 @@ if True:
    dbSettings = dlg.databaseTab.collectSettings()
    if dbSettings['scenario'] == SCENARIO_DB_OFFLINE:
       CLI_OPTIONS.offline = True
-      TheBDM.setState(BDM_OFFLINE)
+      TheBDM.bdmState = BDM_OFFLINE
 
    dbConnectionEstablished = (
       dlg.connectionSuccess

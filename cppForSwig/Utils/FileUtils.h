@@ -29,6 +29,7 @@ namespace Armory
          ~FileMap(void);
 
          void close(void);
+         bool sync(void) const;
          size_t size(void) const;
          uint8_t* ptr(void) const;
          bool isValid(void) const;

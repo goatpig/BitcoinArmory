@@ -1699,6 +1699,14 @@ void ZcActionQueue::shutdown()
          thr.join();
       }
    }
+
+   //answer the purges left in the queue, the bdm thread waits on them
+   auto leftovers = newZcQueue_.pop_all();
+   for (auto& zcAction : leftovers) {
+      if (zcAction.resultPromise != nullptr) {
+         zcAction.resultPromise->set_value(nullptr);
+      }
+   }
 }
 
 ////////

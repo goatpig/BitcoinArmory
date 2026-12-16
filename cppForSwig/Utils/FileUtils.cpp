@@ -168,6 +168,20 @@ void FileMap::close()
 }
 
 ////
+bool FileMap::sync() const
+{
+   //write the mapped pages back to the file
+   if (ptr_ == nullptr) {
+      return true;
+   }
+#ifdef _WIN32
+   return FlushViewOfFile(ptr_, size_) != 0;
+#else
+   return msync(ptr_, size_, MS_SYNC) == 0;
+#endif
+}
+
+////
 bool FileMap::isValid() const
 {
    return ptr_ != nullptr;

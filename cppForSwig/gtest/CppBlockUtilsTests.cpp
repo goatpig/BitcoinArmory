@@ -31,6 +31,7 @@
 #include <Network/WebSocketClient.h>
 #include <Network/SocketWritePayload.h>
 #include <Network/WebSocketMessage.h>
+#include <Network/LWSContext.h>
 #include <Utils/BIP15x_Handshake.h>
 #include <Network/SocketWritePayload.h>
 #include <BlockchainDatabase/BlockchainData.h>
@@ -2203,16 +2204,18 @@ class BlockUtilsBareWithZC : public ::testing::Test
 protected:
    void initBDM()
    {
-      Config::reset();
-      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
-      Config::parseArgs({
+      std::vector<std::string> args{
          "--datadir=./fakehomedir",
          "--dbdir=./ldbtestdir",
          "--satoshi-datadir=./blkfiletest",
          "--db-type=DB_BARE",
          "--thread-count=3",
-         "--public"},
-         Config::ProcessType::DB);
+         "--public"};
+      args.insert(args.end(), extraArgs_.begin(), extraArgs_.end());
+
+      Config::reset();
+      Config::DBSettings::setServiceType(SERVICE_UNITTEST);
+      Config::parseArgs(args, Config::ProcessType::DB);
 
       DBTestUtils::init();
       theBDMt_ = new BlockDataManagerThread();
@@ -2264,6 +2267,7 @@ protected:
    BlockDataManagerThread *theBDMt_;
    Clients* clients_;
    LMDBBlockDatabase* iface_;
+   std::vector<std::string> extraArgs_;
 
    std::filesystem::path blkdir_{"./blkfiletest"sv};
    std::filesystem::path homedir_{"./fakehomedir"sv};
@@ -2763,6 +2767,142 @@ TEST_F(BlockUtilsBareWithZCDeathTest, Shutdown_WhileBdmThreadIsBusy)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBareWithZCDeathTest, Shutdown_JoinsBdmThreadBeforeCleanup)
+{
+   /*
+   BlockDataManagerThread::shutdown() freed the db, builder and nodes
+   (BlockDataManager::cleanup) before it joined the bdm thread, so a thread
+   still busy with a new block kept using them after they were freed.
+
+   The bdm thread is parked inside a one time hook (it runs on the bdm thread
+   while a new block is processed) until the test releases it. shutdown()
+   should wait for the thread before cleanup, so the db is still there while
+   the thread is parked. Ran as a death test so a crash is reported as a
+   failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (theBDMt_->bdm()->waitUntilReady(5s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+
+      //park the bdm thread on the new block until the test releases it
+      auto bdm = theBDMt_->bdm();
+      auto parked = std::make_shared<std::promise<void>>();
+      auto parkedFut = parked->get_future();
+      auto release = std::make_shared<std::promise<void>>();
+      auto releaseFut = release->get_future().share();
+      auto hook = std::make_shared<BDVNotificationHook>();
+      hook->func = [parked, releaseFut](BDV_Notification*)
+      {
+         parked->set_value();
+         releaseFut.wait();
+      };
+      bdm->registerOneTimeHook(hook);
+
+      DBTestUtils::mineNewBlock(theBDMt_, TestChain::addrA, 1);
+      if (parkedFut.wait_for(10s) != std::future_status::ready) {
+         std::_Exit(3);
+      }
+
+      std::thread shutdownThr([this](){ theBDMt_->shutdown(); });
+      std::this_thread::sleep_for(500ms);
+
+      //the db is freed by cleanup: it must still be there
+      bool freedEarly = bdm->getIFace() == nullptr;
+      release->set_value();
+      shutdownThr.join();
+      std::_Exit(freedEarly ? 4 : 0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
+class BlockUtilsBareEphemeralDeathTest : public BlockUtilsBareWithZC
+{
+public:
+   BlockUtilsBareEphemeralDeathTest()
+   {
+      //the db opens its envs, then waits on the start signal
+      extraArgs_.push_back("--ephemeral");
+   }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBareEphemeralDeathTest, ReadTxOpen_DuringInit)
+{
+   /*
+   Builder::init used to close and reopen the db envs, after the headers and
+   after each scan pass. A read tx open at that moment (a client request, for
+   instance) made the close throw, uncaught on the bdm thread, which ended
+   the process.
+
+   With --ephemeral the bdm thread opens the envs and waits on the start
+   signal, so the read tx can be opened before init runs. A first run
+   registers and scans an address, so that on the second run init goes
+   through the scan as well. Ran as a death test so an abort is reported as
+   a failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      //first run: scan an address
+      clients_->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients_, Config::BitcoinSettings::getMagicBytes());
+      std::vector<BinaryData> scrAddrVec{ TestChain::scrAddrA };
+      DBTestUtils::registerWallet(
+         clients_, bdvID, scrAddrVec, "wallet1", false);
+      theBDMt_->start(Config::DBSettings::initMode());
+      theBDMt_->bdm()->signalStart(true);
+      if (theBDMt_->bdm()->waitUntilReady(30s) != BDMState::Ready) {
+         std::_Exit(2);
+      }
+      DBTestUtils::goOnline(clients_, bdvID);
+      DBTestUtils::waitOnBDVReady(clients_, bdvID);
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      delete clients_;
+      delete theBDMt_;
+
+      //second run, with a read tx open while init runs
+      initBDM();
+      theBDMt_->start(Config::DBSettings::initMode());
+      bool open = false;
+      for (unsigned i=0; i<100; i++) {
+         if (iface_->databasesAreOpen()) {
+            open = true;
+            break;
+         }
+         std::this_thread::sleep_for(100ms);
+      }
+      if (!open) {
+         std::_Exit(3);
+      }
+
+      {
+         auto tx = iface_->beginTransaction(
+            DB_SELECT::KNOWNHASHES, LMDB::Mode::ReadOnly);
+         theBDMt_->bdm()->signalStart(true);
+         if (theBDMt_->bdm()->waitUntilReady(30s) != BDMState::Ready) {
+            std::_Exit(4);
+         }
+      }
+
+      //close the db before leaving: on macOS, lmdb locks are named
+      //semaphores that outlive a process ending with the db open
+      clients_->shutdown();
+      theBDMt_->shutdown();
+      delete clients_;
+      delete theBDMt_;
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 class BlockUtilsBareWithServer : public ::testing::Test
@@ -3009,8 +3149,9 @@ TEST_F(BlockUtilsBareWithServer, WSClientCleanup)
 
    std::mutex cvMutex;
    std::condition_variable cv;
+   bool release = false;
    bdvObj->getTxios(0,
-      [&prom3, &prom4, &cvMutex, &cv, socketName](ReturnMessage<std::vector<TxIOPair>> result){
+      [&prom3, &prom4, &cvMutex, &cv, &release, socketName](ReturnMessage<std::vector<TxIOPair>> result){
          std::unique_lock<std::mutex> lock{cvMutex};
          try {
             result.get();
@@ -3021,10 +3162,10 @@ TEST_F(BlockUtilsBareWithServer, WSClientCleanup)
          }
 
          //we deliberately block this callback by waiting on the condvar
-         auto cvStatus = cv.wait_for(lock, 5s);
-         prom4.set_value({
-            cvStatus == std::cv_status::no_timeout,
-            std::chrono::system_clock::now()});
+         //until the test releases it; the flag keeps a spurious wakeup
+         //from passing for a release
+         auto released = cv.wait_for(lock, 5s, [&release]{ return release; });
+         prom4.set_value({released, std::chrono::system_clock::now()});
       });
 
    //none of the requests should be fulfilled yet
@@ -3061,7 +3202,8 @@ TEST_F(BlockUtilsBareWithServer, WSClientCleanup)
    EXPECT_EQ(result3.first, false);
    EXPECT_GT(result3.second, now);
 
-   //when fut3 has a result, we know the 3rd request is waiting on the cv
+   //when fut3 has a result, the 3rd callback is running and holds until we
+   //release it
    //we want to use this window to push a new request to the client, which
    //should correctly fail to queue a callback
    auto afterCVnow = std::chrono::system_clock::now();
@@ -3073,6 +3215,10 @@ TEST_F(BlockUtilsBareWithServer, WSClientCleanup)
    }
 
    //release the cv and consume the last future
+   {
+      std::unique_lock<std::mutex> lock{cvMutex};
+      release = true;
+   }
    cv.notify_all();
    ASSERT_EQ(fut4.wait_for(3s), std::future_status::ready);
    auto result4 = fut4.get();
@@ -3270,6 +3416,7 @@ namespace {
    {
    private:
       struct lws_context* context_ = nullptr;
+      lws_log_cx_t logCx_{};
       std::thread serviceThr_;
       std::atomic<bool> run_{true};
 
@@ -3349,27 +3496,7 @@ namespace {
          if (serviceThr_.joinable()) {
             serviceThr_.join();
          }
-         if (context_ != nullptr) {
-            lws_context_destroy(context_);
-         }
-      }
-
-      static lws_log_cx_t* logContext()
-      {
-         /*
-         lws counts the contexts and connections bound to a logging
-         context, without a lock unless it is built with LWS_MAX_SMP > 1.
-         The server uses the default one from its own thread: give the raw
-         clients theirs, so the two threads never update the same count.
-         The raw clients run one at a time.
-         */
-         static lws_log_cx_t cx = []() {
-            lws_log_cx_t result{};
-            result.u.emit = lwsl_emit_stderr;
-            result.lll_flags = LLL_ERR | LLL_WARN | LLL_NOTICE;
-            return result;
-         }();
-         return &cx;
+         Network::destroyLwsContext(context_);
       }
 
       bool write(uint16_t port, std::chrono::milliseconds timeout)
@@ -3386,8 +3513,7 @@ namespace {
          info.protocols = protocols;
          info.gid = -1;
          info.uid = -1;
-         info.log_cx = logContext();
-         context_ = lws_create_context(&info);
+         context_ = Network::createLwsContext(info, logCx_);
          if (context_ == nullptr) {
             return false;
          }
@@ -3884,6 +4010,141 @@ TEST_F(BlockUtilsBareWithServerDeathTest, FailingRequest_RegisteredBdv)
 }
 
 ////
+TEST_F(BlockUtilsBareWithServerDeathTest, PreparePayload_NeverReady)
+{
+   /*
+   A message that can never get ready (a packet past the announced count,
+   a count of 0, a packet that doesn't parse or comes twice) throws out of
+   preparePayload, so the client gets dropped like for a request that
+   does not decode, instead of the message sitting in front of the
+   client's later ones
+   */
+   EXPECT_EXIT(runScenario([this]{
+      using PT = ArmoryAEAD::BIP151_PayloadType;
+      auto queue = std::make_shared<Threading::BlockingQueue<
+         std::shared_ptr<BDV_Notification>>>();
+      auto bdm = theBDMt_->bdm();
+      BinaryData body(std::vector<uint8_t>(8, 0));
+
+      auto packet = [&body](uint32_t msgId, uint32_t idOrCount, PT type) {
+         BinaryWriter bw;
+         bw.put_uint32_t(body.getSize() + 12);
+         bw.put_uint32_t(msgId);
+         bw.put_uint32_t(idOrCount);
+         bw.put_uint8_t((uint8_t)type);
+         bw.put_uint8_t(0);
+         bw.put_uint16_t(0);
+         bw.put_BinaryData(body);
+         return bw.getData();
+      };
+      auto prepare = [](BdvPtr bdv, BinaryData data) {
+         auto payload = std::make_shared<BDV_Payload>(
+            std::move(data), bdv, bdv->getID(), BinaryDataRef());
+         return bdv->preparePayload(payload);
+      };
+      //the drop comes from UndecodableRequest, which carries one of these
+      auto dropped = [&prepare](BdvPtr bdv, BinaryData data) {
+         try {
+            prepare(bdv, std::move(data));
+         } catch (const std::runtime_error& e) {
+            std::string what(e.what());
+            return what == "packet does not parse" ||
+               what == "message can never be complete";
+         }
+         return false;
+      };
+
+      //control: a well formed fragmented message gets ready
+      {
+         auto bdv = std::make_shared<BdvClient>(1, bdm, queue);
+         EXPECT_FALSE(prepare(bdv, packet(0, 2, PT::FragmentHeader)).isReady());
+         EXPECT_TRUE(prepare(bdv, packet(0, 1, PT::FragmentPacket)).isReady());
+      }
+
+      //a fragment past the announced count
+      {
+         auto bdv = std::make_shared<BdvClient>(2, bdm, queue);
+         EXPECT_FALSE(prepare(bdv, packet(0, 2, PT::FragmentHeader)).isReady());
+         EXPECT_TRUE(dropped(bdv, packet(0, 3, PT::FragmentPacket)));
+      }
+
+      //a header announcing 0 packets, fragmented and segmented
+      for (auto type : {PT::FragmentHeader, PT::FirstSegment}) {
+         auto bdv = std::make_shared<BdvClient>(3, bdm, queue);
+         EXPECT_TRUE(dropped(bdv, packet(0, 0, type)));
+      }
+
+      //a packet that does not parse (its size field is off by one)
+      {
+         auto bdv = std::make_shared<BdvClient>(4, bdm, queue);
+         auto data = packet(0, 2, PT::FragmentHeader);
+         data.append((uint8_t)0);
+         EXPECT_TRUE(dropped(bdv, std::move(data)));
+      }
+
+      //all the packets arrive, but one of them twice
+      {
+         auto bdv = std::make_shared<BdvClient>(5, bdm, queue);
+         EXPECT_FALSE(prepare(bdv, packet(0, 3, PT::FragmentHeader)).isReady());
+         EXPECT_FALSE(prepare(bdv, packet(0, 1, PT::FragmentPacket)).isReady());
+         EXPECT_TRUE(dropped(bdv, packet(0, 1, PT::FragmentPacket)));
+      }
+   }), ::testing::ExitedWithCode(0), "");
+}
+
+////
+TEST_F(BlockUtilsBareWithServerDeathTest, PreparePayload_ReadyOutOfOrder)
+{
+   /*
+   Message 12 gets ready while message 10 still waits for a fragment,
+   and there is no message 11. Once message 10 is done, the parser
+   thread queues a packet with no data for this bdv to process message
+   12: that packet has to get message 12 out, with its id for the reply
+   */
+   EXPECT_EXIT(runScenario([this]{
+      using PT = ArmoryAEAD::BIP151_PayloadType;
+      auto queue = std::make_shared<Threading::BlockingQueue<
+         std::shared_ptr<BDV_Notification>>>();
+      auto bdm = theBDMt_->bdm();
+      BinaryData body(std::vector<uint8_t>(8, 0));
+
+      auto packet = [&body](uint32_t msgId, uint32_t idOrCount, PT type) {
+         BinaryWriter bw;
+         bw.put_uint32_t(body.getSize() + 12);
+         bw.put_uint32_t(msgId);
+         bw.put_uint32_t(idOrCount);
+         bw.put_uint8_t((uint8_t)type);
+         bw.put_uint8_t(0);
+         bw.put_uint16_t(0);
+         bw.put_BinaryData(body);
+         return bw.getData();
+      };
+      auto prepare = [](BdvPtr bdv, BinaryData data) {
+         auto payload = std::make_shared<BDV_Payload>(
+            std::move(data), bdv, bdv->getID(), BinaryDataRef());
+         return bdv->preparePayload(payload);
+      };
+
+      //message ids come from a counter shared by the whole client process,
+      //a connection does not get them all
+      auto bdv = std::make_shared<BdvClient>(1, bdm, queue);
+      EXPECT_FALSE(prepare(bdv, packet(10, 2, PT::FragmentHeader)).isReady());
+      EXPECT_FALSE(prepare(bdv, packet(12, 0, PT::SinglePacket)).isReady());
+      EXPECT_EQ(bdv->nextReadyMessageId(), UINT32_MAX);
+      EXPECT_TRUE(prepare(bdv, packet(10, 1, PT::FragmentPacket)).isReady());
+
+      //the packet messageParserThread queues for the next message
+      ASSERT_EQ(bdv->nextReadyMessageId(), 12U);
+      auto next = std::make_shared<BDV_Payload>(
+         12U, bdv, bdv->getID(), BinaryDataRef());
+      auto msg = bdv->preparePayload(next);
+      ASSERT_TRUE(msg.isReady());
+      EXPECT_EQ(msg.getId(), 12U);
+      EXPECT_EQ(bdv->nextReadyMessageId(), UINT32_MAX);
+   }), ::testing::ExitedWithCode(0), "");
+}
+
+////
 TEST_F(BlockUtilsBareWithServerDeathTest, RpcBroadcast_InvalidTx)
 {
    /*
@@ -4318,7 +4579,7 @@ TEST_F(BlockUtilsFull, TxHints)
          DB_SELECT::TXHINTS, hashTableIndex, LMDB::Mode::ReadWrite);
 
       //2.1, 2.4 (an non existant tx, to cover deser throws)
-      uint64_t blockID2 = 3ul << 32;
+      uint64_t blockID2 = 3ull << 32;
       uint64_t txHintKey2;
       std::memcpy(&txHintKey2, TestChain::hash35.getPtr(), 8);
       txHintKey2 = (txHintKey2 & blockIDMask) | blockID2;
@@ -4333,7 +4594,7 @@ TEST_F(BlockUtilsFull, TxHints)
       );
 
       //4.2, 4.4
-      uint64_t blockID4 = 5ul << 32;
+      uint64_t blockID4 = 5ull << 32;
       uint64_t txHintKey4;
       std::memcpy(&txHintKey4, TestChain::hash35.getPtr(), 8);
       txHintKey4 = (txHintKey4 & blockIDMask) | blockID4;
@@ -4348,7 +4609,7 @@ TEST_F(BlockUtilsFull, TxHints)
       );
 
       //7.3 (inexistant block, to cover throws)
-      uint64_t blockID7 = 8ul << 32;
+      uint64_t blockID7 = 8ull << 32;
       uint64_t txHintKey7;
       std::memcpy(&txHintKey7, TestChain::hash35.getPtr(), 8);
       txHintKey7 = (txHintKey7 & blockIDMask) | blockID7;
@@ -4568,6 +4829,227 @@ TODO:
 */
 
 ////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+namespace {
+   BinaryData filledBytes(size_t size, uint8_t val)
+   {
+      BinaryData result;
+      result.resize(size);
+      std::memset(result.getPtr(), val, size);
+      return result;
+   }
+
+   //a client and a server connection that went through the channel setup,
+   //with two way authentication (all of it, or all but the server's last step)
+   struct ChannelPair
+   {
+      std::shared_ptr<NetworkPeers::ServerStore> serverStore;
+      std::shared_ptr<NetworkPeers::ClientStore> clientStore;
+      std::shared_ptr<BIP151Connection> cli;
+      std::shared_ptr<BIP151Connection> srv;
+
+      //the client's last authentication message, when the server is left
+      //to process it
+      BinaryData lastReply;
+   };
+
+   //serverLastStep: false leaves the client's last message to the server
+   ChannelPair setupChannel(bool serverLastStep = true)
+   {
+      startupBIP151CTX();
+      startupBIP150CTX(4);
+
+      auto privServ = Cryptography::PRNG::generateRandomStrong(32);
+      auto privCli = Cryptography::PRNG::generateRandomStrong(32);
+      auto pubServ = Cryptography::ECDSA::computePublicKey(privServ, true);
+      auto pubCli = Cryptography::ECDSA::computePublicKey(privCli, true);
+
+      ChannelPair pair;
+      pair.serverStore = std::make_shared<NetworkPeers::ServerStore>(privServ);
+      pair.serverStore->addPeer(NetworkPeers::PeerKey{
+         pubCli, NetworkPeers::PeerType::Client}, {"101.101.101.101:10101"}, {});
+      pair.clientStore = std::make_shared<NetworkPeers::ClientStore>(privCli);
+      pair.clientStore->addPeer(NetworkPeers::PeerKey{
+         pubServ, NetworkPeers::PeerType::ServerTwoWay}, {"1.2.3.4:8333"}, {});
+
+      pair.cli = std::make_shared<BIP151Connection>(
+         pair.clientStore->getView(NetworkPeers::PeerType::ServerTwoWay), false);
+      pair.srv = std::make_shared<BIP151Connection>(
+         pair.serverStore->getView(), false);
+      auto& cli = *pair.cli;
+      auto& srv = *pair.srv;
+
+      auto check = [](bool ok, const char* step) {
+         if (!ok) {
+            throw std::runtime_error(std::string("channel setup step: ") + step);
+         }
+      };
+
+      auto encinit1 = filledBytes(ENCINITMSGSIZE, 0);
+      auto encack1 = filledBytes(BIP151PUBKEYSIZE, 0);
+      auto encinit2 = filledBytes(ENCINITMSGSIZE, 0);
+      auto encack2 = filledBytes(BIP151PUBKEYSIZE, 0);
+      check(srv.getEncinitData(encinit1,
+         BIP151SymCiphers::CHACHA20POLY1305_OPENSSH) == 0, "1");
+      check(cli.processEncinit(encinit1.getRef(), false) == 0, "2");
+      check(cli.getEncackData(encack1) == 0, "3");
+      check(srv.processEncack(encack1.getRef(), true) == 0, "4");
+      check(cli.getEncinitData(encinit2,
+         BIP151SymCiphers::CHACHA20POLY1305_OPENSSH) == 0, "5");
+      check(srv.processEncinit(encinit2.getRef(), false) == 0, "6");
+      check(srv.getEncackData(encack2) == 0, "7");
+      check(cli.processEncack(encack2.getRef(), true) == 0, "8");
+      check(cli.connectionComplete() && srv.connectionComplete(), "9");
+
+      auto challenge = filledBytes(BIP151PRVKEYSIZE, 0);
+      auto reply = filledBytes(BIP151PRVKEYSIZE*2, 0);
+      auto propose = filledBytes(BIP151PRVKEYSIZE, 0);
+      check(cli.getAuthchallengeData(challenge, "1.2.3.4:8333", true) == 0, "10");
+      check(srv.processAuthchallenge(challenge, true) == 0, "11");
+      check(srv.getAuthreplyData(reply, true) == 0, "12");
+      check(cli.processAuthreply(reply, true) == 0, "13");
+      check(cli.getAuthproposeData(propose) == 0, "14");
+      check(srv.processAuthpropose(propose) == 0, "15");
+      check(srv.getAuthchallengeData(challenge, "", false) == 0, "16");
+      check(cli.processAuthchallenge(challenge, false) == 0, "17");
+      check(cli.getAuthreplyData(reply, false) == 0, "18");
+      if (!serverLastStep) {
+         //the client sends it before its own rekey
+         pair.lastReply = reply;
+         return pair;
+      }
+      cli.bip150HandshakeRekey();
+      check(srv.processAuthreply(reply, false) == 0, "19");
+      srv.bip150HandshakeRekey();
+      check(cli.getBIP150State() == BIP150State::SUCCESS &&
+         srv.getBIP150State() == BIP150State::SUCCESS, "20");
+      return pair;
+   }
+
+   //what the client puts on the wire for one small message
+   BinaryData clientPacket(BIP151Connection* cli,
+      const BinaryData& msg = BinaryData::fromString(
+         "a small client request, one websocket packet"sv),
+      ArmoryAEAD::BIP151_PayloadType type =
+         ArmoryAEAD::BIP151_PayloadType::SinglePacket)
+   {
+      auto packets = Network::WebSocketMessageCodec::serialize(msg.getRef(),
+         cli, type, 7);
+      if (packets.size() != 1) {
+         throw std::runtime_error("expected a single packet");
+      }
+      auto& pkt = packets[0];
+      return pkt.getSliceCopy(LWS_PRE, pkt.getSize() - LWS_PRE);
+   }
+}
+
+TEST(ClientConnectionTests, SplitPacket_MapChangesInBetween)
+{
+   /*
+   The server keeps its connections in a TransactionalMap, which stores
+   copies: every insert or erase makes a new map out of copies of the
+   ClientConnection objects. A packet that arrives in pieces is rebuilt
+   from the data left over from the first piece. That data was a plain
+   member, so when another client connected or left while the first piece
+   was being processed, it was written to a copy the map no longer had:
+   the next piece came alone, failed to decrypt, and the connection was
+   closed.
+
+   A first piece of 10 bytes is too short for the packet size, one of 30
+   bytes is long enough to read the size of a packet that isn't complete
+   yet: both are kept as leftover data.
+   */
+   auto clients = std::make_shared<Clients>(nullptr);
+   auto feed = [&clients](
+      std::shared_ptr<const std::map<uint64_t, ClientConnection>> snapshot,
+      const BinaryData& data)
+   {
+      //what the read thread does with the map it got
+      auto iter = snapshot->find(1);
+      auto cc = const_cast<ClientConnection*>(&iter->second);
+      cc->readQueue_->push_back(BinaryData(data));
+      cc->processReadQueue(clients, nullptr);
+      return cc->run_->load();
+   };
+
+   for (size_t split : {10, 30}) {
+      //another client connects after the first piece was processed
+      {
+         auto channel = setupChannel();
+         Threading::TransactionalMap<uint64_t, ClientConnection> map;
+         ClientConnection cc(nullptr, 1, channel.serverStore->getView(), false);
+         cc.bip151Connection_ = channel.srv;
+         map.insert(std::make_pair(uint64_t(1), std::move(cc)));
+
+         auto cipher = clientPacket(channel.cli.get());
+         auto part1 = cipher.getSliceCopy(0, split);
+         auto part2 = cipher.getSliceCopy(split, cipher.getSize() - split);
+
+         EXPECT_EQ(feed(map.get(), part1), 0) << split;
+         map.insert(std::make_pair(uint64_t(2), ClientConnection(
+            nullptr, 2, channel.serverStore->getView(), false)));
+         EXPECT_EQ(feed(map.get(), part2), 0) << split;
+      }
+
+      //another client connects while the first piece is processed
+      {
+         auto channel = setupChannel();
+         Threading::TransactionalMap<uint64_t, ClientConnection> map;
+         ClientConnection cc(nullptr, 1, channel.serverStore->getView(), false);
+         cc.bip151Connection_ = channel.srv;
+         map.insert(std::make_pair(uint64_t(1), std::move(cc)));
+
+         auto cipher = clientPacket(channel.cli.get());
+         auto part1 = cipher.getSliceCopy(0, split);
+         auto part2 = cipher.getSliceCopy(split, cipher.getSize() - split);
+
+         auto oldMap = map.get();
+         map.insert(std::make_pair(uint64_t(2), ClientConnection(
+            nullptr, 2, channel.serverStore->getView(), false)));
+         EXPECT_EQ(feed(oldMap, part1), 0) << split;
+         EXPECT_EQ(feed(map.get(), part2), 0) << split;
+      }
+   }
+}
+
+TEST(ClientConnectionTests, KeyTimePoint_MapChangesInBetween)
+{
+   /*
+   The time of the last key change on the way out is set when the channel
+   setup completes, then by the write thread at each key change. It was a
+   plain member too: set on a copy the map no longer had, the map kept the
+   default (epoch) value, and the next write changed keys right away.
+
+   The client's last setup message is processed on the map the read thread
+   got before another client connected.
+   */
+   auto clients = std::make_shared<Clients>(nullptr);
+   auto channel = setupChannel(false);
+   Threading::TransactionalMap<uint64_t, ClientConnection> map;
+   ClientConnection cc(nullptr, 1, channel.serverStore->getView(), false);
+   cc.bip151Connection_ = channel.srv;
+   map.insert(std::make_pair(uint64_t(1), std::move(cc)));
+
+   auto oldMap = map.get();
+   map.insert(std::make_pair(uint64_t(2), ClientConnection(
+      nullptr, 2, channel.serverStore->getView(), false)));
+
+   auto packet = clientPacket(channel.cli.get(), channel.lastReply,
+      ArmoryAEAD::BIP151_PayloadType::Reply);
+   channel.cli->bip150HandshakeRekey();
+   auto iter = oldMap->find(1);
+   auto oldCopy = const_cast<ClientConnection*>(&iter->second);
+   oldCopy->readQueue_->push_back(std::move(packet));
+   oldCopy->processReadQueue(clients, nullptr);
+   ASSERT_EQ(oldCopy->run_->load(), 0);
+   ASSERT_EQ(channel.srv->getBIP150State(), BIP150State::SUCCESS);
+
+   //the map has the time of the setup
+   auto current = map.get();
+   EXPECT_NE(*current->find(1)->second.outKeyTimePoint_,
+      std::chrono::time_point<std::chrono::system_clock>{});
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Now actually execute all the tests
 ////////////////////////////////////////////////////////////////////////////////

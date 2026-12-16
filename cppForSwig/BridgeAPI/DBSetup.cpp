@@ -199,7 +199,11 @@ namespace {
    instance_t INVALID_INSTANCE = -1;
 
    std::vector<std::string_view> satoshiDirCandidates{
+#ifdef __APPLE__
+      "Library/Application Support/Bitcoin"sv
+#else
       ".bitcoin"sv
+#endif
    };
    std::vector<std::string_view> satoshiBinCandidates{
       "/usr/bin"sv,
@@ -809,9 +813,11 @@ AutomationContext::AutomationContext(
    const std::filesystem::path& satoshiDir,
    const std::filesystem::path& satoshiBin,
    const std::filesystem::path& dbDir,
-   bool automateNode, bool automateDb) :
+   bool automateNode, bool automateDb,
+   BdmInitMode dbInitMode, bool clearMempool) :
    satoshiDir_{satoshiDir}, satoshiBin_{satoshiBin}, dbDir_{dbDir},
-   automateNode_{automateNode}, automateDb_{automateDb}
+   automateNode_{automateNode}, automateDb_{automateDb},
+   dbInitMode_{dbInitMode}, clearMempool_{clearMempool}
 {}
 
 Network::port_t AutomationContext::getDbPort() const
@@ -846,6 +852,10 @@ void AutomationContext::automateSatoshi()
       if (satoshiDir_.stem() == "testnet3") {
          datadir = satoshiDir_.parent_path();
       }
+   } else if (Config::BitcoinSettings::getMode() == Config::NETWORK_MODE_REGTEST) {
+      if (satoshiDir_.stem() == "regtest") {
+         datadir = satoshiDir_.parent_path();
+      }
    }
 
    std::vector<std::string> args{
@@ -854,6 +864,8 @@ void AutomationContext::automateSatoshi()
    };
    if (Config::BitcoinSettings::getMode() == Config::NETWORK_MODE_TESTNET) {
       args.emplace_back("--testnet");
+   } else if (Config::BitcoinSettings::getMode() == Config::NETWORK_MODE_REGTEST) {
+      args.emplace_back("--regtest");
    }
    auto result = spawnProcess(satoshiBin_,
       {{"--datadir", datadir}},
@@ -971,6 +983,23 @@ void AutomationContext::automateDb()
 
       default:
          break;
+   }
+
+   switch (dbInitMode_)
+   {
+      case BdmInitMode::RESCAN:
+         args.emplace_back("--rescan");
+         break;
+
+      case BdmInitMode::REBUILD:
+         args.emplace_back("--rebuild");
+         break;
+
+      default:
+         break;
+   }
+   if (clearMempool_) {
+      args.emplace_back("--clear-mempool");
    }
 
    //envvars

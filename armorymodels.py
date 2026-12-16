@@ -22,7 +22,7 @@ from armoryengine.ArmoryUtils import enum, coin2str, binary_to_hex, \
    CPP_TXIN_SCRIPT_NAMES, ADDRBYTE, P2SHBYTE
 from armoryengine.UserAddressUtils import getDisplayStringForScriptImpl
 from armoryengine.Transaction import UnsignedTransaction, \
-   getTxInScriptType
+   getTxInScriptType, TxInExtractAddrStrIfAvail
 from armoryengine.MultiSigUtils import calcLockboxID
 from armoryengine.Timer import TimeThisFunction
 from armoryengine.BDM import TheBDM, BDM_BLOCKCHAIN_READY
@@ -294,7 +294,7 @@ class LedgerDispModelSimple(QtCore.QAbstractTableModel):
             else:
                tooltipStr = ''
                if isCB:
-                  tooltipStr = self.tr('%d/120 confirmations' & nConf)
+                  tooltipStr = self.tr('%d/120 confirmations' % nConf)
                   tooltipStr += ( self.tr('\n\nThis is a "generation" transaction from\n'
                                  'Bitcoin mining.  These transactions take\n'
                                  '120 confirmations (approximately one day)\n'

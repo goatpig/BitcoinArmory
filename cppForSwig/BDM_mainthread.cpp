@@ -60,6 +60,9 @@ bool BlockDataManagerThread::shutdown()
    if (pimpl->run) {
       pimpl->run = false;
       pimpl->bdm->shutdown();
+
+      //let the bdm thread exit before its db and builder are freed
+      join();
       pimpl->bdm->cleanup();
    }
 
@@ -100,7 +103,11 @@ void BlockDataManagerThread::run()
          if (Config::DBSettings::enableZC()) {
             auto purgeFuture = bdm->zeroConfCont()->pushNewBlockNotification(
                reorgState);
-            purgePacket = purgeFuture.get();
+            try {
+               purgePacket = purgeFuture.get();
+            } catch (const std::future_error&) {
+               //zc was shut down before the purge was queued
+            }
          }
 
          //notify bdvs
@@ -124,7 +131,7 @@ void BlockDataManagerThread::run()
       WAIT_ON_START_SIGNAL,
       SYNC_DB,
       ENABLE_ZC,
-      ERROR,
+      BDM_ERROR,
       //the db is ready in the states from here on
       BDM_READY,
       EXIT
@@ -144,7 +151,7 @@ void BlockDataManagerThread::run()
                bdm->openDatabase();
             } catch (const std::exception& e) {
                LOGERR << "error during bdm init: " << e.what();
-               bdmStep = Sequence::ERROR;
+               bdmStep = Sequence::BDM_ERROR;
                break;
             }
 
@@ -191,7 +198,7 @@ void BlockDataManagerThread::run()
                LOGINFO << "waiting on start signal from master";
                if (!bdm->waitOnStartSignal()) {
                   LOGINFO << "master signaled to shutdown";
-                  bdmStep = Sequence::ERROR;
+                  bdmStep = Sequence::BDM_ERROR;
                   break;
                } else {
                   LOGINFO << "master signaled to start operations";
@@ -216,7 +223,7 @@ void BlockDataManagerThread::run()
             if (!bdm->doInitialSyncOnLoad(pimpl->mode, loadProgress)) {
                //db init failed, exit
                LOGERR << "bdm failed to initialize";
-               bdmStep = Sequence::ERROR;
+               bdmStep = Sequence::BDM_ERROR;
             } else {
                bdmStep = Sequence::ENABLE_ZC;
             }
@@ -226,6 +233,9 @@ void BlockDataManagerThread::run()
          case Sequence::ENABLE_ZC:
          {
             if (Config::DBSettings::enableZC()) {
+               if (Config::DBSettings::clearMempool()) {
+                  LOGINFO << "clear mempool: on";
+               }
                bdm->enableZeroConf(Config::DBSettings::clearMempool());
             }
             pimpl->readyPromise.set_value(true);
@@ -281,7 +291,7 @@ void BlockDataManagerThread::run()
             break;
          }
 
-         case Sequence::ERROR:
+         case Sequence::BDM_ERROR:
          case Sequence::EXIT:
          {
             pimpl->run = false;

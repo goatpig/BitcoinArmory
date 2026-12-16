@@ -1605,7 +1605,10 @@ namespace BridgeTestUtils {
          }
       }
 
-      if (notifCount < 3) {
+      //the bridge notifies on the first derived address, then every 250ms
+      //and once more when done: only the first and the last are certain,
+      //a fast machine can extend the chain in less than 250ms
+      if (notifCount < 2) {
          throw std::runtime_error("too few notifs");
       }
       if (lastKnownCount != count) {
@@ -1888,7 +1891,8 @@ namespace BridgeTestUtils {
 
    int automateDb(std::shared_ptr<Bridge::CppBridge> bridge,
       const std::filesystem::path& satoshiDir,
-      const std::filesystem::path& dbDir)
+      const std::filesystem::path& dbDir,
+      BdmInitMode dbInitMode, bool clearMempool)
    {
       //setup automation context
       uint64_t refId = rand();
@@ -1901,6 +1905,22 @@ namespace BridgeTestUtils {
          autoDbReq.setSatoshiDir(satoshiDir.string());
          autoDbReq.setDbDir(dbDir.string());
          autoDbReq.setAutomateDb();
+         using DbInitMode =
+            Codec::Bridge::DbSetupRequest::AutomationContext::DbInitMode;
+         switch (dbInitMode)
+         {
+            case BdmInitMode::RESCAN:
+               autoDbReq.setDbInitMode(DbInitMode::RESCAN);
+               break;
+
+            case BdmInitMode::REBUILD:
+               autoDbReq.setDbInitMode(DbInitMode::REBUILD);
+               break;
+
+            default:
+               break;
+         }
+         autoDbReq.setClearMempool(clearMempool);
          auto rawReq = serializeCapnp(message);
          pushRequest(bridge, rawReq);
       }
@@ -1952,6 +1972,10 @@ namespace BridgeTestUtils {
             {
                auto notif = fromBridge.getNotification();
                switch (notif.which()) {
+                  case Codec::Bridge::Notification::NODE_STATUS:
+                     //pushed whenever the node status changes, ignore
+                     break;
+
                   case Codec::Bridge::Notification::SETUP_DONE:
                      gotSetupDone = true;
                      break;
@@ -2055,24 +2079,34 @@ namespace BridgeTestUtils {
       pushRequest(bridge, rawReq);
 
       //expecting setup done notif
-      auto reply = waitOnReply();
-      kj::ArrayPtr<const capnp::word> words(
-         reinterpret_cast<const capnp::word*>(reply->data.getPtr()),
-         reply->data.getSize() / sizeof(capnp::word));
-      capnp::FlatArrayMessageReader reader(words);
+      while (true) {
+         auto reply = waitOnReply();
+         kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(reply->data.getPtr()),
+            reply->data.getSize() / sizeof(capnp::word));
+         capnp::FlatArrayMessageReader reader(words);
 
-      auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
-      if (fromBridge.which() != Codec::Bridge::FromBridge::NOTIFICATION) {
-         return false;
-      }
+         auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
+         if (fromBridge.which() != Codec::Bridge::FromBridge::NOTIFICATION) {
+            return false;
+         }
 
-      auto notif = fromBridge.getNotification();
-      if (notif.which() != Codec::Bridge::Notification::REGISTER_DONE) {
-         std::cout << "expected register_done notif, instead got: " <<
-            (int)notif.which() << std::endl;
-         return false;
+         auto notif = fromBridge.getNotification();
+         switch (notif.which())
+         {
+            case Codec::Bridge::Notification::REGISTER_DONE:
+               return true;
+
+            case Codec::Bridge::Notification::NODE_STATUS:
+               //pushed whenever the node status changes, ignore
+               break;
+
+            default:
+               std::cout << "expected register_done notif, instead got: " <<
+                  (int)notif.which() << std::endl;
+               return false;
+         }
       }
-      return true;
    }
 
    bool registerWallet(std::shared_ptr<Bridge::CppBridge> bridge,
@@ -2123,6 +2157,7 @@ namespace BridgeTestUtils {
             }
 
             case Codec::Bridge::Notification::SCAN_PROGRESS:
+            case Codec::Bridge::Notification::NODE_STATUS:
                break;
 
             default:

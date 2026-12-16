@@ -484,6 +484,41 @@ TEST_F(BinaryDataTest, IndexOp)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BinaryDataTest, SliceBounds)
+{
+   BinaryData bd = READHEX("00010203");
+   BinaryDataRef bdr = bd.getRef();
+   SecureBinaryData sbd(bd.getRef());
+
+   //in range
+   EXPECT_EQ(bd.getSliceRef(1, 3), READHEX("010203"));
+   EXPECT_EQ(bd.getSliceCopy(-2, 2), READHEX("0203"));
+   EXPECT_EQ(bdr.getSliceRef(-4, 4), bd);
+   EXPECT_EQ(bdr.getSliceCopy(1, 2), READHEX("0102"));
+   EXPECT_EQ(sbd.getSliceCopy(3, 1), READHEX("03"));
+   EXPECT_EQ(bd.getSliceRef(4, 0).getSize(), 0U);
+
+   //a length that wraps start + length around
+   auto huge = SIZE_MAX;
+   EXPECT_TRUE(bd.getSliceRef(1, huge).empty());
+   EXPECT_TRUE(bd.getSliceCopy(1, huge).empty());
+   EXPECT_TRUE(bdr.getSliceRef(1, huge).empty());
+   EXPECT_TRUE(bdr.getSliceCopy(1, huge).empty());
+   EXPECT_THROW(sbd.getSliceCopy(1, huge), std::runtime_error);
+
+   //a negative start before the beginning
+   EXPECT_TRUE(bd.getSliceRef(-5, 1).empty());
+   EXPECT_TRUE(bd.getSliceCopy(-5, 1).empty());
+   EXPECT_TRUE(bdr.getSliceRef(-5, 1).empty());
+   EXPECT_TRUE(bdr.getSliceCopy(-5, 1).empty());
+
+   //past the end
+   EXPECT_TRUE(bd.getSliceRef(3, 2).empty());
+   EXPECT_TRUE(bdr.getSliceCopy(5, 0).empty());
+   EXPECT_THROW(sbd.getSliceCopy(5, 0), std::runtime_error);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BinaryDataTest, StartsEndsWith)
 {
    BinaryData a = READHEX("abcd");
@@ -4052,27 +4087,65 @@ protected:
    {}
 };
 
+namespace {
+   //salt of the known answer vectors: 0x00..0x1f
+   SecureBinaryData katSalt()
+   {
+      SecureBinaryData salt(32);
+      for (unsigned i=0; i<32; i++) {
+         salt.getPtr()[i] = (uint8_t)i;
+      }
+      return salt;
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(KdfTests, Romix_KnownAnswer)
+{
+   /*
+   Vectors computed by an independent implementation of KdfRomix (python
+   hashlib), salt 0x00..0x1f, key "0123456789AB". The output depends on
+   every lookup, so this proves the whole table is built and walked, and
+   that iterations chain. Like KdfRomix, the vectors read the lookup index
+   as a little-endian uint32.
+   */
+   auto key = SecureBinaryData::fromString("0123456789AB");
+   auto salt = katSalt();
+
+   EXPECT_EQ(Wallets::Encryption::KeyDerivationFunction_Romix(
+      1, 1024, salt).deriveKey(key).toHexStr(),
+      "7eb513cb5451770e1da8b40b2785ad085920b8a3455ba59d44521700edf7c7e1");
+   EXPECT_EQ(Wallets::Encryption::KeyDerivationFunction_Romix(
+      2, 1024 * 1024, salt).deriveKey(key).toHexStr(),
+      "cd9c785dc9c6617b3cf6bd73e59c98d1e1bda9373fb14398a80cc0632d839c67");
+   EXPECT_EQ(Wallets::Encryption::KeyDerivationFunction_Romix(
+      1, 8 * 1024 * 1024, salt).deriveKey(key).toHexStr(),
+      "d320f66e4300802b0904cffb67404edfa073ec5d8f7123086c4adc05772a5eac");
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(KdfTests, Romix_TargetTime)
 {
-   auto targetUnlock = 2000ms;
+   const auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
+
+   //0 iterations Romix params is an infraction
+   EXPECT_THROW(Wallets::Encryption::KdfRomix::deriveKey(
+      { 1024, 0, Cryptography::PRNG::fortuna.generateRandom(32) }, keyToDerive),
+      std::runtime_error);
+
+   //memReq < DEFAULT_KDF_START_MEMORY_B is an infraction
+   EXPECT_THROW(Wallets::Encryption::KdfRomix::deriveKey(
+      { 1023, 10, Cryptography::PRNG::fortuna.generateRandom(32) }, keyToDerive),
+      std::runtime_error);
 
    //create a KDF object
+   auto targetUnlock = 2000ms;
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom(targetUnlock, 0);
    EXPECT_GE(kdfRom.memTarget(), 8092);
 
-   //derive key with it, check it takes over 2sec
-   auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
-   {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = chrono::duration_cast<chrono::milliseconds>(end - start);
-      EXPECT_GE(diff.count(), targetUnlock.count());
-      EXPECT_LE(diff.count(), targetUnlock.count() + 1000);
-   }
+   //derive key with it, check it meets the 2sec target
+   auto derivedKey = TestUtils::checkKdfTarget(
+      kdfRom, targetUnlock, keyToDerive);
    kdfRom.prettyPrint();
 
    //deser kdf object into a copy, check it load correctly
@@ -4083,17 +4156,8 @@ TEST_F(KdfTests, Romix_TargetTime)
    ASSERT_NE(kdfRom2, nullptr);
    EXPECT_TRUE(kdfRom.isSame(kdfRom2.get()));
 
-   //derive key with kdf copy, check it takes over 2sec
-   {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom2->deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = chrono::duration_cast<chrono::milliseconds>(end - start);
-      EXPECT_GE(diff.count(), targetUnlock.count());
-      EXPECT_LE(diff.count(), targetUnlock.count() + 1000);
-   }
+   //the copy has the same iterations, memory and salt (isSame), so it
+   //derives the same key at the same cost: no need to time it again
    kdfRom2->prettyPrint();
 
    //create kdf with same params but its own salt
@@ -4103,16 +4167,12 @@ TEST_F(KdfTests, Romix_TargetTime)
       Cryptography::PRNG::generateRandomStrong(32)
    );
 
-   //derive key with 3rd kdf, check it takes over 2sec
+   //derive key with 3rd kdf: same cost by construction, but the salt
+   //has to change the key
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom3.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = chrono::duration_cast<chrono::milliseconds>(end - start);
-      EXPECT_GE(diff.count(), targetUnlock.count());
-      EXPECT_LE(diff.count(), targetUnlock.count() + 1000);
+      auto derivedKey3 = kdfRom3.deriveKey(keyToDerive);
+      EXPECT_NE(derivedKey3, keyToDerive);
+      EXPECT_NE(derivedKey3, derivedKey);
    }
    kdfRom3.prettyPrint();
 }
@@ -4120,63 +4180,49 @@ TEST_F(KdfTests, Romix_TargetTime)
 ////////
 TEST_F(KdfTests, Romix_TargetMemory)
 {
-   //128MB target, no time target
+   //128MB target, no time target: a single pass over 128MB
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom(0ms, 128);
    EXPECT_EQ(kdfRom.memTarget(), 128 * 1024 * 1024);
+   EXPECT_EQ(kdfRom.iterations(), 1U);
 
+   //no time target to hold it to: prove the whole 128MB table is used with
+   //a known answer for these params (see Romix_KnownAnswer)
    auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 2000ms) << diff.count();
+      Wallets::Encryption::KeyDerivationFunction_Romix kat(
+         1, 128 * 1024 * 1024, katSalt());
+      EXPECT_TRUE(kdfRom.isSimilar(&kat));
+      EXPECT_EQ(kat.deriveKey(keyToDerive).toHexStr(),
+         "5ce28a39168e7ac075a8222f73fa9b4d1db6a8d1a201ee7a89d04d1bde772d19");
    }
 
    //4MB target and 2000ms target
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom2(2000ms, 4);
    EXPECT_GE(kdfRom2.memTarget(), 4 * 1024 * 1024);
-
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom2.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 2000ms) << diff.count();
-      EXPECT_LE(diff, 3000ms) << diff.count();
+      SCOPED_TRACE("4MB floor");
+      TestUtils::checkKdfTarget(kdfRom2, 2000ms, keyToDerive);
    }
 
    //16MB target and 2000ms target
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom3(2000ms, 16);
    EXPECT_GE(kdfRom3.memTarget(), 16 * 1024 * 1024);
-
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom3.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 2000ms) << diff.count();
-      EXPECT_LE(diff, 4000ms) << diff.count();
+      SCOPED_TRACE("16MB floor");
+      TestUtils::checkKdfTarget(kdfRom3, 2000ms, keyToDerive);
    }
 
-   //512MB target, no time target
+   //512MB target, no time target: capped at 256MB, a single pass
    Wallets::Encryption::KeyDerivationFunction_Romix kdfRom4(0ms, 512);
    EXPECT_EQ(kdfRom4.memTarget(), 256 * 1024 * 1024);
+   EXPECT_EQ(kdfRom4.iterations(), 1U);
 
    {
-      auto start = chrono::system_clock::now();
-      auto derivedKey = kdfRom4.deriveKey(keyToDerive);
-      auto end = chrono::system_clock::now();
-
-      EXPECT_NE(derivedKey, keyToDerive);
-      auto diff = end - start;
-      EXPECT_GE(diff, 4000ms) << diff.count();
+      Wallets::Encryption::KeyDerivationFunction_Romix kat(
+         1, 256 * 1024 * 1024, katSalt());
+      EXPECT_TRUE(kdfRom4.isSimilar(&kat));
+      EXPECT_EQ(kat.deriveKey(keyToDerive).toHexStr(),
+         "f38ca1c7230be0e0ae39f30ad6235abf291956bc48f828127681bf3e40ae8834");
    }
 }
 
@@ -4581,6 +4627,43 @@ TEST_F(RpcClientTests, WaitOnChainSync_NodeStillLoading)
       EXPECT_EQ(method, "getblockcount");
    }
 }
+
+////////////////////////////////////////////////////////////////////////////////
+TEST(ConfigTests, DefaultPaths_UnderHome)
+{
+   /*
+   Without --datadir and --satoshi-datadir, the Armory datadir and the
+   blocks folder are the platform's default folders under HOME
+   */
+   std::string home;
+   auto homePtr = std::getenv("HOME");
+   ASSERT_NE(homePtr, nullptr);
+   home = homePtr;
+
+   auto fakeHome = std::filesystem::absolute("./fakehome_defaultpaths");
+   FileUtils::removeDirectory(fakeHome);
+   std::filesystem::create_directory(fakeHome);
+   setenv("HOME", fakeHome.string().c_str(), 1);
+
+   Armory::Config::reset();
+   Armory::Config::parseArgs({"--offline"},
+      Armory::Config::ProcessType::DB);
+
+#ifdef __APPLE__
+   auto armoryDir = fakeHome / "Library/Application Support/Armory";
+   auto blocksDir = fakeHome / "Library/Application Support/Bitcoin/blocks";
+#else
+   auto armoryDir = fakeHome / ".armory";
+   auto blocksDir = fakeHome / ".bitcoin/blocks";
+#endif
+   EXPECT_EQ(Armory::Config::getDataDir(), armoryDir);
+   EXPECT_TRUE(std::filesystem::is_directory(armoryDir));
+   EXPECT_EQ(Armory::Config::Pathing::blkFilePath(), blocksDir);
+
+   Armory::Config::reset();
+   setenv("HOME", home.c_str(), 1);
+   FileUtils::removeDirectory(fakeHome);
+}
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -4773,6 +4856,26 @@ TEST(FileCopyTests, XorPartialChunk)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(ConfigTests, DefaultBlockPath_Regtest)
+{
+   std::filesystem::path datadir{"./fakehomedir_regtest"};
+   FileUtils::removeDirectory(datadir);
+   std::filesystem::create_directory(datadir);
+   Armory::Config::reset();
+   Armory::Config::parseArgs({
+      "--datadir=./fakehomedir_regtest", "--regtest", "--offline"},
+      Armory::Config::ProcessType::DB);
+
+   //only the last two components: the rest is platform specific (#862)
+   const auto& blkPath = Armory::Config::Pathing::blkFilePath();
+   EXPECT_EQ(blkPath.filename(), "blocks");
+   EXPECT_EQ(blkPath.parent_path().filename(), "regtest");
+
+   Armory::Config::reset();
+   FileUtils::removeDirectory(datadir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 class WebSocketMessageTests : public ::testing::Test
@@ -4944,6 +5047,54 @@ TEST_F(WebSocketMessageTests, FragmentedMessage_IdOutOfRange)
 
    ASSERT_FALSE(msg.isReady());
    EXPECT_EQ(msg.getReader(), nullptr);
+   EXPECT_TRUE(msg.cannotComplete());
+}
+
+////
+TEST_F(WebSocketMessageTests, CannotComplete)
+{
+   auto body = TestUtils::zeroedBytes(8);
+   using PT = ArmoryAEAD::BIP151_PayloadType;
+   auto parse = [](Network::WebSocketMessagePartial& msg, BinaryData packet) {
+      return msg.parsePacket(packet);
+   };
+
+   //a well formed message can always complete
+   {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, 2, PT::FragmentHeader, body.getRef())));
+      EXPECT_FALSE(msg.cannotComplete());
+      ASSERT_TRUE(parse(msg, makePacket(10, 1, PT::FragmentPacket, body.getRef())));
+      EXPECT_TRUE(msg.isReady());
+      EXPECT_FALSE(msg.cannotComplete());
+   }
+
+   //a count of 0, and counts past what 16 bit ids can reach
+   for (uint32_t count : {0U, (uint32_t)UINT16_MAX + 2, UINT32_MAX}) {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, count, PT::FirstSegment, body.getRef())));
+      EXPECT_TRUE(msg.cannotComplete()) << "count: " << count;
+   }
+
+   //a segment past the count, sent before the first segment: it can't be
+   //told until the count is known
+   {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, 5, PT::Segment, body.getRef())));
+      EXPECT_FALSE(msg.cannotComplete());
+      ASSERT_TRUE(parse(msg, makePacket(10, 2, PT::FirstSegment, body.getRef())));
+      EXPECT_TRUE(msg.cannotComplete());
+   }
+
+   //a packet id can only come once, first packets included
+   for (auto types : {std::make_pair(PT::FragmentHeader, PT::FragmentPacket),
+      std::make_pair(PT::FirstSegment, PT::Segment)}) {
+      Network::WebSocketMessagePartial msg;
+      ASSERT_TRUE(parse(msg, makePacket(10, 3, types.first, body.getRef())));
+      EXPECT_FALSE(parse(msg, makePacket(10, 3, types.first, body.getRef())));
+      ASSERT_TRUE(parse(msg, makePacket(10, 1, types.second, body.getRef())));
+      EXPECT_FALSE(parse(msg, makePacket(10, 1, types.second, body.getRef())));
+   }
 }
 
 ////
@@ -4982,7 +5133,8 @@ protected:
       Config::parseArgs({
          "--datadir=./fakehomedir",
          "--dbdir=./ldbtestdir",
-         "--db-type=DB_BARE"
+         "--db-type=DB_BARE",
+         "--offline"
          }, Config::ProcessType::DB);
       iface_ = new LMDBBlockDatabase{ldbdir_};
       iface_->openDatabases();

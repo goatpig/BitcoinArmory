@@ -15,6 +15,7 @@
 #include <Wallets/AuthorizedPeers.h>
 #include <Ledgers/LedgerEntry.h>
 #include <Network/WebSocketMessage.h>
+#include <Network/LWSContext.h>
 #include "BDM_Server.h"
 
 using namespace Armory;
@@ -366,7 +367,7 @@ void WebSocketServer::start(std::shared_ptr<Clients> clients)
    cleaned up one.
    */
    std::unique_lock<std::mutex> lock(mu_);
-   lws_context_destroy(instance->contextPtr_);
+   Network::destroyLwsContext(instance->contextPtr_);
    delete instance;
    masterPubkey_.clear();
    LOGWARN << "WS server shutdown sequence has completed";
@@ -423,7 +424,7 @@ void WebSocketServer::webSocketService(int port)
    //info.ip_limit_ah = 24; /* for testing */
    //info.ip_limit_wsi = 105; /* for testing */
 
-   contextPtr_ = lws_create_context(&info);
+   contextPtr_ = Network::createLwsContext(info, logCx_);
    if (contextPtr_ == nullptr) {
       throw LWS_Error("failed to create LWS context");
    }
@@ -583,7 +584,7 @@ void WebSocketServer::prepareWriteThread()
             needs_rekey = true;
          } else {
             auto time_sec = std::chrono::duration_cast<std::chrono::seconds>(
-               rightnow - statePtr->outKeyTimePoint_);
+               rightnow - *statePtr->outKeyTimePoint_);
             if (time_sec.count() >= AEAD_REKEY_INTVERVAL_SECONDS) {
                needs_rekey = true;
             }
@@ -608,7 +609,7 @@ void WebSocketServer::prepareWriteThread()
             statePtr->bip151Connection_->rekeyOuterSession();
 
             //set outkey timepoint to rightnow
-            statePtr->outKeyTimePoint_ = rightnow;
+            *statePtr->outKeyTimePoint_ = rightnow;
          }
       }
 
@@ -763,6 +764,10 @@ ClientConnection::ClientConnection(struct lws *wsi, uint64_t id,
 
    run_ = std::make_shared<std::atomic<int>>();
    run_->store(0, std::memory_order_relaxed);
+
+   readLeftOverData_ = std::make_shared<BinaryData>();
+   outKeyTimePoint_ = std::make_shared<
+      std::chrono::time_point<std::chrono::system_clock>>();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -783,17 +788,17 @@ void ClientConnection::processReadQueue(
          continue;
       }
 
-      if (!readLeftOverData_.empty()) {
-         readLeftOverData_.append(packetData);
-         packetData = std::move(readLeftOverData_);
-         readLeftOverData_.clear();
+      if (!readLeftOverData_->empty()) {
+         readLeftOverData_->append(packetData);
+         packetData = std::move(*readLeftOverData_);
+         readLeftOverData_->clear();
       }
 
       if (bip151Connection_->connectionComplete()) {
          if (packetData.getSize() < POLY1305MACLEN + 4) {
             //append to the leftover data until we have a packet that's at least
             //as large as the MAC length + the encrypted packet size
-            readLeftOverData_ = std::move(packetData);
+            *readLeftOverData_ = std::move(packetData);
             continue;
          }
 
@@ -825,7 +830,7 @@ void ClientConnection::processReadQueue(
                to the previous left over until we have enough data to decrypt for the
                advertized packet size.
                */
-               readLeftOverData_ = std::move(packetData);
+               *readLeftOverData_ = std::move(packetData);
                continue;
             }
 
@@ -930,7 +935,7 @@ void ClientConnection::processAEADHandshake(
 
          case ArmoryAEAD::HandshakeState::Completed:
          {
-            outKeyTimePoint_ = std::chrono::system_clock::now();
+            *outKeyTimePoint_ = std::chrono::system_clock::now();
             return true;
          }
 

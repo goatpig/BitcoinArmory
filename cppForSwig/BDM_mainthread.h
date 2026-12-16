@@ -17,6 +17,7 @@
 #include <string>
 #include <memory>
 #include <thread>
+#include <atomic>
 #include <future>
 #include "bdmenums.h"
 
@@ -30,7 +31,7 @@ private:
    {
       std::shared_ptr<BlockDataManager> bdm;
       BdmInitMode mode = BdmInitMode::RESUME;
-      volatile bool run = false;
+      std::atomic<bool> run{false};
       bool failure = false;
       std::thread tID;
       std::promise<bool> readyPromise;

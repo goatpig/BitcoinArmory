@@ -133,7 +133,7 @@ SecureBinaryData SecureBinaryData::copy() const
 SecureBinaryData SecureBinaryData::getSliceCopy(
    size_t start, size_t nchar) const
 {
-   if (start + nchar > getSize()) {
+   if (start > getSize() || nchar > getSize() - start) {
       throw std::runtime_error("sbd slicecopy overflow");
    }
    return SecureBinaryData{getPtr() + start, nchar};

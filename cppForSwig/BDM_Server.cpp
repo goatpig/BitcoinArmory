@@ -64,6 +64,12 @@ namespace {
       using std::runtime_error::runtime_error;
    };
 
+   class OutOfOrderPayload : public std::runtime_error
+   {
+   public:
+      using std::runtime_error::runtime_error;
+   };
+
    struct DecodedRequest
    {
       std::unique_ptr<capnp::MessageReader> reader;
@@ -726,8 +732,14 @@ namespace {
 // BDV_Payload
 BDV_Payload::BDV_Payload(BinaryData packet, BdvPtr bdv,
    Types::BdvId id, const BinaryDataRef& key) :
-   messageId_{readMessageId(packet)}, packetData_(std::move(packet)),
+   messageId_{readMessageId(packet)}, isFlag_{false},
+   packetData_(std::move(packet)),
    bdvPtr_(bdv), bdvID_(id), pubkey_(key)
+{}
+
+BDV_Payload::BDV_Payload(uint32_t msgId, BdvPtr bdv,
+   Types::BdvId id, const BinaryDataRef& key) :
+   messageId_{msgId}, isFlag_{true}, bdvPtr_(bdv), bdvID_(id), pubkey_(key)
 {}
 
 uint32_t BDV_Payload::getMessageID() const
@@ -738,6 +750,11 @@ uint32_t BDV_Payload::getMessageID() const
 uint64_t BDV_Payload::getBdvID() const
 {
    return bdvID_;
+}
+
+bool BDV_Payload::isFlag() const
+{
+   return isFlag_;
 }
 
 ////
@@ -1268,7 +1285,7 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
    }
 
    auto msgId = payload->getMessageID();
-   if (msgId != UINT32_MAX) {
+   if (msgId != UINT32_MAX && !payload->getData().empty()) {
       //get the PartialMessage object for this id
       auto msgIter = messageMap_.find(msgId);
       if (msgIter == messageMap_.end()) {
@@ -1280,16 +1297,17 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
 
       //try to reconstruct the message
       auto payloadData = payload->moveData();
-      auto parsed = msgRef.parsePacket(payloadData);
-      if (!parsed) {
-         //failed to reconstruct from this packet, this
-         //shouldn't happen anymore
-         LOGWARN << "failed to parse payload, reinjecting. " <<
-            "!This shouldn't happen anymore!";
-         return {};
+      /*
+      A message that can never get ready would sit in the map and hold
+      back every later message of this client: treat it as a request
+      that does not decode, which drops the client.
+      */
+      if (!msgRef.parsePacket(payloadData)) {
+         throw UndecodableRequest("packet does not parse");
       }
-
-      //some verbose, this can be removed later
+      if (msgRef.cannotComplete()) {
+         throw UndecodableRequest("message can never be complete");
+      }
       if (!msgIter->second.isReady()) {
          return {};
       }
@@ -1298,6 +1316,14 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
    //ensure we process messages in order
    auto msgIter = messageMap_.begin();
    if (msgIter == messageMap_.end() || msgIter->first != msgId) {
+      if (payload->isFlag()) {
+         //a payload with only a msgId is a flag payload, meant toto wake up
+         //the process queue. The msgId SHOULD match the payload id of the
+         //first entry in the map, otherwise it's an infraction.
+         throw OutOfOrderPayload(std::format(
+            "expected payload {} to be ready, got {} instead",
+            msgId, msgIter == messageMap_.end() ? UINT32_MAX : msgIter->first));
+      }
       return {};
    }
 
@@ -1311,10 +1337,18 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
 
    //clean up from message map
    messageMap_.erase(msgIter);
-
-   //track last valid id and return
-   lastValidMessageId_ = msgId;
    return msgObj;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+uint32_t BdvClient::nextReadyMessageId() const
+{
+   //preparePayload only hands out the first message in the map
+   auto msgIter = messageMap_.begin();
+   if (msgIter == messageMap_.end() || !msgIter->second.isReady()) {
+      return UINT32_MAX;
+   }
+   return msgIter->first;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1741,7 +1775,7 @@ void Clients::messageParserThread()
          //Failed to grab lock, there's already a thread processing a payload
          //for this bdv. Insert the payload back into the queue. Another
          //thread will eventually pick it up and successfully grab the lock
-         payloadQueue_.push_back(std::move(payloadPtr));
+         queuePayload(payloadPtr);
          continue;
       }
 
@@ -1765,6 +1799,12 @@ void Clients::messageParserThread()
             "dropping client {:x}, request does not decode: {}",
             payloadPtr->getBdvID(), e.what());
          dropClient = true;
+      } catch (const OutOfOrderPayload& e) {
+         LOGWARN << std::format(
+            "payload ordering snafu ({}), client {:x} will be dropped",
+            e.what(), payloadPtr->getBdvID()
+         );
+         dropClient = true;
       } catch (const std::exception& e) {
          //a malformed request should fail on its own, not end this thread
          LOGWARN << "failed to process command with error: " << e.what();
@@ -1773,9 +1813,8 @@ void Clients::messageParserThread()
 
       //check if the map has the next message
       {
-         auto iter = bdvPtr->messageMap_.find(bdvPtr->lastValidMessageId_ + 1);
-         if (!dropClient &&
-            iter != bdvPtr->messageMap_.end() && iter->second.isReady()) {
+         auto nextId = bdvPtr->nextReadyMessageId();
+         if (!dropClient && nextId != UINT32_MAX) {
             /*
             We have the next message and it is ready, push a packet
             with no data on the queue to assign this bdv a new processing
@@ -1787,9 +1826,9 @@ void Clients::messageParserThread()
             of its message queue depth.
             */
             auto flagPacket = std::make_shared<BDV_Payload>(
-               BinaryData{}, bdvPtr, payloadPtr->getBdvID(),
+               nextId, bdvPtr, payloadPtr->getBdvID(),
                payloadPtr->getPubkey());
-            payloadQueue_.push_back(std::move(flagPacket));
+            queuePayload(flagPacket);
          }
       }
       //release the locks

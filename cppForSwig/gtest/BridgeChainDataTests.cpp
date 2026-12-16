@@ -210,6 +210,25 @@ protected:
       return func(reader.getRoot<Codec::Bridge::FromBridge>());
    }
 
+   void waitOnBdvDropped()
+   {
+      //skips the notifications that come before it
+      while (true) {
+         auto msg = waitOnReplyFor(10s);
+         ASSERT_NE(msg, nullptr) << "no BDV_DROPPED notification";
+         bool dropped = readFromBridge(msg,
+            [](Codec::Bridge::FromBridge::Reader fromBridge) {
+               return fromBridge.which() ==
+                     Codec::Bridge::FromBridge::NOTIFICATION &&
+                  fromBridge.getNotification().which() ==
+                     Codec::Bridge::Notification::BDV_DROPPED;
+            });
+         if (dropped) {
+            return;
+         }
+      }
+   }
+
    void waitOnDisconnected()
    {
       //skips the notifications that come before it
@@ -464,6 +483,22 @@ protected:
       request.setId(csId);
       auto feeReq = request.initGetFeeForMaxVal();
       feeReq.setFeeByte(feeByte);
+      pushRequest(bridge_, serializeCapnp(message));
+      return waitOnReplyStatus(refId);
+   }
+
+   std::pair<bool, std::string> selectUtxosStatus(
+      const std::string& csId, float feeByte)
+   {
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      uint64_t refId = rand();
+      toBridge.setReferenceId(refId);
+      auto request = toBridge.initCoinSelection();
+      request.setId(csId);
+      auto selectReq = request.initSelectUtxos();
+      selectReq.setFlags(0);
+      selectReq.setFeeByte(feeByte);
       pushRequest(bridge_, serializeCapnp(message));
       return waitOnReplyStatus(refId);
    }
@@ -1337,8 +1372,8 @@ TEST_F(BridgeChainDataTests, TxIOCachePurge_DropBDV)
    }
    ninja.stopPayloadCapture();
 
-   //the bridge will drop the bdv connection in consequence
-   ASSERT_NO_FATAL_FAILURE(waitOnDisconnected());
+   //the bridge will drop the bdv connection in consequence, and say so
+   ASSERT_NO_FATAL_FAILURE(waitOnBdvDropped());
 
    /* check the cache was purged in the process */
 
@@ -4215,6 +4250,31 @@ TEST_F(BridgeChainDataTests, getUTXOs)
    ASSERT_EQ(utxo.getTxOutIndex(), 1);
    ASSERT_EQ(utxo.getAmount(), 5 * COIN);
    ASSERT_EQ(utxo.getTxHash(), TestChain::hash35);
+}
+
+TEST_F(BridgeChainDataTests, CoinSelection_SelectUtxosFails)
+{
+   loadWallets({walletId_BCDE_});
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4" }, blk0dat_);
+   ASSERT_NO_FATAL_FAILURE(goOnlineAt(4));
+
+   auto csId = getNewCoinSelector(bridge_, walletId_BCDE_, accountId_BCDE_, 4);
+   ASSERT_FALSE(csId.empty());
+   auto addr = BtcUtils::scrAddrToSegWitAddress(
+      READHEX("5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"));
+
+   //a spend the wallet covers
+   ASSERT_TRUE(setNewCsRecipient(bridge_, csId, 0, addr, COIN));
+   auto selectStatus = selectUtxosStatus(csId, 1.0f);
+   ASSERT_TRUE(selectStatus.first) << selectStatus.second;
+
+   /* test starts here */
+
+   //more than the wallet has: the selection fails and the reply says so
+   ASSERT_TRUE(setNewCsRecipient(bridge_, csId, 0, addr, 21000000 * COIN));
+   selectStatus = selectUtxosStatus(csId, 1.0f);
+   EXPECT_FALSE(selectStatus.first);
+   EXPECT_EQ(selectStatus.second, "Invalid spend value");
 }
 
 ////////////////////////////////////////////////////////////////////////////////

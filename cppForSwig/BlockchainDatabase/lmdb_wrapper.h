@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <list>
 #include <vector>
 #include <functional>
@@ -185,7 +186,7 @@ class LMDBBlockDatabase
 {
 private:
    const std::filesystem::path dbDir_;
-   bool     dbIsOpen_;
+   std::atomic<bool> dbIsOpen_{false};
    uint32_t ldbBlockSize_;
 
    using DBPtr = std::shared_ptr<DatabaseContainer>;

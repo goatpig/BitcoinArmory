@@ -187,6 +187,7 @@ namespace Armory
          void reset(void);
          bool parsePacket(BinaryData&);
          bool isReady(void) const;
+         bool cannotComplete(void) const;
          std::unique_ptr<CapnpReader> getReader(void) const;
          BinaryDataRef getSingleBinaryMessage(void) const;
          bool isSegmented(void) const;
