@@ -811,9 +811,14 @@ void ClearTextSeed_BIP39::setupRootNode() const
          //clear libbtc/trezor bip39 mnemonic buffer
          mnemonic_clear();
 
-         //convert raw entropy to mnemonic phrase
+         //convert raw entropy to mnemonic phrase, null when the entropy
+         //length isn't one BIP39 takes
          auto mnemonicPtr = mnemonic_from_data(
             rawEntropy_.getPtr(), rawEntropy_.getSize());
+         if (mnemonicPtr == nullptr) {
+            throw std::runtime_error("[ClearTextSeed_BIP39::setupRootNode]"
+               " invalid entropy length for a BIP39 mnemonic");
+         }
 
          //convert mnemonic phrase to seed
          SecureBinaryData seed64(64);
