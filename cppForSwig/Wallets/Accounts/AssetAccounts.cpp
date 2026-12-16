@@ -294,6 +294,7 @@ std::shared_ptr<AssetAccountData> AssetAccount::loadFromDisk(
 
          //check key isnt prefix
          if (key_bdr == assetDbKey) {
+            dbIter->advance();
             continue;
          }
 
