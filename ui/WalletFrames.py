@@ -1088,7 +1088,7 @@ class WalletBackupFrame(ArmoryFrame):
 
       #wipe the passphrase after 20sec
       def cleanPassphrase():
-         self.passhrase = None
+         self.passphrase = None
       TheSignalExecution.callLater(20, cleanPassphrase)
 
    def clickedDoIt(self):
