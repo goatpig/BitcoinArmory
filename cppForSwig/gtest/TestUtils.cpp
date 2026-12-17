@@ -259,7 +259,7 @@ namespace TestUtils
       blkfile.close();
 
       BinaryRefReader brr((uint8_t*)&vec[0], size);
-      StoredHeader sbh;
+      StoredHeader sbh{Types::INVALID_BLOCK_ID};
       sbh.unserializeFullBlock(brr, true);
       return sbh.getSerializedTx(id);
    }

@@ -59,21 +59,21 @@ struct TxOutData
 class StoredHeader
 {
 private:
-   uint32_t numTx_ = UINT32_MAX;
+   size_t   numBytes_      = UINT32_MAX;
+   uint32_t numTx_         = UINT32_MAX;
+   bool     merkleValid_   = true;
 
    BinaryData rawHeader_;
    Armory::Hash32 thisHash_;
    std::vector<Tx> txs_;
 
 public:
-   size_t                  offset = SIZE_MAX;
-   size_t                  numBytes = UINT32_MAX;
-   Armory::Types::BlockId  uniqueID = Armory::Types::INVALID_BLOCK_ID;
-   uint16_t                fileID;
-   bool                    merkleValid = true;
+   const Armory::Types::BlockId uniqueID;
+   size_t offset = SIZE_MAX;
+   uint16_t fileID;
 
 public:
-   StoredHeader(void);
+   StoredHeader(Armory::Types::BlockId);
 
    bool isValid(void) const;
    bool hasFullBlock(void) const;
@@ -82,6 +82,7 @@ public:
    void unserializeHeader(BinaryRefReader, bool = false);
    void unserializeFullBlock(BinaryRefReader, bool = false);
 
+   size_t getBlockSize(void) const;
    const Armory::Hash32& getThisHash(void) const;
    const Tx& getTx(Armory::Types::TxId) const;
    const BinaryData& getSerializedTx(Armory::Types::TxId) const;

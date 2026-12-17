@@ -2108,8 +2108,7 @@ TEST_F(BlockUtilsBare, DISABLED_PPrintTestChain)
       { TestChain::lb1ScrAddr, "lb1" },
       { TestChain::lb1ScrAddrP2SH, "lb1P2SH" },
       { TestChain::lb2ScrAddr, "lb2" },
-      { TestChain::lb2ScrAddrP2SH, "lb2P2SH" },
-
+      { TestChain::lb2ScrAddrP2SH, "lb2P2SH" }
    };
 
    struct IdAndAmounts
@@ -2120,9 +2119,11 @@ TEST_F(BlockUtilsBare, DISABLED_PPrintTestChain)
    std::map<Types::TxHash, IdAndAmounts> knownTxHashes;
    for (const auto& blockId : blockIds) {
       auto headerPtr = blockchain->getHeaderByHeight(blockId.first);
-      StoredHeader block;
-      ASSERT_TRUE(bd->getStoredHeader(block, headerPtr, true));
+      auto block = bd->getStoredHeader(headerPtr, true);
+      ASSERT_TRUE(block.isValid());
+      block.pprintFullBlock(3);
 
+      /*
       //header
       std::string hgtx = std::to_string(blockId.first) + "|" + std::to_string(blockId.second);
       std::cout << "Block #" << hgtx << ", " << headerPtr->thisHash.toHexStr() << std::endl;
@@ -2191,6 +2192,7 @@ TEST_F(BlockUtilsBare, DISABLED_PPrintTestChain)
          knownTxHashes.emplace(tx.getThisHash(),
             IdAndAmounts{txId, txAmounts});
       }
+      */
 
       std::cout << std::endl;
    }

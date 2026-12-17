@@ -2678,7 +2678,7 @@ protected:
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(StoredBlockObjTest, StoredObjNoInit)
 {
-   StoredHeader sbh;
+   StoredHeader sbh{Types::INVALID_BLOCK_ID};
    EXPECT_FALSE(sbh.isValid());
    EXPECT_FALSE(sbh.hasFullBlock());
    EXPECT_EQ(sbh.getNumTx(), UINT32_MAX);
@@ -2891,65 +2891,70 @@ TEST_F(StoredBlockObjTest, ReadBlkKeyData)
 TEST_F(StoredBlockObjTest, StoredHeader)
 {
    //deser header from raw header, should fail
-   StoredHeader sbh1;
+   StoredHeader sbh1{Types::INVALID_BLOCK_ID};
    sbh1.unserializeHeader(rawHead);
 
    EXPECT_FALSE(sbh1.isValid());
    EXPECT_FALSE(sbh1.hasFullBlock());
    EXPECT_EQ(sbh1.getNumTx(), UINT32_MAX);
-   EXPECT_EQ(sbh1.numBytes, UINT32_MAX);
+   EXPECT_EQ(sbh1.getBlockSize(), UINT32_MAX);
    EXPECT_EQ(sbh1.getThisHash(), headHashLE);
 
    //deser full block from raw header, should fail
-   StoredHeader sbh2;
+   StoredHeader sbh2{Types::INVALID_BLOCK_ID};
    sbh2.unserializeFullBlock(rawHead);
 
    EXPECT_FALSE(sbh2.isValid());
    EXPECT_FALSE(sbh2.hasFullBlock());
    EXPECT_EQ(sbh2.getNumTx(), UINT32_MAX);
-   EXPECT_EQ(sbh2.numBytes, UINT32_MAX);
+   EXPECT_EQ(sbh2.getBlockSize(), UINT32_MAX);
    EXPECT_EQ(sbh2.getThisHash(), headHashLE);
 
    //deser header from raw block, should succeed
-   StoredHeader sbh3;
+   StoredHeader sbh3{1000};
    sbh3.unserializeHeader(rawBlock);
    EXPECT_TRUE(sbh3.isValid());
    EXPECT_FALSE(sbh3.hasFullBlock());
    EXPECT_EQ(sbh3.getNumTx(), 3);
    EXPECT_EQ(sbh3.getThisHash(), blockHash);
-   EXPECT_EQ(sbh3.numBytes, rawBlock.getSize());
+   EXPECT_EQ(sbh3.getBlockSize(), rawBlock.getSize());
    EXPECT_THROW(sbh3.getTx(0), std::runtime_error);
    EXPECT_THROW(sbh3.getTx(1), std::runtime_error);
    EXPECT_THROW(sbh3.getTx(2), std::runtime_error);
    EXPECT_THROW(sbh3.getTx(3), std::runtime_error);
 
    //deser full block from raw block, should succeed
-   StoredHeader sbh4;
+   StoredHeader sbh4{2000};
    sbh4.unserializeFullBlock(rawBlock);
    EXPECT_TRUE(sbh4.isValid());
    EXPECT_TRUE(sbh4.hasFullBlock());
    EXPECT_EQ(sbh4.getNumTx(), 3);
    EXPECT_EQ(sbh4.getThisHash(), blockHash);
-   EXPECT_EQ(sbh4.numBytes, rawBlock.getSize());
+   EXPECT_EQ(sbh4.getBlockSize(), rawBlock.getSize());
 
    auto tx0 = sbh4.getTx(0);
    EXPECT_EQ(tx0.serialize(), rawBlockTx0);
+   EXPECT_EQ(tx0.getDBKey(), Types::constructTxKey(2000, 0));
    auto tx1 = sbh4.getTx(1);
    EXPECT_EQ(tx1.serialize(), rawBlockTx1);
+   EXPECT_EQ(tx1.getDBKey(), Types::constructTxKey(2000, 1));
    auto tx2 = sbh4.getTx(2);
    EXPECT_EQ(tx2.serialize(), rawBlockTx2);
+   EXPECT_EQ(tx2.getDBKey(), Types::constructTxKey(2000, 2));
+
    EXPECT_THROW(sbh4.getTx(3), std::runtime_error);
 
    //mangle the block data, merkle check should fail
    auto corruptedRawBlock = rawBlock;
    corruptedRawBlock.getPtr()[150] = 0xFF;
-   StoredHeader sbh5;
+   StoredHeader sbh5{3000};
    sbh5.unserializeFullBlock(corruptedRawBlock);
    EXPECT_FALSE(sbh5.isValid());
    EXPECT_TRUE(sbh5.hasFullBlock());
    EXPECT_EQ(sbh5.getNumTx(), 3);
    EXPECT_EQ(sbh5.getThisHash(), blockHash);
-   EXPECT_EQ(sbh5.numBytes, corruptedRawBlock.getSize());
+   EXPECT_EQ(sbh5.getBlockSize(), corruptedRawBlock.getSize());
+   EXPECT_THROW(sbh5.getTx(0), std::runtime_error);
 
    //shouldn't be able to reuse a valid StoredHeader to deser something else
    EXPECT_THROW(sbh3.unserializeFullBlock(rawBlock), std::runtime_error);

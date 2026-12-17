@@ -142,12 +142,13 @@ void StoredDBInfo::unserializeDBValue(BinaryDataRef bdr)
 
 /////////////////////////////////////////////////////////////////////////////
 // StoredHeader
-StoredHeader::StoredHeader()
+StoredHeader::StoredHeader(Types::BlockId blockId) :
+   uniqueID{blockId}
 {}
 
 bool StoredHeader::isValid() const
 {
-   return rawHeader_.getSize() == HEADER_SIZE && merkleValid;
+   return rawHeader_.getSize() == HEADER_SIZE && merkleValid_;
 }
 
 bool StoredHeader::hasFullBlock() const
@@ -156,6 +157,11 @@ bool StoredHeader::hasFullBlock() const
 }
 
 ////////
+size_t StoredHeader::getBlockSize() const
+{
+   return numBytes_;
+}
+
 const Hash32& StoredHeader::getThisHash() const
 {
    return thisHash_;
@@ -163,7 +169,11 @@ const Hash32& StoredHeader::getThisHash() const
 
 const Tx& StoredHeader::getTx(Types::TxId txId) const
 {
-   if (!hasFullBlock() || txId >= txs_.size()) {
+   if (!isValid()) {
+      throw std::runtime_error("StoredHeader is invalid");
+   } else if (!hasFullBlock()) {
+      throw std::runtime_error("StoredHeader is not carrying tx data");
+   } else if (txId >= txs_.size()) {
       throw std::runtime_error(std::format("no tx for index {}", txId));
    }
    return txs_[txId];
@@ -206,10 +216,10 @@ void StoredHeader::unserializeHeader(BinaryRefReader brr,
             nullptr, nullptr, nullptr);
          brr.advance(txSize);
       }
-      numBytes = brr.getPosition() - (withPrefix ? 8 : 0);
+      numBytes_ = brr.getPosition() - (withPrefix ? 8 : 0);
    } catch (const std::exception& e) {
       LOGERR << "failed to parse block with error: " << e.what();
-      merkleValid = false;
+      merkleValid_ = false;
       numTx_ = UINT32_MAX;
       rawHeader_.clear();
    }
@@ -246,6 +256,7 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
       for (uint32_t tx = 0; tx < numTx_; tx++) {
          //deser the tx
          Tx thisTx(brr);
+         thisTx.setTxKey(Types::constructTxKey(uniqueID, txs_.size()));
 
          //save the hash for merkle computation
          allTxHashes.emplace_back(thisTx.getThisHash());
@@ -253,10 +264,10 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
          //add tx to the vector
          txs_.emplace_back(std::move(thisTx));
       }
-      numBytes = brr.getPosition() - (withPrefix ? 8 : 0);
+      numBytes_ = brr.getPosition() - (withPrefix ? 8 : 0);
    } catch (const std::exception& e) {
       LOGERR << "failed to parse block with error: " << e.what();
-      merkleValid = false;
+      merkleValid_ = false;
       numTx_ = UINT32_MAX;
       rawHeader_.clear();
       txs_.clear();
@@ -265,7 +276,7 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
 
    if (numTx_ == 0 || numTx_ != txs_.size()) {
       LOGERR << "Mismatch between numtx and allTxHashes.size() or 0 tx in block";
-      merkleValid = false;
+      merkleValid_ = false;
       return;
    }
 
@@ -273,7 +284,7 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
    BinaryDataRef merkleRoot = rawHeader_.getSliceRef(36, 32);
    BinaryData computedMerkleRoot = BtcUtils::calculateMerkleRoot(allTxHashes);
    if (computedMerkleRoot != merkleRoot) {
-      merkleValid = false;
+      merkleValid_ = false;
       LOGERR << "Merkle root mismatch! Raw block data is corrupt!";
    }
 }
@@ -289,7 +300,7 @@ void StoredHeader::pprintHeader(uint32_t indent) const
       std::cout << std::format("{:{}}Num Txs: {}", "", indent,
          numTx_) << std::endl;
       std::cout << std::format("{:{}}Size: {} bytes", "", indent,
-         numBytes) << std::endl;
+         numBytes_) << std::endl;
 
       uint32_t timestamp;
       memcpy(&timestamp, rawHeader_.getPtr() + 68, sizeof(uint32_t));
