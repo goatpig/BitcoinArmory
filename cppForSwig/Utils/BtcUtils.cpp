@@ -600,6 +600,42 @@ TxOutScriptType BtcUtils::getTxOutScriptType(BinaryDataRef s)
    }
 }
 
+std::string_view BtcUtils::getTxOutScriptTypeName(TxOutScriptType type)
+{
+   switch (type)
+   {
+      case TxOutScriptType::STDHASH160:
+         return "P2PKH"sv;
+
+      case TxOutScriptType::STDPUBKEY33:
+         return "P2PK, 33 bytes"sv;
+
+      case TxOutScriptType::STDPUBKEY65:
+         return "P2PK, 65 bytes"sv;
+
+      case TxOutScriptType::MULTISIG:
+         return "Multisig"sv;
+
+      case TxOutScriptType::P2SH:
+         return "P2SH"sv;
+
+      case TxOutScriptType::NONSTANDARD:
+         return "Non Standard"sv;
+
+      case TxOutScriptType::P2WPKH:
+         return "P2WPKH"sv;
+
+      case TxOutScriptType::P2WSH:
+         return "P2WSH"sv;
+
+      case TxOutScriptType::OPRETURN:
+         return "OP_RETURN"sv;
+
+      default:
+         return "N/A"sv;
+   }
+}
+
 TxInScriptType BtcUtils::getTxInScriptType(BinaryDataRef script,
    BinaryDataRef prevTxHash)
 {

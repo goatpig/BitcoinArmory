@@ -123,6 +123,7 @@ namespace Armory
       //////////////////////////////////////////////////////////////////////////
       TxOutScriptType getTxOutScriptType(BinaryDataRef);
       TxInScriptType getTxInScriptType(BinaryDataRef, BinaryDataRef);
+      std::string_view getTxOutScriptTypeName(TxOutScriptType);
 
       //////////////////////////////////////////////////////////////////////////
       BinaryData getTxOutRecipientAddr(const BinaryDataRef&,

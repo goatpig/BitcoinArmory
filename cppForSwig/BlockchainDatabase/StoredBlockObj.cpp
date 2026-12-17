@@ -28,8 +28,52 @@ using namespace Armory;
 namespace {
    void pprintTx(uint32_t indent, const Tx& tx, Types::TxId id)
    {
-      //TODO: copy over the code from BlockUtilsBare.PPrintTestChain
-      throw std::runtime_error("[pprintTx] implement me");
+      std::cout << std::format("{:{}}* Tx {}: {}...", "", indent,
+         id, tx.getThisHash().getSliceRef(0, 7).toHexStr()) << std::endl;
+      std::cout << std::format("{:{}}inputs: {}, outputs: {}", "", indent * 2,
+         tx.getNumTxIn(), tx.getNumTxOut()) << std::endl << std::endl;
+
+      //inputs
+      if (id == 0) {
+         std::cout << std::format("{:{}}+ Coinbase", "", indent * 2) << std::endl;
+      } else {
+         for (Types::TxIOId txInId = 0; txInId < tx.getNumTxIn(); txInId++) {
+            auto txIn = tx.getTxInCopy(txInId);
+            std::cout << std::format("{:{}}+ TxIn #{}", "", indent * 2,
+               txInId) << std::endl;
+
+            auto outpoint = txIn.getOutPoint();
+            auto opHash = outpoint.getTxHash();
+            std::cout << std::format("{:{}}Outpoint: {}...|{}", "", indent * 3,
+               opHash.getSliceRef(0, 7).toHexStr(), outpoint.getTxOutIndex()) << std::endl;
+         }
+      }
+      std::cout << std::endl;
+
+      //outputs
+      for (Types::TxIOId txOutId = 0; txOutId < tx.getNumTxOut(); txOutId++) {
+         auto txOut = tx.getTxOutCopy(txOutId);
+         std::cout << std::format("{:{}}- TxOut #{}", "", indent * 2,
+            txOutId) << std::endl;
+
+         auto scrTypeStr = BtcUtils::getTxOutScriptTypeName(txOut.getScriptType());
+         std::string addrStr;
+         try {
+            addrStr = std::format("{} ({})",
+               BtcUtils::getAddressStrFromScrAddr(txOut.getScrAddress()), scrTypeStr);
+         } catch (const std::exception&) {
+            auto txOutScript = txOut.getScript();
+            auto scriptFragment = txOutScript.getSliceRef(
+               0, std::min(size_t(10), txOutScript.getSize()));
+            addrStr = std::format("{}... ({})",
+               scriptFragment.toHexStr(), scrTypeStr);
+         }
+         std::cout << std::format("{:{}}dest: {}", "", indent * 3,
+            addrStr) << std::endl;
+         auto amount = txOut.getAmount() / COIN;
+         std::cout << std::format("{:{}}amount: {}", "", indent * 3,
+            amount) << std::endl;
+      }
    }
 }
 
@@ -235,26 +279,37 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
 }
 
 ////////
-void StoredHeader::pprintOneLine(uint32_t indent) const
+void StoredHeader::pprintHeader(uint32_t indent) const
 {
-   for (uint32_t i = 0; i < indent; i++) {
-      std::cout << " ";
+   std::cout << std::format("Block #{}, hash: {}...",
+      uniqueID, thisHash_.getRef().getSliceRef(0, 7).toHexStr()) << std::endl;
+   if (isValid()) {
+      std::cout << std::format("{:{}}Prev Hash: {}...", "", indent,
+         rawHeader_.getSliceRef(4, 7).toHexStr()) << std::endl;
+      std::cout << std::format("{:{}}Num Txs: {}", "", indent,
+         numTx_) << std::endl;
+      std::cout << std::format("{:{}}Size: {} bytes", "", indent,
+         numBytes) << std::endl;
+
+      uint32_t timestamp;
+      memcpy(&timestamp, rawHeader_.getPtr() + 68, sizeof(uint32_t));
+      auto timepoint = std::chrono::system_clock::from_time_t(timestamp);
+      std::cout << std::format("{:{}}Timestamp: {:%F %T}", "", indent,
+         timepoint) << std::endl;
    }
-   std::cout << "HEADER: " << thisHash_.toHexStr()
-      << "     #Tx: " << numTx_
-      << std::endl;
 }
 
 void StoredHeader::pprintFullBlock(uint32_t indent) const
 {
-   pprintOneLine(indent);
-   if (numTx_ > 10000) {
-      std::cout << "      <No tx to print>" << std::endl;
+   pprintHeader(indent);
+   std::cout << std::endl;
+   if (numTx_ > 1000) {
+      std::cout << "<Too many txs to print>" << std::endl;
       return;
    }
 
    for (Types::TxId i = 0; i < txs_.size(); i++) {
-      pprintTx(indent + 3, txs_[i], i);
+      pprintTx(indent, txs_[i], i);
    }
 }
 

@@ -86,6 +86,6 @@ public:
    const Tx& getTx(Armory::Types::TxId) const;
    const BinaryData& getSerializedTx(Armory::Types::TxId) const;
 
-   void pprintOneLine(uint32_t = 3) const;
+   void pprintHeader(uint32_t = 3) const;
    void pprintFullBlock(uint32_t = 3) const;
 };
