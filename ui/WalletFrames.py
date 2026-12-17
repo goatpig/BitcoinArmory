@@ -458,6 +458,15 @@ class NewWalletFrame(ArmoryFrame):
    def getKdfBytes(self):
       return self.advancedOptionsTab.getKdfBytes()
 
+   def useKdfMemory(self):
+      return self.advancedOptionsTab.useKdfMemory()
+
+   def getKdfTargetMB(self):
+      return self.advancedOptionsTab.getKdfTargetMB()
+
+   def getKdfError(self):
+      return self.advancedOptionsTab.getKdfError()
+
    def getManualEntropy(self):
       return self.useManualEntropy.isChecked()
 

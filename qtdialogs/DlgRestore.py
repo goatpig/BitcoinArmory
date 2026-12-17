@@ -246,18 +246,17 @@ class DlgRestoreSingle(ArmoryDialog, BridgePrompt):
                passPacket.passphrase = \
                   str(dlgPasswd.edtPasswd1.text())
 
-               kdfMs = int(
-                  self.advancedOptionsTab.getKdfSec()
-                  * 1000)
-               if kdfMs <= 0:
-                  kdfMs = 2000
-               kdfMB = int(
-                  self.advancedOptionsTab.getKdfBytes()
-                  / (1024**2))
-               if kdfMB > 0:
-                  passPacket.kdfTargetMB = kdfMB
+               #the KDF targets either the compute time or the memory,
+               #verifyUserInput checked the picked one: check it again in
+               #case it was edited since, fall back to the 2 s default
+               if self.advancedOptionsTab.getKdfError() is not None:
+                  passPacket.kdfTargetMs = 2000
+               elif self.advancedOptionsTab.useKdfMemory():
+                  passPacket.kdfTargetMB = \
+                     self.advancedOptionsTab.getKdfTargetMB()
                else:
-                  passPacket.kdfTargetMs = kdfMs
+                  passPacket.kdfTargetMs = int(
+                     self.advancedOptionsTab.getKdfSec() * 1000)
             else:
                QtWidgets.QMessageBox.critical(self, self.tr('Cannot Encrypt'), \
                   self.tr('You requested your restored wallet be encrypted, but no '
@@ -393,6 +392,13 @@ class DlgRestoreSingle(ArmoryDialog, BridgePrompt):
    def verifyUserInput(self):
       #reset flagged inputs if any
       self.resetEditLines()
+
+      if self.chkEncrypt.isChecked():
+         kdfError = self.advancedOptionsTab.getKdfError()
+         if kdfError is not None:
+            QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+               QtWidgets.QMessageBox.Ok)
+            return
 
       root = []
       for i in range(2):
@@ -847,14 +853,12 @@ class DlgRestoreFragged(ArmoryDialog):
 
    #############################################################################
    def processFrags(self):
-      if self.chkEncrypt.isChecked() and self.advancedOptionsTab.getKdfSec() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Target Compute Time'), \
-            self.tr('You entered Target Compute Time incorrectly.\n\nEnter: <Number> (ms, s)'), QtWidgets.QMessageBox.Ok)
-         return
-      if self.chkEncrypt.isChecked() and self.advancedOptionsTab.getKdfBytes() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Max Memory Usage'), \
-            self.tr('You entered Max Memory Usage incorrectly.\n\nEnter: <Number> (kB, MB)'), QtWidgets.QMessageBox.Ok)
-         return
+      if self.chkEncrypt.isChecked():
+         kdfError = self.advancedOptionsTab.getKdfError()
+         if kdfError is not None:
+            QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+               QtWidgets.QMessageBox.Ok)
+            return
       SECPRINT = HardcodedKeyMaskParams()
       pwd, ekey = '', ''
       if self.displaySecureString.isVisible():

@@ -272,9 +272,12 @@ class WalletWizard(ArmoryWizard):
    def setPrivatePassphrase(self, callback):
       #i hate python
       self.passphrase = self.verifyPassphrasePage.pageFrame.getPassphrase()
-      kdfMs = int(self.walletCreationPage.pageFrame.getKdfSec() * 1000)
-      kdfMB = int(self.walletCreationPage.pageFrame.getKdfBytes() / 1024**2)
-      callback(kdfMs, kdfMB, self.passphrase)
+      #the KDF targets either the compute time or the memory
+      frame = self.walletCreationPage.pageFrame
+      if frame.useKdfMemory():
+         callback(0, frame.getKdfTargetMB(), self.passphrase)
+      else:
+         callback(int(frame.getKdfSec() * 1000), 0, self.passphrase)
 
    def createNewWalletFromWizard(self):
       entropy = None
@@ -359,16 +362,12 @@ class WalletCreationPage(ArmoryWizardPage):
          'The name and description can be changed at any time.'))
 
    def validatePage(self):
-      result = True
-      if self.pageFrame.getKdfSec() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Target Compute Time'), \
-            self.tr('You entered Target Compute Time incorrectly.\n\nEnter: <Number> (ms, s)'), QtWidgets.QMessageBox.Ok)
-         result = False
-      elif self.pageFrame.getKdfBytes() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Max Memory Usage'), \
-            self.tr('You entered Max Memory Usage incorrectly.\n\nEnter: <Number> (kb, mb)'), QtWidgets.QMessageBox.Ok)
-         result = False
-      return result
+      kdfError = self.pageFrame.getKdfError()
+      if kdfError is not None:
+         QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+            QtWidgets.QMessageBox.Ok)
+         return False
+      return True
 
    def isManualEntropy(self):
       return self.pageFrame.getManualEntropy()
