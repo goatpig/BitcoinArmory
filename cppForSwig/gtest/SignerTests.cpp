@@ -9818,6 +9818,42 @@ TEST_F(ExtrasTest, Interpreter_IfAndCastToBool)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, TransactionVerifier_NoThrow)
+{
+   //a tx spending a bare output script that fails: 0 VERIFY
+   auto txHash = READHEX(std::string(64, '3'));
+   UTXO utxo(2000, UINT32_MAX, UINT16_MAX, 0, txHash, READHEX("0069"));
+
+   BinaryWriter bw;
+   bw.put_uint32_t(1);
+   bw.put_var_int(1);
+   bw.put_BinaryData(txHash);
+   bw.put_uint32_t(0);
+   bw.put_var_int(1);
+   bw.put_uint8_t(0x51);
+   bw.put_uint32_t(UINT32_MAX);
+   bw.put_var_int(1);
+   bw.put_uint64_t(1000);
+   bw.put_var_int(1);
+   bw.put_uint8_t(0x51);
+   bw.put_uint32_t(0);
+   auto bctx = BCTX::parse(bw.getData());
+   TransactionVerifier verifier(*bctx, std::vector<UTXO>{utxo});
+
+   //noThrow reports the failure, the default lets the script error out
+   bool result = true;
+   EXPECT_NO_THROW(result = verifier.verify(true));
+   EXPECT_FALSE(result);
+   EXPECT_THROW(verifier.verify(false), std::exception);
+   EXPECT_THROW(verifier.verify(), std::exception);
+
+   //evaluateState doesn't throw either
+   TxEvalState state;
+   EXPECT_NO_THROW(state = verifier.evaluateState());
+   EXPECT_FALSE(state.isValid());
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, GetRelevantPubkeys_EmptyPush)
 {
    auto sig = READHEX("3006020101020101");
