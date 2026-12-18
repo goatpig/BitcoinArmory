@@ -148,7 +148,7 @@ namespace Armory
          TransactionVerifier(const BCTX&, const std::vector<UnspentTxOut>&);
          TransactionVerifier(const BCTX&, const std::vector<UTXO>&);
 
-         bool verify(bool=true, bool=true) const;
+         bool verify(bool=false, bool=true) const;
          TxEvalState evaluateState(bool=true) const;
 
          BinaryDataRef getSerializedOutputScripts(void) const;
