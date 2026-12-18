@@ -2289,7 +2289,7 @@ def parseBitcoinURI(uriStr):
    data = {}
 
    # Split URI into parts. Let Python do the heavy lifting.
-   from urlparse import urlparse, parse_qs
+   from urllib.parse import urlparse, parse_qs
    uri = urlparse(uriStr)
    query = parse_qs(uri.query)
 
@@ -2301,7 +2301,13 @@ def parseBitcoinURI(uriStr):
 
    # Now start walking through the parts and get the info out of it.
    if uri.scheme == 'bitcoin':
-      data['address'] = uri.path
+      # a link can carry no address (only a lightning= invoice, for one)
+      if uri.path:
+         data['address'] = uri.path
+         # QR codes carry bech32 addresses in upper case (BIP173)
+         if uri.path.upper() == uri.path and \
+            uri.path.lower().startswith(('bc1', 'tb1')):
+            data['address'] = uri.path.lower()
 
       # Apply filters to known keys. Do NOT filter based on the "req-"
       # prefix from BIP21. Leave that to code using the dict.
