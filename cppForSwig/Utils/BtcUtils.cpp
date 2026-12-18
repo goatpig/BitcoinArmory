@@ -1901,23 +1901,3 @@ BinaryData BtcUtils::extractRSFromDERSig(BinaryDataRef bdr)
 
    return output.getData();
 }
-
-////
-std::map<BinaryDataRef, BinaryDataRef> BtcUtils::getPSBTDataPairs(
-   BinaryRefReader& brr)
-{
-   std::map<BinaryDataRef, BinaryDataRef> result;
-   while (true) {
-      auto keylen = brr.get_var_int();
-      if (keylen == 0) {
-         break;
-      }
-      auto key = brr.get_BinaryDataRef(keylen);
-
-      auto vallen = brr.get_var_int();
-      auto val = brr.get_BinaryDataRef(vallen);
-
-      result.emplace(key, val);
-   }
-   return result;
-}

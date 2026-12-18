@@ -9458,6 +9458,181 @@ TEST_F(ExtrasTest, PSBT_InputBip32_UncompressedKey)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_OutputMustMatchTxOut)
+{
+   auto makeTxOut = [](uint64_t value, const BinaryData& script)->BinaryData
+   {
+      BinaryWriter bw;
+      bw.put_uint64_t(value);
+      bw.put_var_int(script.getSize());
+      bw.put_BinaryData(script);
+      return bw.getData();
+   };
+
+   auto fromPSBT = [](const BinaryData& rawTxOut)
+   {
+      TxOut txout(rawTxOut.getRef());
+      auto emptyMap = READHEX("00");
+      BinaryRefReader brr(emptyMap.getRef());
+      return ScriptRecipient::fromPSBT(brr, txout);
+   };
+
+   //OP_RETURN with a single push and no value round trips
+   {
+      auto rawTxOut = makeTxOut(0, READHEX("6a02aaaa"));
+      std::shared_ptr<ScriptRecipient> recipient;
+      EXPECT_NO_THROW(recipient = fromPSBT(rawTxOut));
+      ASSERT_NE(recipient, nullptr);
+      EXPECT_EQ(recipient->getSerializedScript(), rawTxOut);
+   }
+
+   //OP_RETURN with a second push
+   EXPECT_THROW(fromPSBT(makeTxOut(0, READHEX("6a02aaaa02bbbb"))),
+      ScriptRecipientException);
+
+   //OP_RETURN carrying a value
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX("6a02aaaa"))),
+      ScriptRecipientException);
+
+   //p2pkh sized and prefixed, but not ending in OP_EQUALVERIFY OP_CHECKSIG
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX(
+      "76a914111111111111111111111111111111111111111187ad"))),
+      ScriptRecipientException);
+
+   //p2sh sized and prefixed, but not ending in OP_EQUAL
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX(
+      "a914111111111111111111111111111111111111111188"))),
+      ScriptRecipientException);
+
+   //the standard ones still round trip
+   for (const auto& script : {
+      READHEX("76a914111111111111111111111111111111111111111188ac"),
+      READHEX("a914111111111111111111111111111111111111111187"),
+      READHEX("00141111111111111111111111111111111111111111"),
+      READHEX("0020111111111111111111111111111111111111111111111111111111111111"
+         "1111")})
+   {
+      auto rawTxOut = makeTxOut(1000, script);
+      std::shared_ptr<ScriptRecipient> recipient;
+      EXPECT_NO_THROW(recipient = fromPSBT(rawTxOut));
+      ASSERT_NE(recipient, nullptr);
+      EXPECT_EQ(recipient->getSerializedScript(), rawTxOut);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_DuplicateKey)
+{
+   //two entries with the same key in one map
+   {
+      auto map = READHEX("0100" "0101" "0100" "0102" "00");
+      BinaryRefReader brr(map.getRef());
+      EXPECT_THROW(PSBT::getPSBTDataPairs(brr), PSBT::DeserError);
+   }
+
+   //same values under different keys are fine
+   {
+      auto map = READHEX("0100" "0101" "0101" "0101" "00");
+      BinaryRefReader brr(map.getRef());
+      std::map<BinaryDataRef, BinaryDataRef> pairs;
+      EXPECT_NO_THROW(pairs = PSBT::getPSBTDataPairs(brr));
+      EXPECT_EQ(pairs.size(), 2U);
+      EXPECT_EQ(brr.getSizeRemaining(), 0U);
+   }
+
+   //a global map with the unsigned tx twice
+   {
+      BinaryData txHash;
+      txHash.resize(32);
+      memset(txHash.getPtr(), 0xaa, 32);
+      auto p2wpkh = BtcUtils::getP2WPKHOutputScript(
+         READHEX("1111111111111111111111111111111111111111"));
+      UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2wpkh);
+
+      Signer signer;
+      signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 1000));
+      auto psbt = signer.toPSBT();
+      EXPECT_NO_THROW(Signer::fromPSBT(psbt));
+
+      //magic (5) | key len (1) | type (1) | the unsigned tx entry...
+      BinaryRefReader brr(psbt.getRef());
+      brr.advance(5);
+      auto keyLen = brr.get_var_int();
+      brr.advance(keyLen);
+      auto valLen = brr.get_var_int();
+      brr.advance(valLen);
+      auto entryEnd = brr.getPosition();
+
+      BinaryWriter bw;
+      bw.put_BinaryDataRef(psbt.getSliceRef(0, entryEnd));
+      bw.put_BinaryDataRef(psbt.getSliceRef(5, entryEnd - 5));
+      bw.put_BinaryDataRef(psbt.getSliceRef(entryEnd,
+         psbt.getSize() - entryEnd));
+      EXPECT_THROW(Signer::fromPSBT(bw.getDataRef()), PSBT::DeserError);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_Bip32PathMustMatchPubkey)
+{
+   auto b58seed = SecureBinaryData::fromString(
+      "tprv8ZgxMBicQKsPd9TeAdPADNnSyH9SSUUbTVeFszDE23Ki6TBB5nCefAdHkK8Fm3qMQR6sHwA56zqRmKmxnHk37JkiFzvncDqoKmPWubu7hDF");
+
+   Wallets::IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{1ms, 0, {}},
+      nullptr, 0
+   };
+   auto wallet = Wallets::AssetWallet_Single::createFromSeed(
+      Seeds::ClearTextSeed_BIP32::fromBase58(b58seed),
+      params);
+
+   BIP32_Node node;
+   node.initFromBase58(b58seed);
+   auto masterFingerprint = node.getThisFingerprint();
+   node.derivePrivate(0x80000000);
+   node.derivePrivate(0x80000000);
+
+   // 0'/0'/0' and 0'/0'/1'
+   std::vector<SecureBinaryData> privKeys;
+   std::vector<BinaryData> pubKeys;
+   for (unsigned i=0; i<2; i++) {
+      auto nodeCopy = node;
+      nodeCopy.derivePrivate(i ^ 0x80000000);
+      privKeys.emplace_back(nodeCopy.movePrivateKey());
+      pubKeys.emplace_back(
+         Cryptography::ECDSA::computePublicKey(privKeys.back(), true));
+   }
+
+   auto lock = wallet->lockDecryptedContainer({});
+
+   //the path leads to the pubkey
+   {
+      auto feed = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
+      feed->setBip32PathForPubkey(pubKeys[0], BIP32_AssetPath(
+         pubKeys[0], {0x80000000, 0x80000000, 0x80000000},
+         masterFingerprint, nullptr));
+      EXPECT_EQ(feed->getPrivKeyForPubkey(pubKeys[0]), privKeys[0]);
+   }
+
+   //the path leads to another key of the wallet: that key is not used,
+   //the pubkey is looked up instead, and this wallet doesn't carry it
+   {
+      auto feed = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
+      feed->setBip32PathForPubkey(pubKeys[0], BIP32_AssetPath(
+         pubKeys[0], {0x80000000, 0x80000000, 0x80000001},
+         masterFingerprint, nullptr));
+      EXPECT_THROW(feed->getPrivKeyForPubkey(pubKeys[0]), NoAssetException);
+
+      //asking again gives the same result
+      EXPECT_THROW(feed->getPrivKeyForPubkey(pubKeys[0]), NoAssetException);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from

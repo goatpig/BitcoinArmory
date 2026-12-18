@@ -8,6 +8,7 @@
 
 #include "ResolverFeed_Wallets.h"
 #include <Utils/BtcUtils.h>
+#include <Utils/Cryptography.h>
 #include <Wallets/Accounts/AddressAccounts.h>
 #include <Wallets/Addresses.h>
 #include <Wallets/Wallets.h>
@@ -173,10 +174,27 @@ const SecureBinaryData& ResolverFeed_AssetWalletSingle::getPrivKeyForPubkey(
       auto pathIter = bip32Paths_.find(pubkey);
       if (pathIter != bip32Paths_.end()) {
          if (!pathIter->second.second.isValid()) {
-            pathIter->second.second = wltPtr_->derivePrivKeyFromPath(
+            const auto& assetId = wltPtr_->derivePrivKeyFromPath(
                pathIter->second.first);
+
+            //the path comes with the payload, only use it if it leads
+            //to this pubkey, otherwise drop it and look the pubkey up
+            const auto& privKey =
+               wltPtr_->getDecryptedPrivateKeyForId(assetId);
+            auto derivedPubkey = Cryptography::ECDSA::computePublicKey(
+               privKey, pubkey.getSize() == 33);
+            if (derivedPubkey == pubkey) {
+               pathIter->second.second = assetId;
+            } else {
+               bip32Paths_.erase(pathIter);
+               pathIter = bip32Paths_.end();
+            }
          }
-         return wltPtr_->getDecryptedPrivateKeyForId(pathIter->second.second);
+
+         if (pathIter != bip32Paths_.end()) {
+            return wltPtr_->getDecryptedPrivateKeyForId(
+               pathIter->second.second);
+         }
       }
    }
 
