@@ -223,9 +223,10 @@ void WebSocketServer::initPeerStore(
       };
       LOGINFO << "This is my key: " << myKey.toHumanReadable();
    } else {
-      if (Config::NetworkSettings::oneWayAuth()) {
+      if (Config::NetworkSettings::serverMode() !=
+         Config::ServerMode::TwoWayLocal) {
          throw std::runtime_error(
-            "--public and --ephemeral are mutually exclusive");
+            "--ephemeral only allows for local 2-way server");
       }
 
       //setup server with an ephemeral key store
