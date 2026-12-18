@@ -10,8 +10,10 @@
 #                                                                            #
 ##############################################################################
 
+import os
+
 from ui.QtExecuteSignal import TheSignalExecution
-from armoryengine.CppBridge import ServerPush
+from armoryengine.CppBridge import BridgePrompt
 
 from qtdialogs.ArmoryDialog import ArmoryDialog
 from armoryengine.Settings import TheSettings
@@ -224,13 +226,13 @@ class DlgUnlockWallet(ArmoryDialog):
       elif self.rdoScrambleLite.isChecked():
          opt = 1
          nchar = len(self.btnList)
-         rnd = SecureBinaryData().GenerateRandom(2 * nchar).toBinStr()
+         rnd = os.urandom(2 * nchar)
          newBtnList = [[self.btnList[i], rnd[2 * i:2 * (i + 1)]] for i in range(nchar)]
          newBtnList.sort(key=lambda x: x[1])
          prevRow = 0
          col = 0
          for i, btn in enumerate(newBtnList):
-            row = i / 12
+            row = i // 12
             if not row == prevRow:
                col = 0
             prevRow = row
@@ -247,13 +249,13 @@ class DlgUnlockWallet(ArmoryDialog):
          extBtnList = self.btnList[:]
          extBtnList.extend([self.btnShift, self.btnSpace])
          nchar = len(extBtnList)
-         rnd = SecureBinaryData().GenerateRandom(2 * nchar).toBinStr()
+         rnd = os.urandom(2 * nchar)
          newBtnList = [[extBtnList[i], rnd[2 * i:2 * (i + 1)]] for i in range(nchar)]
          newBtnList.sort(key=lambda x: x[1])
          prevRow = 0
          col = 0
          for i, btn in enumerate(newBtnList):
-            row = i / 12
+            row = i // 12
             if not row == prevRow:
                col = 0
             prevRow = row
@@ -324,13 +326,13 @@ class DlgUnlockWallet(ArmoryDialog):
       self.btnAccept.setEnabled(len(self.edtPasswd.text()) >= 4)
 
 ################################################################################
-class UnlockWalletHandler(ServerPush, DlgUnlockWallet):
+class UnlockWalletHandler(BridgePrompt, DlgUnlockWallet):
    '''
    Wraps around DlgUnlockWallet to handle CppBridge notification/push flow
    '''
 
    def __init__(self, wltId, title, parent):
-      ServerPush.__init__(self)
+      BridgePrompt.__init__(self)
       DlgUnlockWallet.__init__(self, main=parent, parent=parent,
          wltID=wltId, unlockMsg=title)
 
@@ -352,7 +354,7 @@ class UnlockWalletHandler(ServerPush, DlgUnlockWallet):
       super().reply()
 
 ################################################################################
-class AutoUnlockHandler(ServerPush):
+class AutoUnlockHandler(BridgePrompt):
    '''
    Silently unlock a wallet when the caller already has the passphrase cached
    '''

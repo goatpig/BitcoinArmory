@@ -6,6 +6,7 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
+#include <algorithm>
 #include "Signer.h"
 #include <Utils/BtcUtils.h>
 #include <Utils/Cryptography.h>
@@ -891,7 +892,7 @@ SecureBinaryData Signer::signScript(
 ////////
 std::shared_ptr<ScriptSpender> Signer::getSpender(unsigned index) const
 {
-   if (index > spenders_.size()) {
+   if (index >= spenders_.size()) {
       throw ScriptException("invalid spender index");
    }
    return spenders_[index];
@@ -1213,7 +1214,7 @@ BinaryData Signer::serializeState() const
       i=0;
       auto capnTxns = capnMsg.initSupportingTxs(supportingTxMap_->size());
       for (const auto& supportingTx : *supportingTxMap_) {
-         capnTxns.set(i, capnp::Data::Builder(
+         capnTxns.set(i++, capnp::Data::Builder(
             (uint8_t*)supportingTx.second.getPtr(),
             supportingTx.second.getSize()
          ));
@@ -1664,10 +1665,30 @@ void Signer::deserializeState_Legacy(const BinaryDataRef& ref)
          spender->parseScripts(resolver);
       } catch (const std::exception&) {}
 
-      //inject sigs, will throw on failure
+      //inject sigs, will throw on failure. Keys that haven't signed yet
+      //carry an empty sig. A multisig sig goes at the index of its key
+      //in the script.
+      std::vector<BinaryData> msPubkeys;
+      if (scriptType == TxOutScriptType::MULTISIG) {
+         BtcUtils::getMultisigPubKeyList(baseScript, msPubkeys);
+      }
       for (const auto& kas : keysAndSigs) {
+         if (kas.sig.empty()) {
+            continue;
+         }
+
+         unsigned sigId = 0;
+         if (!msPubkeys.empty()) {
+            auto keyIter = std::find(
+               msPubkeys.begin(), msPubkeys.end(), kas.key);
+            if (keyIter == msPubkeys.end()) {
+               throw SignerDeserializationError(
+                  "legacy deser: sig for a key not in the script");
+            }
+            sigId = keyIter - msPubkeys.begin();
+         }
          SecureBinaryData sig(kas.sig);
-         spender->injectSignature(sig, 0);
+         spender->injectSignature(sig, sigId);
       }
 
       //TODO: sighash type
@@ -2222,12 +2243,12 @@ bool Signer::hasLegacyInputs() const
 }
 
 void Signer::injectSignature(
-   unsigned inputIndex, SecureBinaryData& sig, unsigned sigId)
+   unsigned inputIndex, SecureBinaryData& sig, unsigned sigId) const
 {
-   if (spenders_.size() < inputIndex) {
+   if (inputIndex >= spenders_.size()) {
       throw std::runtime_error("invalid spender index");
    }
-   auto& spender = spenders_[inputIndex];
+   const auto& spender = spenders_[inputIndex];
    spender->injectSignature(sig, sigId);
 }
 
@@ -2373,7 +2394,9 @@ Signer Signer::fromPSBT(BinaryDataRef psbtRef)
 
          case PSBT::ENUM_GLOBAL::PSBT_GLOBAL_PROPRIETARY:
          {
-            //skip for now
+            //not interpreted, carried over to toPSBT
+            signer.prioprietaryPSBTData_.emplace(
+               key.getSliceRef(1, key.getSize() - 1), val);
             break;
          }
 
@@ -2389,6 +2412,7 @@ Signer Signer::fromPSBT(BinaryDataRef psbtRef)
 
    Tx unsignedTx(unsignedTxRef);
    signer.setVersion(unsignedTx.getVersion());
+   signer.setLockTime(unsignedTx.getLockTime());
 
    /** txin section **/
    for (unsigned i=0; i < unsignedTx.getNumTxIn(); i++) {

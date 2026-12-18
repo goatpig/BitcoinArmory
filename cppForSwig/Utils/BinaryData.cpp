@@ -426,7 +426,8 @@ BinaryDataRef BinaryData::getSliceRef(ssize_t start_pos, size_t nChar) const
       start_pos = getSize() + start_pos;
    }
 
-   if ((size_t)start_pos + nChar > getSize()) {
+   if (start_pos < 0 || (size_t)start_pos > getSize() ||
+      nChar > getSize() - (size_t)start_pos) {
       std::cerr << "getSliceRef: Invalid BinaryData access" << std::endl;
       return {};
    }
@@ -439,7 +440,8 @@ BinaryData BinaryData::getSliceCopy(ssize_t start_pos, size_t nChar) const
       start_pos = getSize() + start_pos;
    }
 
-   if ((size_t)start_pos + nChar > getSize()) {
+   if (start_pos < 0 || (size_t)start_pos > getSize() ||
+      nChar > getSize() - (size_t)start_pos) {
       std::cerr << "getSliceCopy: Invalid BinaryData access" << std::endl;
       return {};
    }
@@ -752,6 +754,17 @@ BinaryDataRef BinaryDataRef::fromStringView(
    return data;
 }
 
+BinaryDataRef BinaryDataRef::fromVector(const std::vector<uint8_t>& vec, size_t len)
+{
+   if (len == SIZE_MAX) {
+      len = vec.size();
+   }
+
+   BinaryDataRef data;
+   data.setRef((const uint8_t*)vec.data(), len);
+   return data;
+}
+
 ////////
 void BinaryDataRef::copyTo(uint8_t* outData) const
 {
@@ -980,7 +993,8 @@ BinaryDataRef BinaryDataRef::getSliceRef(ssize_t start_pos, size_t nChar) const
       start_pos = nBytes_ + start_pos;
    }
 
-   if (start_pos + nChar > nBytes_) {
+   if (start_pos < 0 || (size_t)start_pos > nBytes_ ||
+      nChar > nBytes_ - (size_t)start_pos) {
       std::cerr << "getSliceRef: Invalid BinaryData access" << std::endl;
       return {};
    }
@@ -993,7 +1007,8 @@ BinaryData BinaryDataRef::getSliceCopy(ssize_t start_pos, size_t nChar) const
       start_pos = nBytes_ + start_pos;
    }
 
-   if (start_pos + nChar > nBytes_) {
+   if (start_pos < 0 || (size_t)start_pos > nBytes_ ||
+      nChar > nBytes_ - (size_t)start_pos) {
       std::cerr << "getSliceCopy: Invalid BinaryData access" << std::endl;
       return {};
    }
@@ -1173,6 +1188,10 @@ void BinaryReader::get_BinaryData(uint8_t* targPtr, size_t nBytes)
 
 BinaryDataRef BinaryReader::get_BinaryDataRef(size_t nBytes)
 {
+   // don't move pos_ past the end, the next read would start out of bounds
+   if (getSizeRemaining() < nBytes) {
+      throw std::runtime_error("[get_BinaryDataRef] buffer overflow");
+   }
    auto bdr = bdStr_.getSliceRef(pos_, nBytes);
    pos_ += nBytes;
    return bdr;

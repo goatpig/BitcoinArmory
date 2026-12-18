@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -21,13 +21,11 @@ namespace
 {
    bool notZero(const BinaryData& data)
    {
-      //TODO: check for negative zero as well
-      if (!data.empty()) {
-         auto ptr = data.getPtr();
-         for (unsigned i = 0; i < data.getSize(); i++) {
-            if (*(ptr++) != 0) {
-               return true;
-            }
+      auto ptr = data.getPtr();
+      for (unsigned i = 0; i < data.getSize(); i++) {
+         if (ptr[i] != 0) {
+            //0x80 as the last byte is negative zero
+            return i != data.getSize() - 1 || ptr[i] != 0x80;
          }
       }
       return false;
@@ -182,6 +180,10 @@ namespace
          } else if (currentPtr->static_) {
             return currentPtr->staticData_;
          } else {
+            //referenced item that nothing resolved
+            if (currentPtr->resolvedValue_ == nullptr) {
+               throw ScriptException("unresolved stack item reference");
+            }
             switch (currentPtr->resolvedValue_->type())
             {
                case StackValueType::Static:
@@ -308,12 +310,12 @@ void StackInterpreter::processScript(
 
 void StackInterpreter::processScript(BinaryRefReader& brr, bool isOutputScript)
 {
-   if (txStubPtr_ == nullptr)
+   if (txStubPtr_ == nullptr) {
       throw ScriptException("uninitialized stack");
-
-   if (isOutputScript)
+   }
+   if (isOutputScript) {
       outputScriptRef_ = brr.getRawRef();
-
+   }
    opcount_ = 0;
    isValid_ = false;
 
@@ -321,7 +323,7 @@ void StackInterpreter::processScript(BinaryRefReader& brr, bool isOutputScript)
 }
 
 ////////
-void StackInterpreter::op_if(BinaryRefReader& brr, bool isOutputScript)
+void StackInterpreter::op_if(BinaryRefReader& brr)
 {
    //find next if switch offset
    auto innerBlock = brr.fork();
@@ -331,42 +333,62 @@ void StackInterpreter::op_if(BinaryRefReader& brr, bool isOutputScript)
    BinaryRefReader thisIfBlock(
       brr.get_BinaryDataRef(innerBlock.getPosition()));
 
-   try {
-      //verify top stack item
-      op_verify();
+   //OP_IF carries the rest of the script, so each IF that follows
+   //another one runs a level deeper: keep that bounded, no valid script
+   //has more opcodes than this
+   if (ifDepth_ >= 201) {
+      throw ScriptException("too many OP_IF");
+   }
+   struct DepthGuard
+   {
+      unsigned& depth;
+      ~DepthGuard(void) { --depth; }
+   } depthGuard{++ifDepth_};
 
+   //the top stack item picks the branch. Only a false condition goes to
+   //the else branch, a failure inside the if branch fails the script
+   bool condition = true;
+   try {
+      op_verify();
+   } catch (const ScriptException&) {
+      condition = false;
+   }
+
+   if (condition) {
       //reset isValid flag
       isValid_ = false;
 
       //process block
-      processScript(thisIfBlock, isOutputScript);
+      ScriptParser::parseScript(thisIfBlock);
 
       //exit if statement
       seekToEndIf(brr);
-   } catch (const ScriptException&) {
+   } else {
       //move to next opcode
       auto opcode = brr.get_uint8_t();
-      if (opcode == OP_ENDIF) {
-         return;
-      }
+      if (opcode == OP_ELSE) {
+         //look for else or endif opcode
+         innerBlock = brr.fork();
+         seekToNextIfSwitch(innerBlock);
 
-      if (opcode != OP_ELSE) {
+         thisIfBlock = BinaryRefReader(
+            brr.get_BinaryDataRef(innerBlock.getPosition()));
+
+         //reset isValid flag
+         isValid_ = false;
+
+         //process block
+         ScriptParser::parseScript(thisIfBlock);
+
+         //exit if statement
+         seekToEndIf(brr);
+      } else if (opcode != OP_ENDIF) {
          throw ScriptException("expected OP_ELSE");
       }
-
-      //look for else or endif opcode
-      innerBlock = brr.fork();
-      seekToNextIfSwitch(innerBlock);
-
-      thisIfBlock = BinaryRefReader(
-         brr.get_BinaryDataRef(innerBlock.getPosition()));
-
-      //process block
-      processScript(thisIfBlock, isOutputScript);
-
-      //exit if statement
-      seekToEndIf(brr);
    }
+
+   //OP_IF carries the rest of the script, run what follows OP_ENDIF
+   ScriptParser::parseScript(brr);
 }
 
 void StackInterpreter::op_0()
@@ -483,7 +505,7 @@ void StackInterpreter::op_pick()
    auto a = pop_back();
    auto aI = rawBinaryToInt(a);
 
-   if (aI >= (int64_t)stack_.size()) {
+   if (aI < 0 || aI >= (int64_t)stack_.size()) {
       throw ScriptException("op_pick index exceeds stack size");
    }
    auto stackIter = stack_.rbegin() + aI;
@@ -495,7 +517,7 @@ void StackInterpreter::op_roll()
    auto a = pop_back();
    auto rollindex = rawBinaryToInt(a);
 
-   if (rollindex >= (int64_t)stack_.size()) {
+   if (rollindex < 0 || rollindex >= (int64_t)stack_.size()) {
       throw ScriptException("op_roll index exceeds stack size");
    }
 
@@ -1025,7 +1047,7 @@ void StackInterpreter::processOpCode(const OpCode& oc)
       case OP_IF:
       {
          BinaryRefReader brr(oc.dataRef);
-         op_if(brr, false);
+         op_if(brr);
          break;
       }
 
@@ -1033,7 +1055,7 @@ void StackInterpreter::processOpCode(const OpCode& oc)
       {
          op_not();
          BinaryRefReader brr(oc.dataRef);
-         op_if(brr, false);
+         op_if(brr);
          break;
       }
 
@@ -1063,8 +1085,9 @@ void StackInterpreter::processOpCode(const OpCode& oc)
 
       case OP_2DROP:
       {
-         stack_.pop_back();
-         stack_.pop_back();
+         //pop_back() throws on an empty stack, stack_.pop_back() is UB
+         pop_back();
+         pop_back();
          break;
       }
 
@@ -1085,7 +1108,7 @@ void StackInterpreter::processOpCode(const OpCode& oc)
          break;
 
       case OP_DROP:
-         stack_.pop_back();
+         pop_back();
          break;
 
       case OP_DUP:
@@ -1273,7 +1296,7 @@ void StackInterpreter::processOpCode(const OpCode& oc)
       case OP_CODESEPARATOR:
       {
          opcount_ = 0;
-         if (outputScriptRef_.getSize() != 0) {
+         if (!outputScriptRef_.empty()) {
             txStubPtr_->setLastOpCodeSeparator(inputIndex_, oc.offset);
          }
          break;
@@ -1874,6 +1897,12 @@ void StackResolver::resolveStack()
             default:
                throw ScriptException("no resolution rule for opcode");
             }
+      }
+
+      //none of the opcodes gave this item a value (e.g. the pubkey of an
+      //OP_CHECKSIG that isn't in the script)
+      if (stackItem->resolvedValue_ == nullptr) {
+         throw ScriptException("unresolved stack item");
       }
 
       //fulfill resolution

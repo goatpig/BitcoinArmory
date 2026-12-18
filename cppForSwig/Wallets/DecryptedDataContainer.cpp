@@ -107,7 +107,7 @@ std::shared_ptr<KeyDerivationFunction> DecryptedDataContainer::getMasterKdf() co
    const auto& cipherDataMap = keyIter->second->cipherDataMap_;
    for (const auto& cipherDataPair : cipherDataMap) {
       auto kdfId = cipherDataPair.second->cipher->getKdfId();
-      if (kdfId == passthroughKdfId) {
+      if (kdfId == PASSTHROUGH_KDF_ID) {
          /*
          Passthrough kdf means the outer key isnt derived. This is
          specific to the default encryption key and means the wallet
@@ -136,7 +136,7 @@ bool DecryptedDataContainer::isMasterKeyEncrypted() const
    const auto& cipherDataMap = keyIter->second->cipherDataMap_;
    for (const auto& cipherDataPair : cipherDataMap) {
       auto kdfId = cipherDataPair.second->cipher->getKdfId();
-      if (kdfId == passthroughKdfId) {
+      if (kdfId == PASSTHROUGH_KDF_ID) {
          return false;
       }
    }
@@ -459,7 +459,7 @@ DecryptedDataContainer::populateEncryptionKey(
          the caller will have to extend the key on his own.
          We will use the passthrough KDF for now.
          */
-         kdfId = passthroughKdfId;
+         kdfId = PASSTHROUGH_KDF_ID;
       }
       break;
    }
@@ -610,7 +610,7 @@ void DecryptedDataContainer::updateOnDisk(
 
    //kdf
    for (const auto& key : kdfMap_) {
-      if (key.first == passthroughKdfId) {
+      if (key.first == PASSTHROUGH_KDF_ID) {
          //do not save passthrough kdf on disk
          continue;
       }
@@ -720,7 +720,7 @@ const KdfId& DecryptedDataContainer::getKdfForSetNew(
       const auto& unlockKeyIter =
          decryptedData_.encryptionKeys.at(unlockKeyId);
       const auto& kdfId = unlockKeyIter->derivedKeys_.begin()->first;
-      if (kdfId == passthroughKdfId) {
+      if (kdfId == PASSTHROUGH_KDF_ID) {
          throw DecryptedDataContainerException("target key has no kdf");
       }
       return kdfId;
@@ -981,7 +981,7 @@ void DecryptedDataContainer::eraseEncryptionKey(
       //create new cipher, pointing to the default encryption key
       //and passthrough kdf
       auto newCipher = std::make_unique<Cipher_AES>(
-         KdfId{passthroughKdfId}, defaultEncryptionKeyId_
+         KdfId{PASSTHROUGH_KDF_ID}, defaultEncryptionKeyId_
       );
 
       //encrypt master key

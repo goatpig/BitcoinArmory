@@ -15,41 +15,52 @@ AS_IF([test "$CXXFLAGS" = "-g -O2"] ,[AC_SUBST(CXXFLAGS, [ ])])
 
 #build tests arg
 AC_ARG_ENABLE([tests],
-              AS_HELP_STRING([--enable-tests],
-              [build with test suites @<:@default=no@:>@]),
-              [want_tests="$enableval"], [want_tests=no])
+  AS_HELP_STRING([--enable-tests],
+    [build with test suites @<:@default=no@:>@]),
+  [want_tests="$enableval"], [want_tests=no])
 
 #build benchmarks
 AC_ARG_ENABLE([benchmark],
-              AS_HELP_STRING([--enable-benchmark],
-              [build with benchmark suites @<:@default=no@:>@]),
-              [want_benchmark=$enableval], [want_benchmark=no])
+  AS_HELP_STRING([--enable-benchmark],
+    [build with benchmark suites @<:@default=no@:>@]),
+  [want_benchmark=$enableval], [want_benchmark=no])
 
 #build debug arg
 AC_ARG_ENABLE([debug],
-              AS_HELP_STRING([--enable-debug],
-              [compile with debug symbols @<:@default=no@:>@]),
-              [want_debug="$enableval"], [want_debug=no])
+  AS_HELP_STRING([--enable-debug],
+    [compile with debug symbols @<:@default=no@:>@]),
+  [want_debug="$enableval"], [want_debug=no])
+
+#compile with ASAN
+AC_ARG_WITH([asan],
+  AS_HELP_STRING([--with-asan],
+    [build with ASAN @<:@default=no@:>@]),
+  [with_asan="$withval"], [with_asan=no])
 
 #build client arg
 AC_ARG_WITH([client],
-              AS_HELP_STRING([--without-client],
-              [do not build client @<:@default=no@:>@]),
-              [with_client="$withval"], [with_client=yes])
+  AS_HELP_STRING([--without-client],
+    [do not build client @<:@default=no@:>@]),
+  [with_client="$withval"], [with_client=yes])
 
-# Custom libwebsockets path. This will be a mandatory flag, even if the user
-# uses /usr/local. The problem is that Ubuntu has a pretty old version of LWS.
-# We should just use a newer version and link it in.
+# Custom libwebsockets path. If you use system LWS, beware that the
+# version may mismatch what Armory targets. You will also have to link
+# with OpenSSL.
 AC_ARG_WITH([own-lws],
-    AS_HELP_STRING([--with-own-lws],
+  AS_HELP_STRING([--with-own-lws],
     [pass path of your own lws binary and headers @<:@default=no@:>@]),
-    [with_own_lws="$withval"], [with_own_lws=no])
+  [with_own_lws="$withval"], [with_own_lws=no])
 
 # Custom libbtc path
 AC_ARG_WITH([own-libbtc],
-    AS_HELP_STRING([--with-own-libbtc],
+  AS_HELP_STRING([--with-own-libbtc],
     [pass path of your own libbtc binary and headers @<:@default=no@:>@]),
-    [with_own_libbtc="$withval"], [with_own_libbtc=no])
+  [with_own_libbtc="$withval"], [with_own_libbtc=no])
+
+if test "x$with_asan" = "xyes"; then
+  CFLAGS="$CFLAGS -fsanitize=address -fno-omit-frame-pointer"
+  CXXFLAGS="$CXXFLAGS -fsanitize=address -fno-omit-frame-pointer"
+fi
 
 if test "x$want_debug" = "xyes" -a $ac_cv_c_compiler_gnu != no; then
   CFLAGS="$CFLAGS -O0 -g3"
@@ -130,7 +141,7 @@ case $host in
             export PKG_CONFIG_PATH
         fi
         libuv_prefix=`$BREW --prefix libuv 2>/dev/null`
-        if test x$openssl_prefix != x; then
+        if test x$libuv_prefix != x; then
             PKG_CONFIG_PATH="$libuv_prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
             export PKG_CONFIG_PATH
         fi
@@ -182,6 +193,23 @@ dnl Check for capnproto compiler
 AC_PATH_PROG([CAPNPC], [capnpc], [])
 AS_IF([test x"$CAPNPC" = x],
   [AC_MSG_ERROR([cannot find capnpc (the capnproto compiler)])])
+
+dnl LMDB 1.0 changed the on-disk format: it can't open LMDB 0.9 files and
+dnl LMDB 0.9 can't open 1.0 files. Its development branch (mdb.master3,
+dnl the LMDB repo default) already writes the new format and reports
+dnl 0.9.90. Armory stays on the 0.9 format on all platforms.
+AC_MSG_CHECKING([LMDB version])
+AC_COMPUTE_INT([lmdb_version], [MDB_VERSION_FULL], [[#include <lmdb.h>]],
+  [AC_MSG_ERROR([lmdb.h not found or unusable])])
+lmdb_version="`expr $lmdb_version / 16777216`.`expr $lmdb_version / 65536 % 256`.`expr $lmdb_version % 65536`"
+AC_MSG_RESULT([$lmdb_version])
+AC_COMPILE_IFELSE([AC_LANG_SOURCE([[
+#include <lmdb.h>
+#if MDB_VERSION_FULL >= MDB_VERINT(0, 9, 90)
+# error LMDB 1.0 file format
+#endif
+]])], [],
+  [AC_MSG_ERROR([LMDB $lmdb_version is not supported: it uses the LMDB 1.0 file format, which can't open LMDB 0.9 files; build LMDB 0.9 from source, see build_instructions])])
 
 if test x$use_pkgconfig$with_own_lws = xyesno; then
     PKG_CHECK_MODULES_STATIC([WEBSOCKETS], [libwebsockets_static >= 3.0.1],,[AC_MSG_ERROR(libwebsockets_static >= 3.0.1 not found.)])
@@ -388,6 +416,8 @@ if test x$want_tests = xyes; then
     AC_CONFIG_LINKS(cppForSwig/reorgTest/ZCtx.tx:cppForSwig/reorgTest/ZCtx.tx)
 
     AC_CONFIG_LINKS(cppForSwig/gtest/input_files/legacy.wallet:cppForSwig/gtest/input_files/legacy.wallet)
+    AC_CONFIG_LINKS(cppForSwig/gtest/input_files/bip150v0_srv1/identity-key-ipv4:cppForSwig/gtest/input_files/bip150v0_srv1/identity-key-ipv4)
+    AC_CONFIG_LINKS(cppForSwig/gtest/input_files/bip150v0_cli1/identity-key-ipv4:cppForSwig/gtest/input_files/bip150v0_cli1/identity-key-ipv4)
 fi
 
 AC_OUTPUT
@@ -406,6 +436,7 @@ echo "  ac_configure_args = $ac_configure_args"
 echo "  with tests        = $want_tests"
 echo "  with benchmarks   = $want_benchmark"
 echo "  debug symbols     = $want_debug"
+echo "  address sanitizer = $with_asan"
 echo "  with client       = $build_client"
 echo "  custom lws path   = $with_own_lws"
 echo "  custom libbtc     = $with_own_libbtc"

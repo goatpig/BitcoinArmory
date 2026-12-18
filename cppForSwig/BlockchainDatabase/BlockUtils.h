@@ -5,7 +5,7 @@
 //  See LICENSE-ATI or http://www.gnu.org/licenses/agpl.html                  //
 //                                                                            //
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -21,7 +21,7 @@
 #include <exception>
 #include <functional>
 
-#include <bdmenums.h>
+#include <Progress.h>
 #include "ScrAddrFilter.h"
 
 class BlockFiles;
@@ -65,25 +65,6 @@ namespace Node
    }
 }
 
-///////////////////////////////////////////////////////////////////////////////
-struct ProgressData
-{
-   BDMPhase phase_;
-   double progress_;
-   unsigned time_;
-   unsigned numericProgress_;
-   std::vector<std::string> wltIDs_;
-
-   ProgressData(void)
-   {}
-
-   ProgressData(BDMPhase phase, double prog,
-      unsigned time, unsigned numProg, std::vector<std::string> wltIDs) :
-      phase_(phase), progress_(prog), time_(time),
-      numericProgress_(numProg), wltIDs_(wltIDs)
-   {}
-};
-
 ////////////////////////////////////////////////////////////////////////////////
 class BlockDataManager
 {
@@ -98,28 +79,27 @@ private:
    std::shared_ptr<Armory::Database::Builder> dbBuilder_;
    std::shared_ptr<Armory::ZeroConf::ZeroConfContainer> zeroConfCont_;
 
-   std::function<bool(void)> shutdownLbd_;
    std::atomic_int32_t BDMstate_;
    std::exception_ptr exceptPtr_ = nullptr;
 
    unsigned checkTransactionCount_ = 0;
-   mutable std::shared_ptr<std::mutex> nodeStatusPollMutex_;
    Armory::Threading::Queue<std::shared_ptr<BDVNotificationHook>> oneTimeHooks_;
-   std::unique_ptr<std::promise<bool>> startPromise_;
+   std::promise<bool> startPromise_;
+   std::shared_future<bool> startFuture_;
 
 public:
-   typedef std::function<void(BDMPhase, double,unsigned, unsigned)> ProgressCallback;
    std::shared_ptr<Node::Core::P2P::Iface> processNode, watchNode;
    std::shared_future<bool> isReadyFuture;
    mutable std::shared_ptr<Node::Core::RPC::Iface> nodeRPC;
 
-   Armory::Threading::TimedQueue<std::unique_ptr<BDV_Notification>> notificationStack;
+   std::shared_ptr<Armory::Threading::TimedQueue<
+      std::unique_ptr<BDV_Notification>>> notificationQueue;
 
 private:
-   bool loadDiskState(const ProgressCallback&);
+   bool loadDiskState(const Armory::BDMProgress::ReportFunc&);
 
 public:
-   BlockDataManager(std::function<bool(void)>);
+   BlockDataManager(void);
    ~BlockDataManager(void);
 
    std::shared_ptr<Armory::Blockchain> blockchain(void) const;
@@ -129,12 +109,12 @@ public:
    std::shared_ptr<ScrAddrFilter> getScrAddrFilter(void) const;
 
    void openDatabase(void);
-   bool doInitialSyncOnLoad(BdmInitMode, const ProgressCallback&);
+   bool doInitialSyncOnLoad(BdmInitMode, const Armory::BDMProgress::ReportFunc&);
    bool hasException(void) const;
    std::exception_ptr getException(void) const;
 
    Armory::ReorganizationState readBlkFileUpdate(void);
-   Armory::Hash32 applyBlockRangeToDB(ProgressCallback,
+   Armory::Hash32 applyBlockRangeToDB(const Armory::BDMProgress::ReportFunc&,
       uint32_t, ScrAddrFilter&);
    std::pair<Armory::Hash32, Armory::Hash32> getLastScannedRange(void) const;
 
@@ -147,11 +127,10 @@ public:
 
    void signalStart(bool);
    bool waitOnStartSignal(void);
-   void triggerShutdown(void);
    void shutdown(void);
    void cleanup(void);
    bool isRunning(void) const;
-   void blockUntilReady(void) const;
+   BDMState waitUntilReady(std::chrono::milliseconds) const;
    bool isReady(void) const;
    void resetDatabases(BdmInitMode);
 

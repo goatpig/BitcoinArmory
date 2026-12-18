@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig.                                         //
+//  Copyright (C) 2016-2026, goatpig.                                         //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -11,12 +11,6 @@
    #include <windows.h>
 #endif
 
-#include <string>
-#include <iostream>
-#include <sstream>
-#include <chrono>
-
-#include <Utils/ArmoryErrors.h>
 #include <Utils/ArmoryConfig.h>
 #include <Utils/Cryptography.h>
 #include <Utils/BIP150_151.h>
@@ -28,8 +22,8 @@
 
 #include "BDM_mainthread.h"
 #include "Server.h"
+#include "BDM_Server.h"
 #include "TerminalPassphrasePrompt.h"
-#include <btc/ecc.h>
 
 using namespace Armory;
 using namespace std::chrono_literals;
@@ -59,9 +53,8 @@ int main(int argc, char* argv[])
    }
 
    auto logFilePath = Config::Pathing::logFilePath(LOG_FILE_NAME).string();
-   STARTLOGGING(logFilePath, LogLvlDebug);
+   STARTLOGGING(logFilePath, LogLvlInfo);
    if (Config::NetworkSettings::ephemeralPeers()) {
-      LOGDISABLESTDOUT();
       if (Config::NetworkSettings::oneWayAuth()) {
          LOGERR << "--ephemeral and --oneWayAuth are mutually exclusive for db";
          exit(-3);
@@ -88,13 +81,13 @@ int main(int argc, char* argv[])
          LOGINFO << "no server peers store found, creating one...";
          auto passLbd = TerminalPassphrasePrompt::getLambda(
             "new server peers store");
-         auto passWrapper = [&passLbd]()->std::unique_ptr<Passphrase::Params>
+         auto passWrapper = [&passLbd]()
          {
             auto result = passLbd({});
             if (!result.success) {
                throw std::runtime_error("peers store init was rejected");
             }
-            return std::make_unique<Passphrase::Params>(
+            return std::make_unique<Passphrase::PassAndParams>(
                250ms, 0, std::move(result.passphrase));
          };
          NetworkPeers::PeerStore::bootstrapWallet(
@@ -106,12 +99,6 @@ int main(int argc, char* argv[])
             "server peers store");
          WebSocketServer::initPeerStore({peerFilePath, passLbd});
       }
-      NetworkPeers::PeerKey myKey{WebSocketServer::getOwnPublicKey(),
-         Config::NetworkSettings::oneWayAuth() ?
-         NetworkPeers::PeerType::ServerOneWay :
-         NetworkPeers::PeerType::ServerTwoWay
-      };
-      LOGINFO << "This is my key: " << myKey.toHumanReadable();
    }
 
    LOGINFO << "Running on " << Config::DBSettings::threadCount() << " threads";
@@ -137,12 +124,10 @@ int main(int argc, char* argv[])
 
    //start blockchain service
    bdmThread.start(Config::DBSettings::initMode());
-   if (!Config::DBSettings::checkChain()) {
-      WebSocketServer::start(bdmThread.bdm(), false);
-      LOGINFO << "WS server has shut down" << std::endl;
-   } else {
-      bdmThread.join();
-   }
+
+   //start LWS server, it will return on shutdown
+   auto clients = std::make_shared<Clients>(bdmThread.bdm());
+   WebSocketServer::start(clients);
 
    //shutdown BDM and cleanup crypto contexts
    bdmThread.shutdown();

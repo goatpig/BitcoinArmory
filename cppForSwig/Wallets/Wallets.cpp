@@ -104,7 +104,7 @@ std::shared_ptr<AddressAccount> AssetWallet::createAccount(
    it's a 256 bits rng pull already
    */
    auto cipher = std::make_unique<Encryption::Cipher_AES>(
-      KdfId{Encryption::passthroughKdfId},
+      KdfId{Encryption::PASSTHROUGH_KDF_ID},
       decryptedData_->getMasterEncryptionKeyId());
 
    //instantiate AddressAccount object from AccountType
@@ -958,6 +958,12 @@ void AssetWallet::eraseControlPassphrase(const Passphrase::UnlockFunc& passLbd)
 ////////////////////////////////////////////////////////////////////////////////
 void AssetWallet::setComment(const BinaryData& key, const std::string& comment)
 {
+   //the GUI clears a comment by setting it to an empty string
+   if (comment.empty()) {
+      deleteComment(key);
+      return;
+   }
+
    auto accPtr = getMetaAccount(MetaAccountType::Comments);
    auto uniqueTx = iface_->beginWriteTransaction(dbName_);
    std::shared_ptr<IO::DBIfaceTransaction> sharedTx(move(uniqueTx));
@@ -1579,8 +1585,8 @@ std::shared_ptr<AssetWallet_Single> AssetWallet_Single::initWalletDbWithPubRoot(
       auto ctrlParams = params.setCtrlPassObj.get();
       IO::WalletDBInterface::initWalletHeaderObject(headerPtr, ctrlParams);
    } catch (const std::exception&) {
-      Passphrase::Params defaultParams{250ms, 0, {}};
-      IO::WalletDBInterface::initWalletHeaderObject(headerPtr, defaultParams);
+      Passphrase::PassAndParams emptyPass{250ms, 0, {}};
+      IO::WalletDBInterface::initWalletHeaderObject(headerPtr, emptyPass);
    }
    auto walletPtr = std::make_shared<AssetWallet_Single>(
       iface, headerPtr, masterID);
@@ -2383,7 +2389,7 @@ std::filesystem::path AssetWallet_Single::forkWatchingOnly(
       auto headerPtr = std::make_shared<IO::WalletHeader_Single>(
          Armory::Config::BitcoinSettings::getMagicBytes());
       headerPtr->walletID_ = wpd.walletID;
-      Armory::Passphrase::Params params{};
+      Passphrase::PassAndParams params{};
       IO::WalletDBInterface::initWalletHeaderObject(headerPtr, params);
       woIface->addHeader(headerPtr);
    }
