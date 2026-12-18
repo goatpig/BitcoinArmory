@@ -28,7 +28,7 @@ private:
    void decodeBase58(const char*);
    void init(void);
 
-   void setupNode(btc_hdnode&) const;
+   btc_hdnode toNode(void) const;
    void setupFromNode(btc_hdnode&);
 
 public:

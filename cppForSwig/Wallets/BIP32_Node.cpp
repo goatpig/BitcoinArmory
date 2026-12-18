@@ -36,8 +36,11 @@ void BIP32_Node::init()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::setupNode(btc_hdnode& node) const
+btc_hdnode BIP32_Node::toNode() const
 {
+   //a single named return: the node is built in the caller's variable, so
+   //no copy of the keys is left behind for wipeNode to miss
+   btc_hdnode node{};
    if (!chaincode_.empty()) {
       memcpy(node.chain_code, chaincode_.getPtr(), BTC_BIP32_CHAINCODE_SIZE);
    }
@@ -50,6 +53,7 @@ void BIP32_Node::setupNode(btc_hdnode& node) const
    node.depth = depth_;
    node.child_num = child_num_;
    node.fingerprint = parentFingerprint_;
+   return node;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -85,8 +89,7 @@ SecureBinaryData BIP32_Node::encodeBase58() const
 
    size_t result_len = 200;
    SecureBinaryData result(result_len);
-   btc_hdnode node;
-   setupNode(node);
+   auto node = toNode();
 
    if (!isPublic()) {
       btc_hdnode_serialize_private(
@@ -250,8 +253,7 @@ const SecureBinaryData& BIP32_Node::getPublicKey() const
 ////////////////////////////////////////////////////////////////////////////////
 void BIP32_Node::derivePrivate(unsigned id)
 {
-   btc_hdnode node;
-   setupNode(node);
+   auto node = toNode();
    if (!btc_hdnode_private_ckd(&node, id)) {
       wipeNode(node);
       throw std::runtime_error("failed to derive bip32 private key");
@@ -262,8 +264,7 @@ void BIP32_Node::derivePrivate(unsigned id)
 ////////////////////////////////////////////////////////////////////////////////
 void BIP32_Node::derivePublic(unsigned id)
 {
-   btc_hdnode node;
-   setupNode(node);
+   auto node = toNode();
    if (!btc_hdnode_public_ckd(&node, id)) {
       wipeNode(node);
       throw std::runtime_error("failed to derive bip32 public key");
