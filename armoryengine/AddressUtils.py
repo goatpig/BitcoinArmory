@@ -14,6 +14,9 @@ import traceback
 import binascii
 
 from armoryengine.BinaryPacker import BinaryPacker, UINT8, BINARY_CHUNK
+from armoryengine.ArmoryUtils import CPP_TXOUT_STDHASH160, \
+   CPP_TXOUT_STDPUBKEY33, CPP_TXOUT_STDPUBKEY65, CPP_TXOUT_MULTISIG, \
+   CPP_TXOUT_P2SH, CPP_TXOUT_P2WPKH, CPP_TXOUT_P2WSH
 from armoryengine.ArmoryUtils import DATATYPE, ADDRBYTE, P2SHBYTE, \
    binary_to_hex, prettyHex, hash256, hash160, SCRADDR_BYTE_LIST, \
    ADDRBYTE, P2SHBYTE, PRIVKEYBYTE, computeChecksum, LOGERROR
