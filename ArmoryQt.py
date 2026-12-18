@@ -45,10 +45,11 @@ from armoryengine.ArmoryUtils import HMAC256, \
    getRandomHexits_NotSecure, coin2strNZS, bytesToHumanSize, hash256, \
    hex_switchEndian, BLOCKEXPLORE_NAME, getBridgeArgList, \
    getLastBytesOfFile, ARMORY_LOG_FILE, ARMCPP_LOG_FILE, ARMDB_LOG_FILE, \
-   BIGENDIAN, BLOCKEXPLORE_URL_TX
+   BIGENDIAN, BLOCKEXPLORE_URL_TX, parseBitcoinURI, ADDRBYTE, P2SHBYTE, \
+   SCRADDR_P2WPKH_BYTE, SCRADDR_P2WSH_BYTE, BLOCKCHAINS, MAGIC_BYTES
 from armoryengine.Settings import TheSettings
-from armoryengine.AddressUtils import base58_to_binary, Hash160ToScrAddr, \
-   hash160_to_addrStr, addrStr_to_hash160, scrAddr_to_script, LOGRAWDATA
+from armoryengine.AddressUtils import Hash160ToScrAddr, hash160_to_addrStr, \
+   addrStr_to_hash160, scrAddr_to_script, LOGRAWDATA
 
 from armoryengine.CppBridge import TheBridge
 from armoryengine.UserAddressUtils import getScriptForUserStringImpl, \
@@ -1437,35 +1438,42 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       if 'address' not in uriDict:
          if click:
-            QtWidgets.QMessageBox.warning(self, self.tr('The "bitcoin:" link you just clicked '
+            QtWidgets.QMessageBox.warning(self, self.tr('No Address'),
+               self.tr('The "bitcoin:" link you just clicked '
                'does not even contain an address!  There is nothing that '
                'Armory can do with this link!'), QtWidgets.QMessageBox.Ok)
          else:
-            QtWidgets.QMessageBox.warning(self, self.tr('The "bitcoin:" link you just entered '
+            QtWidgets.QMessageBox.warning(self, self.tr('No Address'),
+               self.tr('The "bitcoin:" link you just entered '
                'does not even contain an address!  There is nothing that '
                'Armory can do with this link!'), QtWidgets.QMessageBox.Ok)
          LOGERROR('No address in "bitcoin:" link!  Nothing to do!')
          return {}
 
-      # Verify the URI is for the same network as this Armory instnance
-      theAddrByte = checkAddrType(base58_to_binary(uriDict['address']))
-      if theAddrByte!=-1 and not theAddrByte in [ADDRBYTE, P2SHBYTE]:
-         net = 'Unknown Network'
-         if theAddrByte in NETWORKS:
-            net = NETWORKS[theAddrByte]
+      # Verify the URI is for the same network as this Armory instance. The
+      # bridge parses base58 and bech32 addresses and only takes bech32 ones
+      # for this network; base58 ones carry their network in the prefix.
+      try:
+         scrAddr = TheBridge.scriptUtils.getScrAddrForAddrStr(
+            uriDict['address'])
+         onThisNetwork = scrAddr[0:1] in (ADDRBYTE, P2SHBYTE,
+            SCRADDR_P2WPKH_BYTE, SCRADDR_P2WSH_BYTE)
+      except Exception:
+         onThisNetwork = False
+
+      if not onThisNetwork:
+         netName = BLOCKCHAINS.get(MAGIC_BYTES, 'this network')
          if click:
-            QtWidgets.QMessageBox.warning(self, self.tr('Wrong Network!'),
+            QtWidgets.QMessageBox.warning(self, self.tr('Invalid Address'),
                self.tr('The address for the "bitcoin:" link you just clicked is '
-               'for the wrong network!  You are on the <b>%s</b> '
-               'and the address you supplied is for the '
-               '<b>%s</b>!' % (NETWORKS[ADDRBYTE], net)), QtWidgets.QMessageBox.Ok)
+               'not a valid address on the <b>%s</b>.' % netName),
+               QtWidgets.QMessageBox.Ok)
          else:
-            QtWidgets.QMessageBox.warning(self, self.tr('Wrong Network!'),
+            QtWidgets.QMessageBox.warning(self, self.tr('Invalid Address'),
                self.tr('The address for the "bitcoin:" link you just entered is '
-               'for the wrong network!  You are on the <b>%s</b> '
-               'and the address you supplied is for the '
-               '<b>%s</b>!' % (NETWORKS[ADDRBYTE], net)), QtWidgets.QMessageBox.Ok)
-         LOGERROR('URI link is for the wrong network!')
+               'not a valid address on the <b>%s</b>.' % netName),
+               QtWidgets.QMessageBox.Ok)
+         LOGERROR('URI link address is not valid on this network')
          return {}
 
       # If the URI contains "req-" strings we don't recognize, throw error
