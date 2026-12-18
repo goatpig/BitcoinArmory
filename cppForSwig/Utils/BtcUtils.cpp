@@ -1156,8 +1156,10 @@ BinaryData BtcUtils::computeDataId(const SecureBinaryData& data,
 BinaryData BtcUtils::getScrAddrForAddrStr(const std::string& addrStr)
 {
    BinaryData scrAddr;
+   bool isBase58 = false;
    try {
       scrAddr = base58toScrAddr(addrStr);
+      isBase58 = true;
    } catch (const std::exception&) {
       auto scrAddrPair = BtcUtils::segWitAddressToScrAddr(addrStr);
       if (scrAddrPair.second != 0) {
@@ -1191,6 +1193,20 @@ BinaryData BtcUtils::getScrAddrForAddrStr(const std::string& addrStr)
    if (scrAddr.empty()) {
       throw std::runtime_error(
          "[getScrAddrForAddrStr] failed to create recipient");
+   }
+
+   //bech32 is checked against this network's prefix when decoded, base58
+   //carries its network in the version byte: take this network's P2PKH
+   //and P2SH only, with a 20 byte hash
+   if (isBase58) {
+      auto prefix = scrAddr.getPtr()[0];
+      if (scrAddr.getSize() != 21 || (
+         prefix != Armory::Config::BitcoinSettings::getPubkeyHashPrefix() &&
+         prefix != Armory::Config::BitcoinSettings::getScriptHashPrefix())) {
+         throw std::runtime_error(
+            "[getScrAddrForAddrStr] not a P2PKH or P2SH address for "
+            "this network");
+      }
    }
    return scrAddr;
 }

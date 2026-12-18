@@ -391,6 +391,60 @@ TEST_F(AddressTests, base58_Tests)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(AddressTests, getScrAddrForAddrStr_Network)
+{
+   //mainnet P2PKH, P2SH, P2WPKH
+   EXPECT_EQ(BtcUtils::getScrAddrForAddrStr(
+      "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvM"),
+      READHEX("00010966776006953d5567439e5e39f86a0d273bee"));
+   EXPECT_EQ(BtcUtils::getScrAddrForAddrStr(
+      "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"),
+      READHEX("05b472a266d0bd89c13706a4132ccfb16f7c3b9fcb"));
+   EXPECT_EQ(BtcUtils::getScrAddrForAddrStr(
+      "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"),
+      READHEX("90751e76e8199196d454941c45d1b3a323f1433bd6"));
+
+   //testnet P2PKH, P2SH, P2WPKH, a WIF private key and a mainnet prefix
+   //with a 32 byte payload are refused on mainnet
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"), std::runtime_error);
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "2MzQwSSnBHWHqSAqtTVQ6v47XtaisrJa1Vc"), std::runtime_error);
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"), std::runtime_error);
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"),
+      std::runtime_error);
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "1SkB92YpWm4Q2ijQHH34cqbKkCZWszsiQgHVjtNeFF2Ds6STz"),
+      std::runtime_error);
+
+   //and the other way around on testnet
+   Config::reset();
+   Config::parseArgs({
+      "--offline",
+      "--testnet",
+      "--datadir=./fakehomedir" },
+      Config::ProcessType::DB);
+
+   EXPECT_EQ(BtcUtils::getScrAddrForAddrStr(
+      "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"),
+      READHEX("6f243f1394f44554f4ce3fd68649c19adc483ce924"));
+   EXPECT_EQ(BtcUtils::getScrAddrForAddrStr(
+      "2MzQwSSnBHWHqSAqtTVQ6v47XtaisrJa1Vc"),
+      READHEX("c44e9f39ca4688ff102128ea4ccda34105324305b0"));
+   EXPECT_EQ(BtcUtils::getScrAddrForAddrStr(
+      "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"),
+      READHEX("90751e76e8199196d454941c45d1b3a323f1433bd6"));
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvM"), std::runtime_error);
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"), std::runtime_error);
+   EXPECT_THROW(BtcUtils::getScrAddrForAddrStr(
+      "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"), std::runtime_error);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(AddressTests, bech32_Tests)
 {
    BinaryData pubkey =
