@@ -122,7 +122,7 @@ ScriptRecipient::fromScript(BinaryDataRef dataRef)
 std::shared_ptr<ScriptRecipient> ScriptRecipient::fromPSBT(
    BinaryRefReader& brr, const TxOut& txout)
 {
-   auto globalDataPairs = BtcUtils::getPSBTDataPairs(brr);
+   auto globalDataPairs = PSBT::getPSBTDataPairs(brr);
    std::map<BinaryData, BIP32_AssetPath> bip32Paths;
    std::map<BinaryData, BinaryData> prioprietaryPSBTData;
    std::map<BinaryData, BinaryData> scriptsPSBTData;

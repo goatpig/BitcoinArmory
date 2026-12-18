@@ -9526,7 +9526,7 @@ TEST_F(ExtrasTest, PSBT_DuplicateKey)
    {
       auto map = READHEX("0100" "0101" "0100" "0102" "00");
       BinaryRefReader brr(map.getRef());
-      EXPECT_THROW(BtcUtils::getPSBTDataPairs(brr), std::runtime_error);
+      EXPECT_THROW(PSBT::getPSBTDataPairs(brr), PSBT::DeserError);
    }
 
    //same values under different keys are fine
@@ -9534,7 +9534,7 @@ TEST_F(ExtrasTest, PSBT_DuplicateKey)
       auto map = READHEX("0100" "0101" "0101" "0101" "00");
       BinaryRefReader brr(map.getRef());
       std::map<BinaryDataRef, BinaryDataRef> pairs;
-      EXPECT_NO_THROW(pairs = BtcUtils::getPSBTDataPairs(brr));
+      EXPECT_NO_THROW(pairs = PSBT::getPSBTDataPairs(brr));
       EXPECT_EQ(pairs.size(), 2U);
       EXPECT_EQ(brr.getSizeRemaining(), 0U);
    }
@@ -9569,7 +9569,7 @@ TEST_F(ExtrasTest, PSBT_DuplicateKey)
       bw.put_BinaryDataRef(psbt.getSliceRef(5, entryEnd - 5));
       bw.put_BinaryDataRef(psbt.getSliceRef(entryEnd,
          psbt.getSize() - entryEnd));
-      EXPECT_ANY_THROW(Signer::fromPSBT(bw.getDataRef()));
+      EXPECT_THROW(Signer::fromPSBT(bw.getDataRef()), PSBT::DeserError);
    }
 }
 

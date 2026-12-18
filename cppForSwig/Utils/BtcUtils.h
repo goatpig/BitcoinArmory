@@ -230,6 +230,5 @@ namespace Armory
       std::pair<BinaryData, int> segWitAddressToScrAddr(const std::string&);
 
       BinaryData extractRSFromDERSig(BinaryDataRef);
-      std::map<BinaryDataRef, BinaryDataRef> getPSBTDataPairs(BinaryRefReader&);
    }
 }

@@ -1901,26 +1901,3 @@ BinaryData BtcUtils::extractRSFromDERSig(BinaryDataRef bdr)
 
    return output.getData();
 }
-
-////
-std::map<BinaryDataRef, BinaryDataRef> BtcUtils::getPSBTDataPairs(
-   BinaryRefReader& brr)
-{
-   std::map<BinaryDataRef, BinaryDataRef> result;
-   while (true) {
-      auto keylen = brr.get_var_int();
-      if (keylen == 0) {
-         break;
-      }
-      auto key = brr.get_BinaryDataRef(keylen);
-
-      auto vallen = brr.get_var_int();
-      auto val = brr.get_BinaryDataRef(vallen);
-
-      //BIP174: keys are unique within a map
-      if (!result.emplace(key, val).second) {
-         throw std::runtime_error("duplicate PSBT key");
-      }
-   }
-   return result;
-}
