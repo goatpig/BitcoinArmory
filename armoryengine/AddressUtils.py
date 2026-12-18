@@ -320,6 +320,12 @@ def addrTypeInSet(addrType, addrTypeSet):
    if addrType in addrTypeSet:
       return True
 
+   #a P2PKH output script doesn't show whether its key is compressed, so
+   #uncompressed P2PKH (the Armory legacy default) matches a P2PKH output
+   if addrType == AddressEntryType_P2PKH + AddressEntryType_Uncompressed and \
+      AddressEntryType_P2PKH in addrTypeSet:
+      return True
+
    def nestedSearch(nestedType):
       if not (addrType & nestedType):
          return False
