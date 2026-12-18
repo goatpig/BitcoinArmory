@@ -5900,6 +5900,56 @@ TEST_F(ScrAddrFilterTests, BDMInitFailed)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(ConfigTests, ServerMode)
+{
+   std::filesystem::path homedir("./fakehomedir");
+   FileUtils::removeDirectory(homedir);
+   std::filesystem::create_directory(homedir);
+
+   auto parse = [](const std::vector<std::string>& extra)
+   {
+      Armory::Config::reset();
+      std::vector<std::string> args{"--datadir=./fakehomedir", "--offline"};
+      args.insert(args.end(), extra.begin(), extra.end());
+      Armory::Config::parseArgs(args, Armory::Config::ProcessType::DB);
+   };
+   using Armory::Config::NetworkSettings;
+   using Armory::Config::ServerMode;
+
+   //no flag: 127.0.0.1, 1-way auth
+   parse({});
+   EXPECT_EQ(NetworkSettings::serverMode(), ServerMode::OneWayLocal);
+   EXPECT_TRUE(NetworkSettings::oneWayAuth());
+   EXPECT_FALSE(NetworkSettings::isPublic());
+
+   //--ephemeral: 127.0.0.1, 2-way auth
+   parse({"--ephemeral"});
+   EXPECT_EQ(NetworkSettings::serverMode(), ServerMode::TwoWayLocal);
+   EXPECT_FALSE(NetworkSettings::oneWayAuth());
+   EXPECT_FALSE(NetworkSettings::isPublic());
+
+   //--public: all interfaces, 1-way auth
+   parse({"--public"});
+   EXPECT_EQ(NetworkSettings::serverMode(), ServerMode::OneWayPublic);
+   EXPECT_TRUE(NetworkSettings::oneWayAuth());
+   EXPECT_TRUE(NetworkSettings::isPublic());
+
+   //--public-withauth: all interfaces, 2-way auth
+   parse({"--public-withauth"});
+   EXPECT_EQ(NetworkSettings::serverMode(), ServerMode::TwoWayPublic);
+   EXPECT_FALSE(NetworkSettings::oneWayAuth());
+   EXPECT_TRUE(NetworkSettings::isPublic());
+
+   //mode conflicts are caught at parseArgs
+   EXPECT_THROW(parse({"--public", "--public-withauth"}), DbErrorMsg);
+   EXPECT_THROW(parse({"--public", "--ephemeral"}), DbErrorMsg);
+   EXPECT_THROW(parse({"--public-withauth", "--ephemeral"}), DbErrorMsg);
+
+   Armory::Config::reset();
+   FileUtils::removeDirectory(homedir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST(PRNGTest, FortunaTest)
 {
    unsigned sampleSize = 1000000;

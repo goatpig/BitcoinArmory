@@ -405,7 +405,12 @@ void WebSocketServer::webSocketService(int port)
 
    struct lws_context_creation_info info;
    struct lws_vhost *vhost;
-   const char *iface = nullptr;
+   //loopback only, unless the db was started with --public or
+   //--public-withauth
+   const char *iface = "127.0.0.1";
+   if (Config::NetworkSettings::isPublic()) {
+      iface = nullptr;
+   }
    int uid = -1, gid = -1;
    int opts = 0;
 

@@ -338,7 +338,7 @@ namespace {
    Network::port_t freePort()
    {
       /*
-      Bind a socket to port 0 on the wildcard address, which is where
+      Bind a socket to port 0 on 127.0.0.1, which is where the automated
       ArmoryDB listens, and read back the port the OS picked. Returns 0
       if that fails.
       */
@@ -351,8 +351,9 @@ namespace {
          return 0;
       }
 
-      sockaddr_in addr{}; //zeroed: INADDR_ANY, port 0
+      sockaddr_in addr{}; //zeroed: port 0
       addr.sin_family = AF_INET;
+      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
       socklen_t addrLen = sizeof(addr);
       auto result = ::bind(sockfd, (sockaddr*)&addr, addrLen) == 0 &&
          getsockname(sockfd, (sockaddr*)&addr, &addrLen) == 0;
