@@ -1730,13 +1730,16 @@ const AssetId& AssetWallet_Single::derivePrivKeyFromPath(
 
    for (unsigned i=0; i<derPath.size(); i++) {
       if (!btc_hdnode_private_ckd(&hdNode, derPath[i])) {
+         BIP32_Node::wipeNode(hdNode);
          throw std::runtime_error("failed to derive bip32 private key");
       }
    }
 
-   //add to decrypted data container and return id
-   return decryptedData_->insertClearTextAssetData(
+   //add to decrypted data container, wipe the node and return id
+   const auto& id = decryptedData_->insertClearTextAssetData(
       hdNode.private_key, BTC_ECKEY_PKEY_LENGTH);
+   BIP32_Node::wipeNode(hdNode);
+   return id;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
