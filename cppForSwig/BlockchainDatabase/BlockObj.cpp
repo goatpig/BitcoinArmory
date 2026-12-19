@@ -21,6 +21,16 @@
 #include <Utils/DBUtils.h>
 #include <Utils/Cryptography.h>
 
+/*
+  raw header      (80)
++ numBlockBytes_  (4)
++ numTx_          (4)
++ blkFileOffset_  (8)
++ blkFileId_      (2)
++ checkState_     (1)
+*/
+#define SERIALIZED_DB_SIZE 99
+
 using namespace Armory;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -197,20 +207,34 @@ bool Hash32::IsEqual::operator()(
 
 ////////////////////////////////////////////////////////////////////////////////
 // BlockHeader
-BlockHeader::BlockHeader(Hash32& thisHash, Hash32& prevHash, Hash32& merkleRoot,
-   double diff, uint32_t timestamp, uint32_t version) :
-   thisHash_{std::move(thisHash)}, prevHash_{std::move(prevHash)},
-   merkleRoot_{std::move(merkleRoot)}, difficultyDbl_(diff),
-   timestamp_(timestamp), version_(version)
+BlockHeader::BlockHeader(Hash32& bhash, Hash32& prevhash, Hash32& merkle,
+   double diff, uint32_t tstamp, uint32_t ver, uint64_t diffAndNonce) :
+   thisHash{std::move(bhash)}, prevHash{std::move(prevhash)},
+   merkleRoot{std::move(merkle)}, difficultyDbl(diff),
+   timestamp(tstamp), version(ver), diffBitsAndNonce(diffAndNonce)
 {}
 
 BlockHeader::BlockHeader(const uint8_t* ptr, size_t size) :
    BlockHeader{unserialize(ptr, size)}
 {}
 
-BlockHeader::BlockHeader(BinaryDataRef str) :
+BlockHeader::BlockHeader(Types::BlockKey key, BinaryDataRef str) :
    BlockHeader{unserialize(str.getPtr(), str.getSize())}
-{}
+{
+   //this is a deser from db data, it will fail on raw chain data
+   if (str.getSize() != SERIALIZED_DB_SIZE) {
+      throw std::runtime_error("invalid header db size");
+   }
+   uniqueID_ = Types::getBlockIdFromKey(key);
+
+   BinaryRefReader brr{str};
+   brr.advance(80);
+   numBlockBytes_=  brr.get_uint32_t();
+   numTx_ = brr.get_uint32_t();
+   blkFileOffset_ = brr.get_uint64_t();
+   blkFileId_ = brr.get_uint16_t();
+   checkState_ = (MerkleState)brr.get_uint8_t();
+}
 
 ////////
 BlockHeader BlockHeader::unserialize(
@@ -223,9 +247,7 @@ BlockHeader BlockHeader::unserialize(
    //header hash
    BinaryDataRef data{ptr, HEADER_SIZE};
    Hash32 thisHash;
-   if (true) {
-      Cryptography::Hash::getHash256(data, (uint8_t*)&thisHash.data);
-   }
+   Cryptography::Hash::getHash256(data, (uint8_t*)&thisHash.data);
 
    //version
    BinaryRefReader brr(data);
@@ -240,56 +262,40 @@ BlockHeader BlockHeader::unserialize(
    //timestamp
    auto timestamp = brr.get_uint32_t();
 
-   //diff converted into double
-   auto diff = BtcUtils::convertDiffBitsToDouble(brr.get_BinaryData(4));
+   //diff bits and nonce
+   uint64_t diffBitsAndNonce = brr.get_uint64_t();
 
-   return BlockHeader{thisHash, prevHash, merkleRoot, diff, timestamp, version};
+   //diff bits converted into double
+   auto diff = BtcUtils::convertDiffBitsToDouble(
+      (uint32_t)(diffBitsAndNonce & 0xFFFFFFFF));
+
+   return BlockHeader{thisHash, prevHash, merkleRoot,
+      diff, timestamp, version, diffBitsAndNonce};
+}
+
+void BlockHeader::serialize(BinaryWriter& bw) const
+{
+   bw.reserve(bw.getSize() + SERIALIZED_DB_SIZE);
+
+   //reconstructed raw header
+   bw.put_uint32_t(version);
+   bw.put_BinaryDataRef(prevHash.getRef());
+   bw.put_BinaryDataRef(merkleRoot.getRef());
+   bw.put_uint32_t(timestamp);
+   bw.put_uint64_t(diffBitsAndNonce);
+
+   //additional data
+   bw.put_uint32_t(numBlockBytes_);
+   bw.put_uint32_t(numTx_);
+   bw.put_uint64_t(blkFileOffset_);
+   bw.put_uint16_t(blkFileId_);
+   bw.put_uint8_t((uint8_t)checkState_);
 }
 
 ////////
-void BlockHeader::setRawData(BinaryData data)
-{
-   if (data.getSize() != HEADER_SIZE) {
-      throw std::runtime_error("invalid header raw data size");
-   }
-   rawData_ = std::move(data.release());
-}
-
-BinaryDataRef BlockHeader::getRawData() const
-{
-   return BinaryDataRef{&rawData_[0], rawData_.size()};
-}
-
-////////
-const Hash32& BlockHeader::getThisHash() const
-{
-   return thisHash_;
-}
-
-const Hash32& BlockHeader::getPrevHash() const
-{
-   return prevHash_;
-}
-
 const Hash32* BlockHeader::getNextHash() const
 {
    return nextHash_;
-}
-
-const Hash32& BlockHeader::getMerkleRoot() const
-{
-   return merkleRoot_;
-}
-
-////////
-uint32_t BlockHeader::getVersion() const
-{
-   return version_;
-}
-
-uint32_t BlockHeader::getTimestamp() const
-{
-   return timestamp_;
 }
 
 ////////
@@ -315,11 +321,6 @@ bool BlockHeader::isOrphan() const
 }
 
 ////////
-double BlockHeader::getDifficulty() const
-{
-   return difficultyDbl_;
-}
-
 double BlockHeader::getDifficultySum() const
 {
    return difficultySum_;
@@ -379,21 +380,13 @@ void BlockHeader::setUniqueID(Types::BlockId ID)
 }
 
 ////////
-void BlockHeader::checkMerkleRoot(const BinaryData& merkleRoot)
+void BlockHeader::checkMerkleRoot(const BinaryData& mRoot)
 {
-   if (merkleRoot_ == merkleRoot) {
+   if (merkleRoot == mRoot) {
       checkState_ = MerkleState::Valid;
    } else {
       checkState_ = MerkleState::Invalid;
    }
-}
-
-void BlockHeader::setMerkleValid(bool isValid)
-{
-   if (checkState_ != MerkleState::Unchecked) {
-      throw std::runtime_error("merkle already checked");
-   }
-   checkState_ = isValid ? MerkleState::Valid : MerkleState::Invalid;
 }
 
 bool BlockHeader::parsedBlockData() const
@@ -403,17 +396,27 @@ bool BlockHeader::parsedBlockData() const
 
 bool BlockHeader::isMerkleValid() const
 {
-   return checkState_ == MerkleState::Valid;
+   switch (checkState_) {
+      case MerkleState::Invalid:
+         return false;
+
+      case MerkleState::Unchecked: //treat unchecked merkle as valid
+      case MerkleState::Valid:
+         return true;
+
+      default:
+         return false;
+   }
 }
 
 ////////
 void BlockHeader::pprintAlot(std::ostream &)
 {
    std::cout << "Header:   " << getBlockHeight() << std::endl;
-   std::cout << "Hash:     " << getThisHash().toHexStr(true)  << std::endl;
-   std::cout << "Hash:     " << getThisHash().toHexStr(false) << std::endl;
-   std::cout << "PrvHash:  " << getPrevHash().toHexStr(true)  << std::endl;
-   std::cout << "PrvHash:  " << getPrevHash().toHexStr(false) << std::endl;
+   std::cout << "Hash:     " << thisHash.toHexStr(true)  << std::endl;
+   std::cout << "Hash:     " << thisHash.toHexStr(false) << std::endl;
+   std::cout << "PrvHash:  " << prevHash.toHexStr(true)  << std::endl;
+   std::cout << "PrvHash:  " << prevHash.toHexStr(false) << std::endl;
    std::cout << "this*:    " << this << std::endl;
    std::cout << "TotSize:  " << getBlockSize() << std::endl;
    std::cout << "Tx Count: " << numTx_ << std::endl;
@@ -426,7 +429,7 @@ std::size_t BlockHeader::Hasher::operator()(const HeaderPtr& ptr) const
    if (ptr == nullptr) {
       throw std::runtime_error("empty header ptr");
    }
-   return Hash32::Hasher()(ptr->getThisHash());
+   return Hash32::Hasher()(ptr->thisHash);
 }
 
 std::size_t BlockHeader::Hasher::operator()(const Hash32& h32) const
@@ -453,7 +456,7 @@ bool BlockHeader::IsEqual::operator()(
    if (lhs == nullptr || rhs == nullptr) {
       return false;
    }
-   return lhs->getThisHash() == rhs->getThisHash();
+   return lhs->thisHash == rhs->thisHash;
 }
 
 bool BlockHeader::IsEqual::operator()(
@@ -462,7 +465,7 @@ bool BlockHeader::IsEqual::operator()(
    if (lhs == nullptr) {
       return false;
    }
-   return lhs->getThisHash() == rhs;
+   return lhs->thisHash == rhs;
 }
 
 bool BlockHeader::IsEqual::operator()(
@@ -471,7 +474,7 @@ bool BlockHeader::IsEqual::operator()(
    if (rhs == nullptr) {
       return false;
    }
-   return lhs == rhs->getThisHash();
+   return lhs == rhs->thisHash;
 }
 
 bool BlockHeader::IsEqual::operator()(
@@ -480,7 +483,7 @@ bool BlockHeader::IsEqual::operator()(
    if (lhs == nullptr) {
       return false;
    }
-   return Hash32::IsEqual()(lhs->getThisHash(), bd);
+   return Hash32::IsEqual()(lhs->thisHash, bd);
 }
 
 bool BlockHeader::IsEqual::operator()(
@@ -489,7 +492,7 @@ bool BlockHeader::IsEqual::operator()(
    if (rhs == nullptr) {
       return false;
    }
-   return Hash32::IsEqual()(bd, rhs->getThisHash());
+   return Hash32::IsEqual()(bd, rhs->thisHash);
 }
 
 bool BlockHeader::IsEqual::operator()(
@@ -498,7 +501,7 @@ bool BlockHeader::IsEqual::operator()(
    if (lhs == nullptr) {
       return false;
    }
-   return Hash32::IsEqual()(lhs->getThisHash(), bdr);
+   return Hash32::IsEqual()(lhs->thisHash, bdr);
 }
 
 bool BlockHeader::IsEqual::operator()(
@@ -507,5 +510,5 @@ bool BlockHeader::IsEqual::operator()(
    if (rhs == nullptr) {
       return false;
    }
-   return Hash32::IsEqual()(bdr, rhs->getThisHash());
+   return Hash32::IsEqual()(bdr, rhs->thisHash);
 }

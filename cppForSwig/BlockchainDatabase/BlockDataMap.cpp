@@ -56,7 +56,7 @@ size_t BlockData::size() const
 
 const Hash32& BlockData::getHash() const
 {
-   return headerPtr_->getThisHash();
+   return headerPtr_->thisHash;
 }
 
 uint32_t BlockData::uniqueID() const
@@ -129,7 +129,7 @@ std::shared_ptr<BlockData> BlockData::deserialize(
    blockHeader->checkMerkleRoot(merkleroot);
    if (!blockHeader->isMerkleValid()) {
       LOGERR << "merkle root mismatch!";
-      LOGERR << "   header has: " << blockHeader->getMerkleRoot().toHexStr();
+      LOGERR << "   header has: " << blockHeader->merkleRoot.toHexStr();
       LOGERR << "   block yields: " << merkleroot.toHexStr();
       throw BtcUtils::BlockDeserializingException("invalid merkle root");
    }
