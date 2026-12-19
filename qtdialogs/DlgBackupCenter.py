@@ -1376,6 +1376,7 @@ def OpenPaperBackupDialog(backupType, parent, main, wlt, passphrase: str=None):
    if passphrase:
       #cleanup passphrase after 20sec
       def cleanupPassphrase():
+         nonlocal passphrase
          passphrase = None
       TheSignalExecution.callLater(20, cleanupPassphrase)
 
