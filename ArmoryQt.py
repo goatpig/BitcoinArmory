@@ -13,17 +13,13 @@ from io import BytesIO
 from binascii import hexlify, unhexlify
 import logging
 import os
-import random
 import shutil
-import subprocess
 import sys
-import threading
 import time
 import traceback
 import glob
 import html
 from struct import pack
-import qtpy
 from qtpy import QtCore, QtGui, QtWidgets
 
 """
@@ -47,23 +43,19 @@ from armoryengine.ArmoryUtils import HMAC256, \
    unixTimeToFormatStr, binary_to_hex, BTC_HOME_DIR, secondsToHumanTime, \
    LEVELDB_BLKDATA, LEVELDB_HEADERS, LOGPPRINT, hex_to_binary, \
    getRandomHexits_NotSecure, coin2strNZS, bytesToHumanSize, hash256, \
-   DEFAULT_ADDR_TYPE, hex_switchEndian, BLOCKEXPLORE_NAME, getBridgeArgList, \
+   hex_switchEndian, BLOCKEXPLORE_NAME, getBridgeArgList, \
    getLastBytesOfFile, ARMORY_LOG_FILE, ARMCPP_LOG_FILE, ARMDB_LOG_FILE, \
    BIGENDIAN, BLOCKEXPLORE_URL_TX
 from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import base58_to_binary, Hash160ToScrAddr, \
-   hash160_to_addrStr, addrStr_to_hash160, scrAddr_to_script, \
-   scrAddr_to_addrStr, LOGRAWDATA
+   hash160_to_addrStr, addrStr_to_hash160, scrAddr_to_script, LOGRAWDATA
 
-from armoryengine.Block import PyBlock
-from armoryengine.Decorators import RemoveRepeatingExtensions
 from armoryengine.CppBridge import TheBridge
 from armoryengine.UserAddressUtils import getScriptForUserStringImpl, \
    getDisplayStringForScriptImpl
 from armoryengine.BDM import TheBDM, \
    BDM_BLOCKCHAIN_READY, BDM_SCANNING, BDM_UNINITIALIZED, BDM_OFFLINE
 
-from armoryengine.PyBtcWallet import PyBtcWallet
 from armoryengine.Transaction import getTxsByHash
 from armoryengine.WalletUtils import WalletTypes, WalletFilter, \
    determineWalletType, loadWalletsForMainApp
@@ -76,9 +68,7 @@ from qtdialogs.qtdefines import GETFONT, NETWORKMODE, \
    QLabelButton, MSGBOX, saveTableView, createToolTipWidget, \
    CHANGE_ADDR_DESCR_STRING
 
-from qtdialogs.ArmoryDialog import ArmoryDialog
 from qtdialogs.qtdialogs import URLHandler, ArmorySplashScreen, LoadingDisp
-from qtdialogs.DlgMigrateWallet import DlgMigrateWallet
 from qtdialogs.DlgBrowserWarn import DlgBrowserWarn
 from qtdialogs.DlgSendBitcoins import DlgSendBitcoins
 from qtdialogs.DlgAddressBook import DlgAddressBook, createAddrBookButton

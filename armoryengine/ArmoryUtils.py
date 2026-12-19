@@ -17,7 +17,6 @@ from decimal import Decimal, DecimalException, ROUND_DOWN
 import codecs
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
-from email.mime.base import MIMEBase
 from email.mime.text import MIMEText
 from email.utils import COMMASPACE, formatdate
 import hashlib
@@ -30,7 +29,6 @@ import optparse
 import os
 import platform
 import random
-import signal
 import smtplib
 from struct import pack, unpack
 import sys
@@ -41,8 +39,7 @@ import shutil
 import base64
 import socket
 import subprocess
-import binascii
-import hmac, hashlib
+import hmac
 
 from pathlib import Path
 
