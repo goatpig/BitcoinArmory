@@ -89,35 +89,50 @@ HashMap ScannerContext::update(HashMap& incomingMap)
    auto hashIter = incomingMap.begin();
    while (hashIter != incomingMap.end()) {
       //try to emplace the <hash, txKey> pair right away
-      auto emplaceIter = hashMap_.emplace(
-         hashIter->first, hashIter->second);
+      auto emplaceIter = hashMap_.emplace(hashIter->first, hashIter->second);
 
       if (emplaceIter.second == false) {
          //we already know this hash
          auto& txKeySet = emplaceIter.first->second;
          if (!txKeySet.emplace(*(hashIter->second.begin())).second) {
-            //we already know this <hash, txKey> pair, clean up the
+            //we already know this <hash, TxKey> pair, clean up the
             //entry from the incoming map
             incomingMap.erase(hashIter++);
             continue;
          } else {
-            //this <hash, blockID> pair is new, reflect the set back
+            //this <hash, TxKey> pair is new, reflect the set back
             //into the incoming map
             hashIter->second = txKeySet;
          }
+      } else {
+         ++hashIter;
       }
-      ++hashIter;
    }
 
    //at the end of this process, the incoming map should represent
-   //all the <hash, blockID> pairs newly inserted
+   //all the <hash, TxKey> pairs newly inserted
    return std::move(incomingMap);
+}
+
+void ScannerContext::updateHashMap(const HashMap& incomingMap)
+{
+   //ScannerBare implementation of the hash map update: straight forward
+   //merge of the incoming map into the context's map
+   std::unique_lock<std::mutex> lock(mu_);
+   for (const auto& hashPair : incomingMap) {
+      auto emplaceIter = hashMap_.emplace(hashPair.first, hashPair.second);
+      if (emplaceIter.second == false) {
+         for (const auto& txKey : hashPair.second) {
+            emplaceIter.first->second.emplace(txKey);
+         }
+      }
+   }
 }
 
 const HashMap& ScannerContext::getHashMap() const
 {
    //lock the mutex to reflect the map changes in caller thread
-   std::unique_lock<std::mutex> lock(mu_);
+   std::unique_lock<std::mutex> lock{mu_};
    return hashMap_;
 }
 

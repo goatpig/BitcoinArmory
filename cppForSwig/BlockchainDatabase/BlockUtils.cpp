@@ -26,6 +26,7 @@
 
 #include "Progress.h"
 #include "lmdb_wrapper.h"
+#include "ScannerBare.h"
 #include "BlockchainScanner.h"
 #include "DatabaseBuilder.h"
 #include "BDV_Notification.h"
@@ -270,6 +271,7 @@ Hash32 BlockDataManager::applyBlockRangeToDB(
    ScrAddrFilter& scrAddrData)
 {
    // Start scanning and timer
+   /*
    BlockchainScanner bcs(blockchain_, iface_, &scrAddrData,
       blockFiles_,
       Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
@@ -285,6 +287,27 @@ Hash32 BlockDataManager::applyBlockRangeToDB(
    //need to merge hashmap with main context now
    dbBuilder_->mergeContext(ctx);
    return bcs.getTopScannedBlockHash();
+   */
+
+   Scanner scanner{
+      iface_, blockFiles_,
+      Config::DBSettings::threadCount(),
+      Config::DBSettings::reportProgress() ? prog : nullptr};
+
+   //we expect empty address history for a side scan, we only
+   //need to init the scanner context with the saf address map
+   auto ctx = std::make_unique<ScannerContext>();
+   ctx->update(&scrAddrData);
+
+   auto startHeader = blockchain_->getHeaderByHeight(blk0);
+   auto result = scanner.run(startHeader, blockchain_, ctx);
+   if (!result.success) {
+      LOGERR << std::format("scan failed with error: {}", result.error);
+      return Hash32{};
+   } else {
+      dbBuilder_->mergeContext(*ctx);
+      return result.topScannedBlockHash;
+   }
 }
 
 std::pair<Hash32, Hash32> BlockDataManager::getLastScannedRange() const

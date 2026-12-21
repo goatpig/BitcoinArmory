@@ -1064,7 +1064,7 @@ bool BinaryDataRef::isZero() const
 std::size_t BinaryData::Hasher::operator()(const BinaryData& bd) const
 {
    std::size_t result = 0;
-   std::memcpy(&result, &bd.data_[0],
+   std::memcpy(&result, bd.getPtr(),
       std::min(sizeof(std::size_t), bd.getSize()));
    return result;
 }

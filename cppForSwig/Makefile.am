@@ -111,7 +111,8 @@ ARMORYUTILS_SOURCE_FILES = Utils/ArmoryConfig.cpp \
 	Utils/log.cpp \
 	Utils/ReentrantLock.cpp \
 	Utils/SecureBinaryData.cpp \
-	Utils/UniversalTimer.cpp
+	Utils/UniversalTimer.cpp \
+	Utils/ThreadSafeClasses.cpp
 
 ARMORYWALLETS_SOURCE_FILES = Wallets/BIP32_Node.cpp \
 	capnp/Types.capnp.c++ \
@@ -158,6 +159,7 @@ ARMORYSIGNER_SOURCE_FILES = Signer/Script.cpp \
 BLOCKCHAINDB_SOURCE_FILES = BlockchainDatabase/Blockchain.cpp \
 	BlockchainDatabase/BlockchainData.cpp \
 	BlockchainDatabase/BlockchainScanner.cpp \
+	BlockchainDatabase/ScannerBare.cpp \
 	BlockchainDatabase/BlockchainScanner_Super.cpp \
 	BlockchainDatabase/BlockDataMap.cpp \
 	BlockchainDatabase/BlockObj.cpp \

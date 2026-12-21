@@ -144,6 +144,7 @@ namespace Armory
       uint32_t getBlockSize(void) const;
       BinaryDataRef getRawData(void) const;
       Types::BlockId getUniqueID(void) const;
+      std::shared_ptr<BlockHeader> getNextHeader(void) const;
 
       //setters for optional data
       void setBlockHeight(unsigned);

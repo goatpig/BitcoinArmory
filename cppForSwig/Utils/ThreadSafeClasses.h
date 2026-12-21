@@ -508,5 +508,106 @@ namespace Armory
             return size() == 0;
          }
       };
+
+      //////////////////////////////////////////////////////////////////////////
+      using TaskId = uint32_t;
+      struct Job
+      {
+         enum class Finality : int
+         {
+            JOB_STILL_RUNNING,
+            JOB_DONE_CONTINUE_TASK,
+            JOB_DONE_TASK_DONE,
+            JOB_FAILURE
+         };
+         const TaskId taskId;
+         const std::string name;
+
+         Job(TaskId, const std::string&);
+         virtual ~Job(void) = 0;
+         virtual Finality run(void) = 0;
+      };
+
+      struct Task
+      {
+      public:
+         enum class Priority : int
+         {
+            LOWEST = 0,
+            LOW,
+            MID,
+            HIGH,
+            VERY_HIGH,
+            HIGHEST,
+            _COUNT
+         };
+
+      private:
+         static uint32_t taskIdCounter;
+         const TaskId id_;
+
+      public:
+         Task(void);
+         virtual ~Task(void) = 0;
+
+         TaskId getId(void) const;
+
+         /*
+         getJob:
+            If there is work to do, return a job.
+            Regardless of the job returned, if the task has no more work left
+            to do, return false. Otherwise, return true.
+            Returning false does not mean the task is done, only that it has
+            no more work for now.
+
+            On false, the pool will remove the task from its current priority
+            queue, but not from the task map. It will assess the task for
+            rescheduling after a job is done.
+         */
+         virtual std::pair<std::unique_ptr<Job>, bool> getJob(void) = 0;
+
+         //returns the task priority when scheduling
+         virtual Priority getPriority(void) const = 0;
+
+         /*
+         On rescheduling a task, haveAnotherTask is checked. If it returns
+         true, getNextTask is called.
+         */
+         virtual bool haveAnotherTask(void) const = 0;
+         virtual std::unique_ptr<Task> getNextTask(void) const = 0;
+         virtual void setFailure(const std::string&) = 0;
+      };
+
+      class ThreadPool
+      {
+         struct NoJob{};
+
+      private:
+         const uint32_t threadCount_;
+         std::vector<std::thread> threadIds_;
+
+         std::set<TaskId> priorityQueues_[(int)Task::Priority::_COUNT];
+         std::map<TaskId, std::pair<std::unique_ptr<Task>, Task::Priority>> taskMap_;
+
+         std::atomic<bool> run_;
+         std::mutex mu_;
+         std::condition_variable cv_;
+
+      private:
+         void worker(void);
+         std::unique_ptr<Job> getJob(void);
+         bool rescheduleTask(TaskId);
+         void retireTask(std::unique_ptr<Job>, bool);
+         void queueTask(TaskId);
+         void unqueueTask(TaskId);
+
+      public:
+         ThreadPool(uint32_t);
+         ~ThreadPool(void);
+
+         void scheduleTask(std::unique_ptr<Task>);
+         void run(void);
+         void shutdown(void);
+      };
    }; //namespace Threading
 }; //namespace Armory

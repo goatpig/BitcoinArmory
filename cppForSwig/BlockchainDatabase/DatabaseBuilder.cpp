@@ -23,6 +23,7 @@
 #include "lmdb_wrapper.h"
 #include "Blockchain.h"
 #include "BlockchainScanner.h"
+#include "ScannerBare.h"
 #include "BlockchainScanner_Super.h"
 #include "ScrAddrFilter.h"
 #include "Transactions.h"
@@ -870,41 +871,26 @@ Hash32 Builder::scanHistory(const ReorganizationState& reorgState,
       LOGINFO << "scanning new blocks from #" << startHeader->getBlockHeight() << " to #" <<
          blockchain_->top()->getBlockHeight();
 
-      BlockchainScanner bcs(blockchain_,
-         db_, scrAddrFilter_.get(),
-         blockFiles_,
-         Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
-         reportProgress ? progress_ : nullptr);
+      scannerCtx_->update(scrAddrFilter_.get());
+      Scanner scanner{
+         db_, blockFiles_,
+         Config::DBSettings::threadCount(),
+         reportProgress ? progress_ : nullptr};
 
-      if (!bcs.scan(*scannerCtx_, startHeader->getBlockHeight())) {
-         LOGERR << "scan failed!";
+      auto result = scanner.run(startHeader, blockchain_, scannerCtx_);
+      if (!result.success) {
+         LOGERR << std::format("scan failed with error: {}", result.error);
+         //TODO: deal with errors
          return Hash32{};
+      } else {
+         lastScanRange = std::make_pair(
+            startHeader->getThisHash(), result.topScannedBlockHash
+         );
+         scrAddrFilter_->updateScannedHash(result.topScannedBlockHash);
+         return result.topScannedBlockHash;
       }
-
-      scrAddrFilter_->updateScannedHash(bcs.getTopScannedBlockHash());
-      lastScanRange = std::make_pair(
-         startHeader->getThisHash(),
-         bcs.getTopScannedBlockHash()
-      );
-      return bcs.getTopScannedBlockHash();
    } else {
-      throw std::runtime_error("supernode scanner disabled for now");
-      /*
-      BlockchainScanner_Super bcs(
-         blockchain_, db_,
-         blockFiles_, init,
-         Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
-         progress_, reportprogress);
-
-      bcs.scan();
-      bcs.scanSpentness();
-      bcs.updateSSH(init);
-      lastScanRange = std::make_pair(
-         startHeader->getThisHash(),
-         bcs.getTopScannedBlockHash()
-      );
-      return bcs.getTopScannedBlockHash();
-      */
+      throw std::runtime_error("supernode scanner needs reimplemented");
    }
 }
 

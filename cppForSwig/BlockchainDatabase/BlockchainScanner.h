@@ -91,7 +91,7 @@ using HashMap = std::unordered_map<
 >;
 
 using ScrAddrIdMap = std::unordered_map<
-   Armory::Types::ScrAddr, uint32_t,
+   Armory::Types::ScrAddr, Armory::Types::ScrAddrId,
    BinaryData::Hasher, BinaryData::IsEqual
 >;
 
@@ -115,6 +115,7 @@ public:
    void update(ScrAddrFilter*);
    HashMap update(HashMap&);
    void merge(ScannerContext&);
+   void updateHashMap(const HashMap&);
 
    const HashMap& getHashMap(void) const;
    const ScrAddrIdMap& getScrAddrIdMap(void) const;
