@@ -122,7 +122,7 @@ class DlgAddressInfo(ArmoryDialog):
       lbls[-1].append(QtWidgets.QLabel(''))
       lbls[-1].append(QRichLabel(self.tr('<b>Comment:</b>')))
       if self.addrObj.chainIndex > -1:
-         lbls[-1].append(QtWidgets.QLabel(str(wlt.commentsMap[scrAddr]) if scrAddr in wlt.commentsMap else ''))
+         lbls[-1].append(QtWidgets.QLabel(self.addrObj.getComment()))
       else:
          lbls[-1].append(QtWidgets.QLabel(''))
 

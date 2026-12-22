@@ -1060,7 +1060,7 @@ class WalletAddrDispModel(QtCore.QAbstractTableModel):
          if col==COL.Address:
             return addrB58
          if col==COL.Comment:
-            return self.wlt.getComment(addrHash)
+            return addr.getComment()
          if col==COL.NumTx:
             if not TheBDM.getState()==BDM_BLOCKCHAIN_READY:
                return 'n/a'
@@ -1112,7 +1112,7 @@ class WalletAddrDispModel(QtCore.QAbstractTableModel):
       elif role==QtCore.Qt.ToolTipRole:
          if col==COL.ChainIdx:
             cmt = self.index(index.row(),COL.ChainIdx).data()
-            if cmt.strip().lower().startswith('imp'):
+            if str(cmt).lower().startswith('imp'):
                return self.tr('<u></u>This is an imported address. Imported '
                                'addresses are not protected by regular paper '
                                'backups.  You must use the "Backup Individual '
