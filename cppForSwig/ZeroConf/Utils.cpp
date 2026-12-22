@@ -178,29 +178,7 @@ void ZeroConf::preprocessTx(ParsedTx& tx, LMDBBlockDatabase* db,
    */
 
    //sanity check: is this tx mined?
-   bool isMined = false;
-   try {
-      const auto& txHash = tx.getTxHash();
-      auto candidateTxKey = db->getDBKeyForHash(txHash);
-      if (Types::isTxKeyValid(candidateTxKey)) {
-         //we know of one mined tx carrying a similar hash, let's check
-         //it's actually the same hash
-         auto candidateTxHash = bd->getTxHashForTxKey(candidateTxKey);
-         isMined = (candidateTxHash == txHash);
-      }
-   } catch (const TxHintCollision& collision) {
-      //there are multiple candidate txs for this hash, does one of
-      //them match?
-      try {
-         auto solution = bd->resolveTxHintCollision(collision);
-         //there is a solution, tx is mined
-         isMined = true;
-      } catch (const NoSolutionException&) {
-         //no solution, this hash is not associated with a mined tx
-      }
-   }
-
-   if (isMined) {
+   if (bd->getMinedTx(db, tx.getTxHash()).has_value()) {
       tx.state = ParsedTxStatus::Mined;
       return;
    }
@@ -486,24 +464,9 @@ void OutPointRef::resolveDbKey(
       throw std::runtime_error("empty outpoint hash");
    }
 
-   try {
-      auto txKeyCandidate = dbPtr->getDBKeyForHash(txHash_);
-      if (Types::isTxKeyValid(txKeyCandidate)) {
-         //there's a key candidate for this hash, check it
-         if (bd->getTxHashForTxKey(txKeyCandidate) == txHash_) {
-            //hash matches, this our key
-            setDbKey(txKeyCandidate);
-         }
-      }
-   } catch (const TxHintCollision& collision) {
-      //multiple candidate keys for this hash, look for a match
-      try {
-         auto solution = bd->resolveTxHintCollision(collision);
-         //there's a solution, this our tx key
-         setDbKey(solution.txKey);
-      } catch (const NoSolutionException&) {
-         //none of the candidates match our hash
-      }
+   auto minedTx = bd->getMinedTx(dbPtr, txHash_);
+   if (minedTx.has_value()) {
+      setDbKey(minedTx->txKey);
    }
 }
 

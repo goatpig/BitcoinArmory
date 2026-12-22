@@ -179,6 +179,239 @@ namespace {
    }
 
    ////////
+   /*
+   Going through 4A, then 4-5, then 4A-5A, a tx that is only in 4 or 5 is
+   off the main chain but its keys are still in the db. Send it again: it has
+   to be taken as a zc, along with a zc that spends it.
+   */
+   void repoolOrphanedTx(BlockDataManagerThread* bdmt,
+      Clients* clients, const std::filesystem::path& blk0dat)
+   {
+      TestUtils::setBlocks({ "0", "1", "2", "3", "4A" }, blk0dat);
+
+      const std::map<BinaryData, BinaryData> privKeys{
+         { TestChain::scrAddrB, TestChain::privKeyAddrB },
+         { TestChain::scrAddrC, TestChain::privKeyAddrC },
+         { TestChain::scrAddrD, TestChain::privKeyAddrD },
+         { TestChain::scrAddrE, TestChain::privKeyAddrE },
+         { TestChain::scrAddrF, TestChain::privKeyAddrF }};
+
+      clients->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients, Config::BitcoinSettings::getMagicBytes());
+      DBTestUtils::registerWallet(clients, bdvID, {
+         TestChain::scrAddrA, TestChain::scrAddrB, TestChain::scrAddrC,
+         TestChain::scrAddrD, TestChain::scrAddrE, TestChain::scrAddrF},
+         "wallet1", false);
+
+      bdmt->start(Config::DBSettings::initMode());
+      ASSERT_EQ(bdmt->bdm()->waitUntilReady(5s), BDMState::Ready);
+      DBTestUtils::goOnline(clients, bdvID);
+      DBTestUtils::waitOnBDVReady(clients, bdvID);
+
+      auto bdm = bdmt->bdm();
+      auto iface = bdm->getIFace();
+      auto blockchain = bdm->blockchain();
+      auto blockData = bdm->blockchainData();
+
+      //first reorg: up to 5
+      TestUtils::setBlocks({ "0", "1", "2", "3", "4A", "4", "5" }, blk0dat);
+      DBTestUtils::triggerNewBlockNotification(bdmt);
+      DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
+      ASSERT_EQ(DBTestUtils::getTopBlockHash(iface, DB_SELECT::SCRADDR), TestChain::blkHash5);
+
+      //second reorg: up to 5A
+      TestUtils::setBlocks({ "0", "1", "2", "3", "4A", "4", "5", "5A" }, blk0dat);
+      DBTestUtils::triggerNewBlockNotification(bdmt);
+      DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
+      ASSERT_EQ(DBTestUtils::getTopBlockHash(iface, DB_SELECT::SCRADDR), TestChain::blkHash5A);
+
+      //what the main chain has, and what it spends
+      std::set<BinaryData> mainHashes;
+      std::set<std::pair<BinaryData, unsigned>> spent;
+      for (unsigned height = 0; height <= 5; height++) {
+         auto header = blockchain->getHeaderByHeight(height);
+         for (unsigned i = 0; i < header->getNumTx(); i++) {
+            auto tx = blockData->getTx(header->getUniqueID(), i);
+            mainHashes.emplace(tx.getThisHash());
+            for (unsigned y = 0; y < tx.getNumTxIn(); y++) {
+               auto outpoint = tx.getTxInCopy(y).getOutPoint();
+               spent.emplace(outpoint.getTxHash(), outpoint.getTxOutIndex());
+            }
+         }
+      }
+
+      //a tx of 4 or 5 that 4A-5A doesn't have, and whose inputs it kept
+      BinaryData rawOrphan;
+      for (const auto& blkHash : { TestChain::blkHash4, TestChain::blkHash5 }) {
+         auto header = blockchain->getHeaderByHash(blkHash);
+         ASSERT_FALSE(header->isMainBranch());
+         for (unsigned i = 1; i < header->getNumTx() && rawOrphan.empty(); i++) {
+            auto tx = blockData->getTx(header->getUniqueID(), i);
+            bool valid = mainHashes.find(tx.getThisHash()) == mainHashes.end();
+            for (unsigned y = 0; y < tx.getNumTxIn() && valid; y++) {
+               auto outpoint = tx.getTxInCopy(y).getOutPoint();
+               valid = mainHashes.find(outpoint.getTxHash()) != mainHashes.end() &&
+                  spent.find({ outpoint.getTxHash(), outpoint.getTxOutIndex() }) == spent.end();
+            }
+            if (valid) {
+               rawOrphan = BinaryData(tx.getPtr(), tx.getSize());
+            }
+         }
+      }
+      ASSERT_FALSE(rawOrphan.empty());
+      Tx orphan(rawOrphan);
+      auto orphanHash = orphan.getThisHash();
+
+      //its key is still in the db, but it isn't served from the lost block
+      ASSERT_TRUE(Types::isTxKeyValid(iface->getDBKeyForHash(orphanHash)));
+      EXPECT_TRUE(DBTestUtils::getTxsByHash(clients, bdvID, { orphanHash }).empty());
+
+      auto pushZc = [&](const BinaryData& rawTx)
+      {
+         DBTestUtils::ZcVector zcVec;
+         zcVec.push_back(rawTx, 14000000);
+         DBTestUtils::pushNewZc(bdmt, zcVec);
+      };
+      auto checkZc = [&](const BinaryData& txHash)
+      {
+         //a dropped zc has no notification to wait on
+         std::vector<Tx> txs;
+         for (unsigned i = 0; i < 500 && txs.empty(); i++) {
+            std::this_thread::sleep_for(10ms);
+            txs = DBTestUtils::getTxsByHash(clients, bdvID, { txHash });
+         }
+         ASSERT_EQ(txs.size(), 1);
+         EXPECT_EQ(txs[0].getThisHash(), txHash);
+         EXPECT_TRUE(Types::isThisAZCKey(txs[0].getDBKey()));
+      };
+
+      //back in the mempool
+      pushZc(rawOrphan);
+      ASSERT_NO_FATAL_FAILURE(checkZc(orphanHash));
+
+      //spend one of its outputs
+      BinaryData childHash;
+      for (unsigned i = 0; i < orphan.getNumTxOut(); i++) {
+         auto txOut = orphan.getTxOutCopy(i);
+         auto keyIter = privKeys.find(txOut.getScrAddress());
+         if (keyIter == privKeys.end()) {
+            continue;
+         }
+
+         UTXO utxo(txOut.getAmount(), UINT32_MAX, 0, i, orphanHash, txOut.getScriptRef());
+         Signing::Signer signer;
+         auto feed = std::make_shared<ResolverUtils::TestResolverFeed>();
+         feed->addPrivKey(keyIter->second.getRef());
+         signer.addSpender(std::make_shared<Signing::ScriptSpender>(utxo));
+         signer.addRecipient(std::make_shared<Signing::Recipient_P2PKH>(
+            TestChain::addrA, txOut.getAmount() - COIN / 10));
+         signer.setFeed(feed);
+         signer.sign();
+         ASSERT_TRUE(signer.verify());
+
+         auto rawTx = signer.serializeSignedTx();
+         childHash = Tx{rawTx}.getThisHash();
+         pushZc(rawTx);
+         break;
+      }
+      ASSERT_FALSE(childHash.empty());
+      ASSERT_NO_FATAL_FAILURE(checkZc(childHash));
+   }
+
+   ////////
+   /*
+   A tx mined on 2 branches pays 2 wallets. The second one is registered while
+   the other branch is the main one: its side scan can't drop the key the tx
+   has on the first branch, which is needed when that one takes over again.
+   */
+   void sideScanBetweenReorgs(BlockDataManagerThread* bdmt,
+      Clients* clients, const std::filesystem::path& blk0dat)
+   {
+      TestUtils::setBlocks({ "0", "1", "2", "3" }, blk0dat);
+      auto hash1 = Cryptography::PRNG::fortuna.generateRandom(20);
+      auto hash2 = Cryptography::PRNG::fortuna.generateRandom(20);
+
+      clients->init();
+      auto bdvID = DBTestUtils::registerBDV(
+         clients, Config::BitcoinSettings::getMagicBytes());
+      DBTestUtils::registerWallet(
+         clients, bdvID, { HASH160PREFIX + hash1 }, "wallet1", false);
+
+      bdmt->start(Config::DBSettings::initMode());
+      ASSERT_EQ(bdmt->bdm()->waitUntilReady(5s), BDMState::Ready);
+      DBTestUtils::goOnline(clients, bdvID);
+      DBTestUtils::waitOnBDVReady(clients, bdvID);
+
+      auto bdm = bdmt->bdm();
+      auto blockchain = bdm->blockchain();
+
+      BinaryData rawTx;
+      {
+         UTXO utxo(5 * COIN, 3, 5, 1, TestChain::hash35,
+            BtcUtils::getP2PKHScript(TestChain::addrF));
+
+         Signing::Signer signer;
+         auto feed = std::make_shared<ResolverUtils::TestResolverFeed>();
+         feed->addPrivKey(TestChain::privKeyAddrF.getRef());
+         signer.addSpender(std::make_shared<Signing::ScriptSpender>(utxo));
+         signer.addRecipient(
+            std::make_shared<Signing::Recipient_P2PKH>(hash1, 2 * COIN));
+         signer.addRecipient(
+            std::make_shared<Signing::Recipient_P2PKH>(hash2, 2 * COIN));
+         signer.setFeed(feed);
+         signer.sign();
+         ASSERT_TRUE(signer.verify());
+         rawTx = signer.serializeSignedTx();
+      }
+      auto txHash = Tx{rawTx}.getThisHash();
+
+      auto mine = [&](unsigned count, bool withTx)
+      {
+         if (withTx) {
+            //staged: goes in the next block without going through the mempool
+            DBTestUtils::ZcVector zcVec;
+            zcVec.push_back(rawTx, 14000000);
+            DBTestUtils::pushNewZc(bdmt, zcVec, true);
+         }
+         DBTestUtils::mineNewBlock(bdmt, TestChain::addrA, count);
+         DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
+      };
+      auto checkMinedIn = [&](const Hash32& blockHash)
+      {
+         auto txs = DBTestUtils::getTxsByHash(clients, bdvID, { txHash });
+         ASSERT_EQ(txs.size(), 1);
+         EXPECT_EQ(txs[0].getThisHash(), txHash);
+         ASSERT_FALSE(Types::isThisAZCKey(txs[0].getDBKey()));
+         auto header = blockchain->getHeaderById(
+            Types::getBlockIDFromTxKey(txs[0].getDBKey()));
+         EXPECT_EQ(header->getThisHash(), blockHash);
+      };
+
+      //first branch
+      mine(1, true);
+      auto firstHash = blockchain->top()->getThisHash();
+      ASSERT_NO_FATAL_FAILURE(checkMinedIn(firstHash));
+
+      //second branch
+      DBTestUtils::setReorgBranchingPoint(bdmt, TestChain::blkHash3);
+      mine(2, true);
+      auto secondHash = blockchain->getHeaderByHeight(4)->getThisHash();
+      ASSERT_TRUE(firstHash != secondHash);
+      ASSERT_NO_FATAL_FAILURE(checkMinedIn(secondHash));
+
+      DBTestUtils::registerWallet(
+         clients, bdvID, { HASH160PREFIX + hash2 }, "wallet2", false);
+      DBTestUtils::waitOnWalletRefresh(clients, bdvID, "wallet2");
+      ASSERT_NO_FATAL_FAILURE(checkMinedIn(secondHash));
+
+      //back to the first one
+      DBTestUtils::setReorgBranchingPoint(bdmt, firstHash.toBinaryData());
+      mine(2, false);
+      ASSERT_NO_FATAL_FAILURE(checkMinedIn(firstHash));
+   }
+
+   ////////
    //collects error notifications so tests can wait on them with a timeout
    class ErrorCatcher : public DBTestUtils::UTCallback
    {
@@ -2276,6 +2509,18 @@ protected:
 };
 
 ////////
+TEST_F(BlockUtilsBareWithZC, DoubleReorg_SideScan)
+{
+   sideScanBetweenReorgs(theBDMt_, clients_, blk0dat_);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBareWithZC, DoubleReorg_RepoolOrphanedTx)
+{
+   repoolOrphanedTx(theBDMt_, clients_, blk0dat_);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BlockUtilsBareWithZC, ReloadMempool_ChainedZcIdAbove255)
 {
    std::vector<BinaryData> scrAddrVec {
@@ -4478,6 +4723,18 @@ protected:
    std::filesystem::path ldbdir_{"./ldbtestdir"sv};
    std::filesystem::path blk0dat_;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsFull, DoubleReorg_SideScan)
+{
+   sideScanBetweenReorgs(theBDMt_, clients_, blk0dat_);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsFull, DoubleReorg_RepoolOrphanedTx)
+{
+   repoolOrphanedTx(theBDMt_, clients_, blk0dat_);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(BlockUtilsFull, DoubleReorg_SpendTxMinedOnBothBranches)

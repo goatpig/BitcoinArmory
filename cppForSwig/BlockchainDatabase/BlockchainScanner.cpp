@@ -849,14 +849,9 @@ void BlockchainScanner::commitBatches()
       auto serializedTxIns = std::move(inData.txInMap);
 
       //known hashes
-      std::map<Hash32, BinaryWriter> serializedHashes;
+      std::map<Hash32, std::set<Types::TxKey>> knownHashes;
       for (auto& hashPair : inData.knownHashesToCommit) {
-         auto iter = serializedHashes.emplace(std::move(hashPair.first),
-            BinaryWriter{hashPair.second.size() * sizeof(uint64_t)}).first;
-         auto& bw = iter->second;
-         for (const auto& key : hashPair.second) {
-            bw.put_uint64_t(key);
-         }
+         knownHashes.emplace(hashPair.first, std::move(hashPair.second));
       }
 
       /* write the data */
@@ -888,10 +883,22 @@ void BlockchainScanner::commitBatches()
       {
          auto tx = db_->beginTransaction(
             DB_SELECT::KNOWNHASHES, LMDB::Mode::ReadWrite);
-         for (const auto& khPair : serializedHashes) {
+         for (auto& khPair : knownHashes) {
             LMDB::DataRef keyRef{32, (const uint8_t*)khPair.first.data};
-            auto valBdr = khPair.second.getDataRef();
-            LMDB::DataRef valRef{valBdr.getSize(), valBdr.getPtr()};
+
+            //keep the keys on record: a side scan starts without them, and
+            //only finds those of the current branch
+            auto onRecord = tx->get(keyRef);
+            for (size_t i = 0; i < onRecord.len / sizeof(Types::TxKey); i++) {
+               Types::TxKey txKey;
+               std::memcpy(&txKey, onRecord.data + i * sizeof(txKey), sizeof(txKey));
+               khPair.second.emplace(txKey);
+            }
+
+            std::vector<Types::TxKey> txKeys(
+               khPair.second.begin(), khPair.second.end());
+            LMDB::DataRef valRef{txKeys.size() * sizeof(Types::TxKey),
+               (const uint8_t*)txKeys.data()};
             tx->insert(keyRef, valRef);
          }
       }
