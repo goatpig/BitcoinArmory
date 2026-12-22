@@ -1116,6 +1116,15 @@ class BridgeWalletWrapper(ProtoWrapper):
       return reply.wallet.getData
 
    ####
+   def getLedgerDelegateId(self):
+      packet = self._getPacket()
+      packet.wallet.getLedgerDelegateId = None
+
+      fut = self.send(packet)
+      reply = fut.getVal()
+      return reply.wallet.getLedgerDelegateId
+
+   ####
    def getLedgerDelegateIdForScrAddr(self, scrAddr: bytes):
       packet = self._getPacket()
       packet.wallet.getLedgerDelegateIdForScrAddr = scrAddr
@@ -1636,20 +1645,6 @@ class ArmoryBridge(object):
       msgType=BRIDGE_CLIENT_HEADER):
       return self.bridgeSocket.sendToBridgeProto(msg,
          needsReply, callback, cbArgs, msgType)
-
-   #############################################################################
-   def getHistoryForWalletSelection(self, wltIDList, order):
-      packet = Bridge.ToBridge.new_message()
-      packet.method = BridgeProto_pb2.getHistoryForWalletSelection
-      packet.stringArgs.append(order)
-      for wltID in wltIDList:
-         packet.stringArgs.append(wltID)
-
-      fut = self.send(packet)
-      socketResponse = fut.getVal()
-      response = BridgeProto_pb2.BridgeLedgers()
-      response.ParseFromString(socketResponse)
-      return response
 
 ################################################################################
 class CallbackWrapper(object):
