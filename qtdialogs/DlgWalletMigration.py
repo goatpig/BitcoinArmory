@@ -433,42 +433,8 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
    def processCallback(self, payload):
       """Process callbacks from the backend during wallet migration."""
       if payload.which() == 'cleanup':
-         self.migrationComplete = True
-         self.stack.setCurrentWidget(self.walletProgressPage)
-         self.walletProgressPage.pageFrame.progressBar.hide()
-
-         # Create and show result label
-         if self.migrationFailed:
-            self.createFailureLabel(
-               f"Migration of Wallet {self.walletData.walletId} failed!")
-
-            # Show backend error message below the FAILURE label
-            errorMsg = getattr(payload, 'errorMessage', None)
-            if errorMsg:
-               self.errorLabel = QtWidgets.QLabel(errorMsg)
-               self.errorLabel.setAlignment(QtCore.Qt.AlignHCenter)
-               self.errorLabel.setStyleSheet(
-                  f"font-size: 8pt; color: {htmlColor('TextRed')};"
-                  "background: transparent;"
-                  "border: none;")
-               layout = self.walletProgressPage.pageFrame.layout()
-               layout.insertWidget(
-                  layout.count() - 1, self.errorLabel,
-                  alignment=QtCore.Qt.AlignHCenter)
-         else:
-            self.resultLabel = QtWidgets.QLabel(
-               f"Migration of Wallet {self.walletData.walletId} was successful!")
-            self.resultLabel.setAlignment(QtCore.Qt.AlignHCenter)
-            self.resultLabel.setStyleSheet(
-               "font-size: 11pt; font-weight: bold; color: '#00FF00';"
-               "background: transparent; border: none;")
-            layout = self.walletProgressPage.pageFrame.layout()
-            layout.insertWidget(
-               layout.count() - 1, self.resultLabel,
-               alignment=QtCore.Qt.AlignHCenter)
-
-         # Enable the Done button when process completes
-         self.doneBtn.setEnabled(True)
+         # The outcome comes with the reply to migrateWallet, right after
+         # this: see showResult
          return
 
       elif payload.which() == 'unlockRequest':
@@ -538,14 +504,58 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
       self.migrationStarted = True
 
       def wrapperFunc(capnReply):
-         if not capnReply.success:
-            self.migrationFailed = True
-         else:
-            self.migrationComplete = True
+         errorMsg = None if capnReply.success else str(capnReply.error)
+         TheSignalExecution.executeMethod(self.showResult, errorMsg)
 
       TheBridge.wltManager.migrateWallet(
          self.walletPath,
          self.promptId, wrapperFunc)
+
+   ####
+   def showResult(self, errorMsg):
+      """
+      Show how the migration went. errorMsg is the backend's error, None if
+      there isn't one.
+      """
+      self.migrationComplete = True
+      self.migrationFailed = errorMsg is not None
+
+      self.stack.setCurrentWidget(self.walletProgressPage)
+      self.walletProgressPage.pageFrame.progressBar.hide()
+      layout = self.walletProgressPage.pageFrame.layout()
+
+      if self.migrationFailed:
+         # cancelPassphraseSetup may have set the label already
+         if not self.resultLabel:
+            self.createFailureLabel(
+               f"Migration of Wallet {self.walletData.walletId} failed!")
+
+         # Show backend error message below the FAILURE label
+         if errorMsg:
+            self.errorLabel = QtWidgets.QLabel(errorMsg)
+            self.errorLabel.setTextFormat(QtCore.Qt.PlainText)
+            self.errorLabel.setTextInteractionFlags(
+               QtCore.Qt.TextSelectableByMouse)
+            self.errorLabel.setWordWrap(True)
+            self.errorLabel.setAlignment(QtCore.Qt.AlignHCenter)
+            self.errorLabel.setStyleSheet(
+               f"font-size: 8pt; color: {htmlColor('TextRed')};"
+               "background: transparent;"
+               "border: none;")
+            layout.insertWidget(layout.count() - 1, self.errorLabel)
+      else:
+         self.resultLabel = QtWidgets.QLabel(
+            f"Migration of Wallet {self.walletData.walletId} was successful!")
+         self.resultLabel.setAlignment(QtCore.Qt.AlignHCenter)
+         self.resultLabel.setStyleSheet(
+            "font-size: 11pt; font-weight: bold; color: '#00FF00';"
+            "background: transparent; border: none;")
+         layout.insertWidget(
+            layout.count() - 1, self.resultLabel,
+            alignment=QtCore.Qt.AlignHCenter)
+
+      # Enable the Done button when process completes
+      self.doneBtn.setEnabled(True)
 
    ####
    def accept(self):
