@@ -4950,6 +4950,49 @@ TEST(ConfigTests, DefaultBlockPath_Regtest)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(ConfigTests, NetworkWithConfigFile)
+{
+   //a config file that doesn't name a network can't change the one from the
+   //command line, one that does only sets it if the command line doesn't. The
+   //ports have to follow
+   using namespace Armory::Config;
+   std::filesystem::path datadir{"./fakehomedir_conf"};
+   auto getMode = [&datadir](const std::string& confLine,
+      std::vector<std::string> args)
+   {
+      FileUtils::removeDirectory(datadir);
+      std::filesystem::create_directory(datadir);
+      std::ofstream{datadir / "armorydb.conf"} << confLine << "\n";
+      args.emplace_back("--datadir=./fakehomedir_conf");
+      args.emplace_back("--offline");
+
+      Armory::Config::reset();
+      Armory::Config::parseArgs(args, ProcessType::DB);
+      return std::make_pair(
+         BitcoinSettings::getMode(), NetworkSettings::btcPort());
+   };
+   using Expected = std::pair<NETWORK_MODE, uint16_t>;
+
+   const Expected mainnet{ NETWORK_MODE_MAINNET, NODE_PORT_MAINNET };
+   const Expected testnet{ NETWORK_MODE_TESTNET, NODE_PORT_TESTNET };
+   const Expected testnet4{ NETWORK_MODE_TESTNET4, NODE_PORT_TESTNET4 };
+   const Expected signet{ NETWORK_MODE_SIGNET, NODE_PORT_SIGNET };
+   const Expected regtest{ NETWORK_MODE_REGTEST, NODE_PORT_REGTEST };
+
+   EXPECT_EQ(getMode("ram-usage=2", {}), mainnet);
+   EXPECT_EQ(getMode("ram-usage=2", {"--testnet"}), testnet);
+   EXPECT_EQ(getMode("ram-usage=2", {"--testnet4"}), testnet4);
+   EXPECT_EQ(getMode("ram-usage=2", {"--signet"}), signet);
+   EXPECT_EQ(getMode("ram-usage=2", {"--regtest"}), regtest);
+   EXPECT_EQ(getMode("signet=1", {}), signet);
+   EXPECT_EQ(getMode("signet=1", {"--testnet"}), testnet);
+   EXPECT_EQ(getMode("testnet=1", {"--signet"}), signet);
+
+   Armory::Config::reset();
+   FileUtils::removeDirectory(datadir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST(ConfigTests, Testnet4AndSignet)
 {
    //network parameters as set in Bitcoin Core's chainparams, with the genesis

@@ -20,6 +20,7 @@
 
 #include "gtest/MockedNode.h"
 
+#include <algorithm>
 #include <string_view>
 #include <charconv>
 
@@ -220,11 +221,18 @@ void Armory::Config::parseArgs(
          if (mapIter != cf.keyvalMap_.end()) {
             throw DbErrorMsg("datadir is illegal in .conf file");
          }
-         //parse config file for network arg
-         BitcoinSettings::processArgs(cf.keyvalMap_);
+         //a network on the command line overrides the one in the file
+         const auto networkFlags = {"testnet", "regtest", "testnet4", "signet"};
+         if (std::any_of(networkFlags.begin(), networkFlags.end(),
+            [&args](const char* flag) { return args.contains(flag); })) {
+            for (const auto& flag : networkFlags) {
+               cf.keyvalMap_.erase(flag);
+            }
+         }
 
-         //merge with regular file
+         //merge with regular file, then parse for the network arg again
          args.insert(cf.keyvalMap_.begin(), cf.keyvalMap_.end());
+         BitcoinSettings::processArgs(args);
       }
 
       //parse for networking
