@@ -754,4 +754,48 @@ INSTANTIATE_TEST_SUITE_P(Networks, AutomationContextTests,
       std::make_pair("signet", "signet"),
       std::make_pair("regtest", "regtest")),
    [](const auto& info) { return info.param.first; });
+
+////////////////////////////////////////////////////////////////////////////////
+TEST(NodeCoreTests, FindDatadir)
+{
+   //Core's datadir is found in the subfolder of the network in use
+   const std::string home{ std::getenv("HOME") };
+   auto fakeHome = std::filesystem::absolute("./finddatadirtest");
+   FileUtils::removeDirectory(fakeHome);
+   setenv("HOME", fakeHome.string().c_str(), 1);
+
+#ifdef __APPLE__
+   auto coreDir = fakeHome / "Library/Application Support/Bitcoin";
+#else
+   auto coreDir = fakeHome / ".bitcoin";
+#endif
+   const std::vector<std::pair<std::string, std::filesystem::path>> networks{
+      {"", coreDir}, {"--testnet", coreDir / "testnet3"},
+      {"--testnet4", coreDir / "testnet4"}, {"--signet", coreDir / "signet"},
+      {"--regtest", coreDir / "regtest"}
+   };
+
+   for (const auto& [flag, path] : networks) {
+      std::vector<std::string> args{
+         "--datadir=" + (fakeHome / "armory").string(), "--offline"};
+      if (!flag.empty()) {
+         args.emplace_back(flag);
+      }
+      std::filesystem::create_directories(fakeHome / "armory");
+      Config::parseArgs(args, Config::ProcessType::Bridge);
+      EXPECT_ANY_THROW(Node::Core::findDatadir());
+
+      //a block file only has to start with the network's magic bytes
+      std::filesystem::create_directories(path / "blocks");
+      auto header = Config::BitcoinSettings::getMagicBytes();
+      header.append(READHEX("00000000"));
+      std::ofstream{path / "blocks" / "blk00000.dat", std::ios::binary}.write(
+         header.getCharPtr(), header.getSize());
+      EXPECT_EQ(Node::Core::findDatadir(), path);
+      Config::reset();
+   }
+
+   setenv("HOME", home.c_str(), 1);
+   FileUtils::removeDirectory(fakeHome);
+}
 #endif

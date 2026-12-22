@@ -653,8 +653,12 @@ BdvPtr Armory::Bridge::setupClientConnection(
 std::filesystem::path Node::Core::findDatadir()
 {
    auto home = FileUtils::getUserHomePath();
+   const auto& subdir = Config::BitcoinSettings::getNetworkSubdir();
    for (const auto& candidate : satoshiDirCandidates) {
       std::filesystem::path dataDir = home / candidate;
+      if (!subdir.empty()) {
+         dataDir /= subdir;
+      }
 
       //look for /blocks folder
       auto blocksDir = getBlocksDir(dataDir);
