@@ -10,7 +10,30 @@
 #                                                                            #
 ##############################################################################
 
+import html
+
+from qtpy import QtCore, QtGui, QtWidgets
+
+from armorycolors import Colors, htmlColor
+from armoryengine.ArmoryUtils import OS_WINDOWS, \
+   binary_to_hex, hex_to_binary, coin2str, str2coin, createBitcoinURI
+from armoryengine.AddressUtils import BadAddressError
+from armoryengine.CppBridge import TheBridge
+from armoryengine.Settings import TheSettings
 from qtdialogs.ArmoryDialog import ArmoryDialog
+from qtdialogs.QRCodeWidget import QRCodeWidget
+from qtdialogs.qtdefines import GETFONT, HLINE, QRichLabel, STRETCH, \
+   STYLE_SUNKEN, createToolTipWidget, makeHorizFrame, makeVertFrame, \
+   relaxedSizeNChar, tightSizeNChar
+
+MAX_QR_SIZE = 198
+MAX_SATOSHIS = 2100000000000000
+
+def isAddrStrValid(addrStr):
+   try:
+      return bool(TheBridge.scriptUtils.getScrAddrForAddrStr(addrStr))
+   except Exception:
+      return False
 
 ################################################################################
 class DlgRequestPayment(ArmoryDialog):
@@ -18,12 +41,9 @@ class DlgRequestPayment(ArmoryDialog):
       super(DlgRequestPayment, self).__init__(parent, main)
 
 
-      if isLikelyDataType(recvAddr, DATATYPE.Binary) and len(recvAddr) == 20:
-         self.recvAddr = hash160_to_addrStr(recvAddr)
-      elif isLikelyDataType(recvAddr, DATATYPE.Base58):
-         self.recvAddr = recvAddr
-      else:
+      if not isAddrStrValid(recvAddr):
          raise BadAddressError('Unrecognized address input')
+      self.recvAddr = recvAddr
 
 
       # Amount
@@ -50,14 +70,14 @@ class DlgRequestPayment(ArmoryDialog):
 
       # Link Text:
       self.edtLinkText = QtWidgets.QLineEdit()
-      defaultHex = binary_to_hex('Click here to pay for your order!')
+      defaultHex = binary_to_hex(b'Click here to pay for your order!')
       savedHex = TheSettings.getSettingOrSetDefault('DefaultLinkText', defaultHex)
       if savedHex.startswith('FFFFFFFF'):
          # An unfortunate hack until we change our settings storage mechanism
          # See comment in saveLinkText function for details
          savedHex = savedHex[8:]
 
-      linkText = hex_to_binary(savedHex)
+      linkText = hex_to_binary(savedHex).decode('utf-8')
       self.edtLinkText.setText(linkText)
       self.edtLinkText.setCursorPosition(0)
       self.edtLinkText.setMaxLength(80)
@@ -71,15 +91,15 @@ class DlgRequestPayment(ArmoryDialog):
 
 
 
-      self.connect(self.edtMessage, SIGNAL('textChanged(QString)'), self.setLabels)
-      self.connect(self.edtAddress, SIGNAL('textChanged(QString)'), self.setLabels)
-      self.connect(self.edtAmount, SIGNAL('textChanged(QString)'), self.setLabels)
-      self.connect(self.edtLinkText, SIGNAL('textChanged(QString)'), self.setLabels)
+      self.edtMessage.textChanged.connect(self.setLabels)
+      self.edtAddress.textChanged.connect(self.setLabels)
+      self.edtAmount.textChanged.connect(self.setLabels)
+      self.edtLinkText.textChanged.connect(self.setLabels)
 
-      self.connect(self.edtMessage, SIGNAL('editingFinished()'), self.updateQRCode)
-      self.connect(self.edtAddress, SIGNAL('editingFinished()'), self.updateQRCode)
-      self.connect(self.edtAmount, SIGNAL('editingFinished()'), self.updateQRCode)
-      self.connect(self.edtLinkText, SIGNAL('editingFinished()'), self.updateQRCode)
+      self.edtMessage.editingFinished.connect(self.updateQRCode)
+      self.edtAddress.editingFinished.connect(self.updateQRCode)
+      self.edtAmount.editingFinished.connect(self.updateQRCode)
+      self.edtLinkText.editingFinished.connect(self.updateQRCode)
 
 
       # This is the "output"
@@ -89,7 +109,7 @@ class DlgRequestPayment(ArmoryDialog):
       self.lblLink.setMinimumHeight(3 * tightSizeNChar(self, 1)[1])
       self.lblLink.setAlignment(QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft)
       self.lblLink.setContentsMargins(10, 5, 10, 5)
-      self.lblLink.setStyleSheet('QtWidgets.QLabel { background-color : %s }' % htmlColor('SlightBkgdDark'))
+      self.lblLink.setStyleSheet(f'QLabel {{ background-color : {htmlColor("SlightBkgdDark")} }}')
       frmOut = makeHorizFrame([self.lblLink], QtWidgets.QFrame.Box | QtWidgets.QFrame.Raised)
       frmOut.setLineWidth(1)
       frmOut.setMidLineWidth(5)
@@ -119,11 +139,11 @@ class DlgRequestPayment(ArmoryDialog):
                                         self.lblWarn])
                                         # self.btnCopyAll, \
 
-      self.connect(self.btnCopyRich, SIGNAL(CLICKED), self.clickCopyRich)
-      self.connect(self.btnOtherOpt, SIGNAL('toggled(bool)'), self.clickOtherOpt)
-      self.connect(self.btnCopyRaw, SIGNAL(CLICKED), self.clickCopyRaw)
-      self.connect(self.btnCopyHtml, SIGNAL(CLICKED), self.clickCopyHtml)
-      self.connect(self.btnCopyAll, SIGNAL(CLICKED), self.clickCopyAll)
+      self.btnCopyRich.clicked.connect(self.clickCopyRich)
+      self.btnOtherOpt.toggled.connect(self.clickOtherOpt)
+      self.btnCopyRaw.clicked.connect(self.clickCopyRaw)
+      self.btnCopyHtml.clicked.connect(self.clickCopyHtml)
+      self.btnCopyAll.clicked.connect(self.clickCopyAll)
 
       lblDescr = QRichLabel(\
          self.tr('Create a clickable link that you can copy into email or webpage to '
@@ -135,19 +155,19 @@ class DlgRequestPayment(ArmoryDialog):
       frmDescr = makeHorizFrame([lblDescr], STYLE_SUNKEN)
 
 
-      ttipPreview = self.main.createToolTipWidget(\
+      ttipPreview = createToolTipWidget(\
          self.tr('The following Bitcoin desktop applications <i>try</i> to '
          'register themselves with your computer to handle "bitcoin:" '
          'links: Armory, Multibit, Electrum'))
-      ttipLinkText = self.main.createToolTipWidget(\
+      ttipLinkText = createToolTipWidget(\
          self.tr('This is the text to be shown as the clickable link.  It should '
          'usually begin with "Click here..." to reaffirm to the user it is '
          'is clickable.'))
-      ttipAmount = self.main.createToolTipWidget(\
+      ttipAmount = createToolTipWidget(\
          self.tr('All amounts are specifed in BTC'))
-      ttipAddress = self.main.createToolTipWidget(\
+      ttipAddress = createToolTipWidget(\
          self.tr('The person clicking the link will be sending bitcoins to this address'))
-      ttipMessage = self.main.createToolTipWidget(\
+      ttipMessage = createToolTipWidget(\
          self.tr('This will be pre-filled as the label/comment field '
          'after the user clicks the link. They '
          'can modify it if desired, but you can '
@@ -156,7 +176,7 @@ class DlgRequestPayment(ArmoryDialog):
 
 
       btnClose = QtWidgets.QPushButton(self.tr('Close'))
-      self.connect(btnClose, SIGNAL(CLICKED), self.accept)
+      btnClose.clicked.connect(self.accept)
 
 
       frmEntry = QtWidgets.QFrame()
@@ -190,7 +210,7 @@ class DlgRequestPayment(ArmoryDialog):
       frmOutput.layout().setStretch(2, 0)
       frmClose = makeHorizFrame([STRETCH, btnClose])
 
-      self.qrStackedDisplay = QStackedWidget()
+      self.qrStackedDisplay = QtWidgets.QStackedWidget()
       self.qrStackedDisplay.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
       self.qrWaitingLabel = QRichLabel(self.tr('Creating QR Code Please Wait'), doWrap=False, hAlign=QtCore.Qt.AlignHCenter)
       self.qrStackedDisplay.addWidget(self.qrWaitingLabel)
@@ -233,9 +253,9 @@ class DlgRequestPayment(ArmoryDialog):
 
       self.callLater(1, self.periodicUpdate)
 
-      hexgeom = str(self.main.settings.get('PayRequestGeometry'))
+      hexgeom = TheSettings.get('PayRequestGeometry')
       if len(hexgeom) > 0:
-         geom = QtCore.QByteArray.fromHex(hexgeom)
+         geom = QtCore.QByteArray(bytes.fromhex(hexgeom))
          self.restoreGeometry(geom)
       self.setMinimumSize(750, 500)
 
@@ -253,13 +273,15 @@ class DlgRequestPayment(ArmoryDialog):
          #        as a hex string, but someone looking at the file wouldn't
          #        mistake it for meaningful data.  We remove it upon reading
          #        the value from the settings file.
-         hexText = 'FFFFFFFF'+binary_to_hex(linktext)
+         hexText = 'FFFFFFFF'+binary_to_hex(linktext.encode('utf-8'))
          TheSettings.set('DefaultLinkText', hexText)
 
 
    #############################################################################
    def saveGeometrySettings(self):
-      TheSettings.set('PayRequestGeometry', self.saveGeometry().toHex())
+      # all the ways to close this dialog go through here
+      self.closed = True
+      TheSettings.set('PayRequestGeometry', self.saveGeometry().data().hex())
 
    #############################################################################
    def closeEvent(self, event):
@@ -280,8 +302,9 @@ class DlgRequestPayment(ArmoryDialog):
 
 
    #############################################################################
-   def setLabels(self):
+   def setLabels(self, _=None):
 
+      self.rawURI = ''
       lastTry = ''
       try:
          # The
@@ -302,8 +325,8 @@ class DlgRequestPayment(ArmoryDialog):
 
          lastTry = self.tr('Address')
          addr = str(self.edtAddress.text()).strip()
-         if not checkAddrStrValid(addr):
-            raise
+         if not isAddrStrValid(addr):
+            raise BadAddressError(addr)
 
          errorIn = self.tr('Inputs')
          # must have address, maybe have amount and/or message
@@ -321,7 +344,9 @@ class DlgRequestPayment(ArmoryDialog):
       self.lblLink.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse | \
                                            QtCore.Qt.TextSelectableByKeyboard)
 
-      self.rawHtml = '<a href="%s">%s</a>' % (self.rawURI, str(self.edtLinkText.text()))
+      linkHtml = html.escape(str(self.edtLinkText.text()))
+      msgHtml = html.escape(msgStr) if msgStr else ''
+      self.rawHtml = f'<a href="{html.escape(self.rawURI)}">{linkHtml}</a>'
       self.lblWarn.setText('')
       self.dispText = self.rawHtml[:]
       self.dispText += '<br>'
@@ -331,7 +356,7 @@ class DlgRequestPayment(ArmoryDialog):
       if amt:
          self.dispText += self.tr('<b>Amount</b>:\t%s BTC<br>' % coin2str(amt, maxZeros=0).strip())
       if msgStr:
-         self.dispText += self.tr('<b>Message</b>:\t%s<br>' % msgStr)
+         self.dispText += self.tr('<b>Message</b>:\t%s<br>' % msgHtml)
       self.lblLink.setText(self.dispText)
 
       self.lblLink.setEnabled(True)
@@ -362,13 +387,13 @@ class DlgRequestPayment(ArmoryDialog):
             '<span style=" text-decoration: underline; color:#0000ff;">'
             '%s</span></a><br />'
             'If clicking on the line above does not work, use this payment info:'
-            '<br /><span style=" font-weight:600;">Pay to</span>: %s' % (self.rawURI, str(self.edtLinkText.text()), addr))
+            '<br /><span style=" font-weight:600;">Pay to</span>: %s' % (html.escape(self.rawURI), linkHtml, addr))
       if amt:
          self.clipText += self.tr('<br /><span style=" font-weight:600;">Amount'
                            '</span>: %s' % coin2str(amt, maxZeros=0))
       if msgStr:
          self.clipText += self.tr('<br /><span style=" font-weight:600;">Message'
-                           '</span>: %s' % msgStr)
+                           '</span>: %s' % msgHtml)
       self.clipText += '<!--EndFragment--></p></body></html>'
 
    def periodicUpdate(self, nsec=1):
@@ -377,7 +402,7 @@ class DlgRequestPayment(ArmoryDialog):
          self.callLater(nsec, self.periodicUpdate)
 
    def updateQRCode(self, e=None):
-      if not self.prevURI == self.rawURI:
+      if self.rawURI and not self.prevURI == self.rawURI:
          self.qrStackedDisplay.setCurrentWidget(self.qrWaitingLabel)
          self.repaint()
          self.qrURI.setAsciiData(self.rawURI)
@@ -389,7 +414,7 @@ class DlgRequestPayment(ArmoryDialog):
    def clickCopyRich(self):
       clipb = QtWidgets.QApplication.clipboard()
       clipb.clear()
-      qmd = QMimeData()
+      qmd = QtCore.QMimeData()
       if OS_WINDOWS:
          qmd.setText(self.plainText)
          qmd.setHtml(self.clipText)
@@ -426,7 +451,7 @@ class DlgRequestPayment(ArmoryDialog):
    def clickCopyAll(self):
       clipb = QtWidgets.QApplication.clipboard()
       clipb.clear()
-      qmd = QMimeData()
+      qmd = QtCore.QMimeData()
       qmd.setHtml(self.dispText)
       clipb.setMimeData(qmd)
       self.lblWarn.setText(self.tr('<i>Copied!</i>'))

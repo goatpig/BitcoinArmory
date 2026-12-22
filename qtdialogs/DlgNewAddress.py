@@ -26,6 +26,7 @@ from qtdialogs.qtdefines import STRETCH, \
 from qtdialogs.ArmoryDialog import ArmoryDialog
 from qtdialogs.QRCodeWidget import QRCodeWidget
 from qtdialogs.MsgBoxWithDNAA import MsgBoxWithDNAA
+from qtdialogs.DlgRequestPayment import DlgRequestPayment
 
 
 ################################################################################
