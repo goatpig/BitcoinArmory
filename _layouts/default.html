@@ -4,9 +4,9 @@
     {% include meta.html %}
     <title>{{ meta_title }}</title>
 
-    <link rel="stylesheet" type="text/css" href="{{ '/style.css' | relative_url }}" />
+    <link rel="stylesheet" type="text/css" href="{{ '/style.css' | relative_url }}?v={{ site.time | date: '%s' }}" />
     <link rel="alternate" type="application/atom+xml" title="{{ site.name }}" href="{{ '/feed.xml' | relative_url }}" />
-    <script src="{{ '/js/site.js' | relative_url }}" defer></script>
+    <script src="{{ '/js/site.js' | relative_url }}?v={{ site.time | date: '%s' }}" defer></script>
     <!-- Originally based on Jekyll Now - https://github.com/barryclark/jekyll-now -->
   </head>
 
