@@ -18,6 +18,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <cstring>
 
 #ifndef _WIN32
@@ -5897,6 +5898,159 @@ TEST_F(ScrAddrFilterTests, BDMInitFailed)
       EXPECT_EQ(tracker1.calls.load(), 1U);
       EXPECT_EQ(tracker2.calls.load(), 1U);
    }
+}
+
+////
+TEST_F(ScrAddrFilterTests, RegisterAgainAfterHaltedScan)
+{
+   /*
+   The ids of a registration are committed before its scan. If that scan is
+   given up on and the addresses are registered again, they have to keep their
+   ids: with 2 ids for an address, the next start could load the first one,
+   whose history stops where that scan did.
+   */
+   class ScanningFilter : public ScrAddrFilter_ControlledBDM
+   {
+   private:
+      LMDBBlockDatabase* db_;
+      std::function<Hash32(void)> scan_;
+
+   public:
+      ScanningFilter(LMDBBlockDatabase* db, uint16_t sdbiId,
+         std::shared_ptr<Blockchain> bc, std::function<Hash32(void)> scan) :
+         ScrAddrFilter_ControlledBDM(db, sdbiId, bc), db_(db), scan_(scan)
+      {
+         state.store(BDMState::Ready);
+      }
+
+      ~ScanningFilter() override
+      {
+         shutdown();
+      }
+
+   protected:
+      Hash32 applyBlockRangeToDB(
+         uint32_t, const std::vector<std::string>&, bool) override
+      {
+         return scan_();
+      }
+
+      std::shared_ptr<ScrAddrFilter> getNew(unsigned id) override
+      {
+         return std::make_shared<ScanningFilter>(
+            db_, id, blockchain(), scan_);
+      }
+   };
+
+   auto blockchain = std::make_shared<Blockchain>(
+      Config::BitcoinSettings::getGenesisBlockHash());
+   {
+      //the genesis block, after its magic word and size
+      auto blkPath = homedir_ / "blk00000.dat";
+      TestUtils::setBlocks({ "0" }, blkPath);
+      std::ifstream blkFile(blkPath, std::ios::binary);
+      std::vector<char> rawBlk{std::istreambuf_iterator<char>(blkFile), {}};
+      ASSERT_GE(rawBlk.size(), 88U);
+      BinaryData rawHeader(
+         (const uint8_t*)rawBlk.data() + 8, HEADER_SIZE);
+      auto header = std::make_shared<BlockHeader>(rawHeader.getRef());
+      header->setRawData(std::move(rawHeader));
+      blockchain->stageNewHeaders({header});
+      blockchain->organize(true, false);
+   }
+
+   std::vector<Types::ScrAddr> addrs;
+   for (unsigned i = 0; i < 300; i++) {
+      addrs.emplace_back(Cryptography::PRNG::fortuna.generateRandom(21));
+   }
+   auto topHash = blockchain->getGenesisHeader()->getThisHash();
+
+   ScrAddrIdMap ids;
+   {
+      //the first scan is given up on, the second one gets to the top
+      std::atomic<unsigned> scans{0};
+      ScanningFilter saf{iface_, 0, blockchain, [&scans, &topHash]() {
+         return scans.fetch_add(1) == 0 ? Hash32{} : topHash;
+      }};
+      saf.start();
+      saf.updateScannedHash(topHash);
+
+      auto registerAddrs = [&saf, &addrs]() {
+         auto done = std::make_shared<std::promise<bool>>();
+         auto fut = done->get_future();
+         saf.pushAddressBatch(std::make_shared<RegistrationBatch>(
+            std::vector<std::string>{"wallet"}, addrs, false,
+            [done](bool success) { done->set_value(success); }));
+         return fut.wait_for(5s) == std::future_status::ready && fut.get();
+      };
+      EXPECT_FALSE(registerAddrs());
+      EXPECT_TRUE(saf.getScrAddrIds().empty());
+      EXPECT_TRUE(registerAddrs());
+      ids = saf.getScrAddrIds();
+      ASSERT_EQ(ids.size(), addrs.size());
+   }
+
+   //same ids after a restart, nothing to scan again
+   ScrAddrFilter_ControlledBDM saf{iface_, 0, nullptr};
+   saf.start();
+   EXPECT_TRUE(saf.getScrAddrIds() == ids);
+   EXPECT_EQ(saf.headerHashToScanFrom(), topHash);
+}
+
+////
+TEST_F(ScrAddrFilterTests, AddressWithSeveralIds)
+{
+   /*
+   A db from before the ids were kept can have several of them for an address,
+   with its history split between them: only one is kept, and all addresses
+   are scanned again, once.
+   */
+   auto addr = Cryptography::PRNG::fortuna.generateRandom(21);
+   auto otherAddr = Cryptography::PRNG::fortuna.generateRandom(21);
+   auto addIds = [this](
+      const std::vector<std::pair<Types::ScrAddrId, BinaryData>>& ids)
+   {
+      auto tx = iface_->beginTransaction(
+         DB_SELECT::SCRADDR, LMDB::Mode::ReadWrite);
+      for (const auto& [id, scrAddr] : ids) {
+         tx->insert(
+            LMDB::DataRef{sizeof(id), (const char*)&id},
+            LMDB::DataRef{scrAddr.getSize(), scrAddr.getPtr()});
+      }
+   };
+
+   Hash32 topHash;
+   topHash.data[0] = 1;
+   auto load = [this]()
+   {
+      ScrAddrFilter_ControlledBDM saf{iface_, 0, nullptr};
+      saf.start();
+      return std::make_pair(saf.getScrAddrIds(), saf.headerHashToScanFrom());
+   };
+   auto setScanned = [this, &topHash]()
+   {
+      ScrAddrFilter_ControlledBDM saf{iface_, 0, nullptr};
+      saf.updateScannedHash(topHash);
+   };
+
+   //one id per address, scanned to the top
+   addIds({ {2, addr}, {3, otherAddr} });
+   EXPECT_FALSE(load().second.valid());
+   setScanned();
+   EXPECT_EQ(load().second, topHash);
+
+   //more ids for the same addresses: the highest ones are kept, start over
+   addIds({ {4, otherAddr}, {256, addr}, {257, addr} });
+   const ScrAddrIdMap expected{ {addr, 257}, {otherAddr, 4} };
+   auto loaded = load();
+   EXPECT_TRUE(loaded.first == expected);
+   EXPECT_FALSE(loaded.second.valid());
+
+   //only once
+   setScanned();
+   loaded = load();
+   EXPECT_TRUE(loaded.first == expected);
+   EXPECT_EQ(loaded.second, topHash);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
