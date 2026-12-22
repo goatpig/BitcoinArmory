@@ -337,6 +337,12 @@ class UnlockWalletHandler(BridgePrompt, DlgUnlockWallet):
          wltID=wltId, unlockMsg=title)
 
    #############################################################################
+   def reject(self):
+      # The bridge waits on a reply, whichever way the dialog gets closed
+      self.reply('')
+      super().reject()
+
+   #############################################################################
    def parseProtoPacket(self, protoPacket):
       def processPacket(theDialog, protoPacket):
          if protoPacket.which() == 'cleanup':
@@ -348,6 +354,9 @@ class UnlockWalletHandler(BridgePrompt, DlgUnlockWallet):
 
    #############################################################################
    def reply(self, passphrase):
+      # One reply per request
+      if not self.replyId:
+         return
       packet = self.getNewPacket()
       packet.success = bool(len(passphrase) != 0)
       packet.unlockRequest = passphrase
