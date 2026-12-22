@@ -94,7 +94,6 @@ from qtdialogs.DlgDispTxInfo import DlgDispTxInfo
 from qtdialogs.DlgSetComment import DlgSetComment
 from qtdialogs.DlgSettings import DlgSettings
 from qtdialogs.DlgExportTxHistory import DlgExportTxHistory
-from qtdialogs.DlgWltRecoverWallet import DlgWltRecoverWallet
 from qtdialogs.DlgHelpAbout import DlgHelpAbout
 from qtdialogs.MsgBoxCustom import MsgBoxCustom
 from qtdialogs.MsgBoxWithDNAA import MsgBoxWithDNAA
@@ -2338,7 +2337,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
    #############################################################################
    def RecoverWallet(self):
-      DlgWltRecoverWallet(self, self).promptWalletRecovery()
+      QtWidgets.QMessageBox.information(self, self.tr('Not Available'),
+         self.tr('The recovery tool for damaged wallets is not available yet '
+         'in 0.97. If a wallet can\'t be opened, restore it from a backup with '
+         '"Import or Restore Wallet" in the same menu.'),
+         QtWidgets.QMessageBox.Ok)
 
    #############################################################################
    def createSweepAddrTx(self, sweepFromAddrObjList, sweepToScript):
