@@ -1010,7 +1010,7 @@ class DlgChangeLabels(ArmoryDialog):
    def accept(self):
       try:
          self.edtName.text().encode("ascii")
-      except UnicodeDecodeError:
+      except UnicodeEncodeError:
          UnicodeErrorBox(self)
          return
 
