@@ -768,6 +768,19 @@ class BlockchainUtils(ProtoWrapper):
       return reply.utils.getHash160
 
    ####
+   def verifyMessage(self, scrAddr: bytes, message: bytes,
+      signature: bytes) -> bool:
+      packet = Bridge.ToBridge.new_message()
+      method = packet.init("utils").init("verifyMessage")
+      method.scrAddr = scrAddr
+      method.message = message
+      method.signature = signature
+
+      fut = self.send(packet)
+      reply = fut.getVal()
+      return reply.utils.verifyMessage
+
+   ####
    def generateRandomHex(self, size: int):
       packet = Bridge.ToBridge.new_message()
       packet.init("utils").generateRandomHex = size
@@ -1009,6 +1022,16 @@ class BridgeWalletWrapper(ProtoWrapper):
       else:
          req.public = None
       self.send(packet, callback=callbackFunc)
+
+   ####
+   def signMessage(self, scrAddr: bytes, message: bytes,
+      callback: callable, unlockHandler):
+      packet = self._getPacket()
+      method = packet.wallet.init("signMessage")
+      method.scrAddr = scrAddr
+      method.message = message
+      method.promptId = unlockHandler.promptId
+      self.send(packet, callback=callback)
 
    ####
    def setAddressTypeFor(self, assetId, addrType):
