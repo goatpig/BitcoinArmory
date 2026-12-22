@@ -55,6 +55,9 @@ baseurl: ""
 
 permalink: /:title/
 
+# Post dates are shown in UTC, like on GitHub Pages
+timezone: UTC
+
 # The release of Jekyll Now that you're using
 version: v1.2.0
 
@@ -62,6 +65,9 @@ version: v1.2.0
 kramdown:
   # Use GitHub flavored markdown, including triple backtick fenced code blocks
   input: GFM
+  # Keep "--" as typed, so options such as --datadir are not shown with a long dash
+  typographic_symbols:
+    ndash: "--"
   # Jekyll 3 and GitHub Pages now only support rouge for syntax highlighting
   syntax_highlighter: rouge
   syntax_highlighter_opts:
