@@ -15,7 +15,8 @@ from qtpy import QtCore, QtGui, QtWidgets
 from armorymodels import AllWalletsDispModel, WLTVIEWCOLS, \
    SentToAddrBookModel, SentAddrSortProxy, ADDRBOOKCOLS, \
    WalletAddrDispModel, WalletAddrSortProxy, ADDRESSCOLS
-from armoryengine.ArmoryUtils import DEFAULT_RECEIVE_TYPE, P2SHBYTE
+from armoryengine.ArmoryUtils import DEFAULT_RECEIVE_TYPE, P2SHBYTE, \
+   IS_TEST_NETWORK
 from armoryengine.AddressUtils import addrStr_to_hash160
 from armoryengine.MultiSigUtils import isBareLockbox, isP2SHLockbox
 from armoryengine.Settings import TheSettings
@@ -477,7 +478,7 @@ class DlgAddressBook(ArmoryDialog):
 
          # Disable Bare multisig if mainnet and N>3
          lb = self.main.getLockboxByID(selectedLockBoxId)
-         if lb.N>3 and not USE_TESTNET and not USE_REGTEST:
+         if lb.N>3 and not IS_TEST_NETWORK:
             self.useBareMultiSigCheckBox.setEnabled(False)
             self.useBareMultiSigCheckBox.setChecked(False)
             self.useBareMultiSigCheckBox.setToolTip(self.tr(

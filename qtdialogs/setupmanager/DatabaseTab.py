@@ -11,7 +11,8 @@ import psutil
 
 from qtpy import QtCore, QtWidgets, QtGui
 from armoryengine.ArmoryUtils import ARMORY_DB_DIR, ARMORY_HOME_DIR, \
-   BTC_HOME_DIR, ARMORYDB_DEFAULT_PORT, LOGINFO, CLI_OPTIONS
+   BTC_HOME_DIR, ARMORYDB_DEFAULT_PORT, LOGINFO, CLI_OPTIONS, \
+   IS_TEST_NETWORK, NETWORK_NAME
 from armoryengine.Settings import TheSettings
 from armoryengine.CppBridge import TheBridge
 from armorycolors import htmlColor
@@ -770,6 +771,7 @@ class DatabaseTab(QtWidgets.QWidget):
          cmdParts = [
             '# Local ArmoryDB (bridge: automateDb)',
             'ArmoryDB', '--ephemeral',
+            *([f'--{NETWORK_NAME.lower()}'] if IS_TEST_NETWORK else []),
             f'--db-type={dbTypeArg}',
             f'--ram-usage={self.memTarget}',
             f'--thread-count={self.threadCount}',

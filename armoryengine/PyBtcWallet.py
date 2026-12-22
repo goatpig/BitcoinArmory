@@ -15,7 +15,7 @@ import os.path
 import shutil
 
 from armoryengine.ArmoryUtils import UINT32_MAX, emptyFunc, \
-   PYBTCWALLET_VERSION, USE_TESTNET, USE_REGTEST, CLI_OPTIONS, \
+   PYBTCWALLET_VERSION, IS_TEST_NETWORK, CLI_OPTIONS, \
    LOGINFO, LOGEXCEPT, LOGWARN, LOGERROR, HMAC256
 from armoryengine.BinaryPacker import *
 from armoryengine.BinaryUnpacker import *
@@ -101,7 +101,7 @@ class PyBtcWallet(object):
       self.linearAddr160List = []
       self.addrByString = {}
       self.txAddrMap = {}    # cache for getting tx-labels based on addr search
-      if USE_TESTNET or USE_REGTEST:
+      if IS_TEST_NETWORK:
          self.addrPoolSize = 10
       else:
          self.addrPoolSize = CLI_OPTIONS.keypool
@@ -514,7 +514,7 @@ class PyBtcWallet(object):
       """
       LOGINFO('***Creating new deterministic wallet')
 
-      addrPoolSize = 10 if USE_TESTNET or USE_REGTEST else CLI_OPTIONS.keypool
+      addrPoolSize = 10 if IS_TEST_NETWORK else CLI_OPTIONS.keypool
       TheBridge.utils.createWallet(
          addrPoolSize,
          shortLabel, longLabel, extraEntropy,

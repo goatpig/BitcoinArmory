@@ -34,8 +34,8 @@ QAPP = QtWidgets.QApplication(sys.argv)
 initQAppColors(QAPP)
 
 from armorycolors import Colors, htmlColor
-from armoryengine.ArmoryUtils import HMAC256, \
-   OS_LINUX, OS_MACOSX, OS_WINDOWS, AllowAsync, USE_TESTNET, USE_REGTEST, \
+from armoryengine.ArmoryUtils import HMAC256, IS_TEST_NETWORK, NETWORK_NAME, \
+   OS_LINUX, OS_MACOSX, OS_WINDOWS, AllowAsync, \
    CLI_OPTIONS, getVersionString, BTCARMORY_VERSION, \
    LOGINFO, LOGWARN, LOGDEBUG, LOGEXCEPT, LOGERROR, INTERNET_STATUS, \
    enum, RightNow, CLI_ARGS, ARMORY_HOME_DIR, DEFAULT, \
@@ -155,14 +155,9 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       # SETUP THE WINDOWS DECORATIONS
       self.lblLogoIcon = QtWidgets.QLabel()
-      if USE_TESTNET:
-         self.setWindowTitle('Armory - Bitcoin Wallet Management [TESTNET] dlgMain')
-         self.iconfile = './img/armory_icon_green_32x32.png'
-         self.lblLogoIcon.setPixmap(QtGui.QPixmap('./img/armory_logo_green_h56.png'))
-         if Colors.isDarkBkgd:
-            self.lblLogoIcon.setPixmap(QtGui.QPixmap('./img/armory_logo_white_text_green_h56.png'))
-      elif USE_REGTEST:
-         self.setWindowTitle('Armory - Bitcoin Wallet Management [REGTEST] dlgMain')
+      if IS_TEST_NETWORK:
+         self.setWindowTitle(
+            f'Armory - Bitcoin Wallet Management [{NETWORK_NAME.upper()}] dlgMain')
          self.iconfile = './img/armory_icon_green_32x32.png'
          self.lblLogoIcon.setPixmap(QtGui.QPixmap('./img/armory_logo_green_h56.png'))
          if Colors.isDarkBkgd:
@@ -180,7 +175,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       if ArmoryMac is None:
          self.setWindowIcon(QtGui.QIcon(self.iconfile))
       else:
-         if USE_TESTNET or USE_REGTEST:
+         if IS_TEST_NETWORK:
             self.iconfile = './img/armory_icon_green_fullres.png'
          ArmoryMac.MacDockIconHandler.instance().setMainWindow(self)
          ArmoryMac.MacDockIconHandler.instance().setIcon(QtGui.QIcon(self.iconfile))
@@ -221,10 +216,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.nodeStatus = None
       self.bdmStatus = None
       self.numHeartBeat = 0
-
-      # Error and exit on both regtest and testnet
-      if USE_TESTNET and USE_REGTEST:
-         DlgRegAndTest(self, self).exec_()
 
       # Full list of notifications, and notify IDs that should trigger popups
       # when sending or receiving.
@@ -1022,7 +1013,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.sysTray = QtWidgets.QSystemTrayIcon(self)
       self.sysTray.setIcon( QtGui.QIcon(self.iconfile) )
       self.sysTray.setVisible(True)
-      self.sysTray.setToolTip('Armory' + (' [Testnet]' if USE_TESTNET else '') + (' [Regtest]' if USE_REGTEST else ''))
+      self.sysTray.setToolTip('Armory' + (f' [{NETWORK_NAME}]' if IS_TEST_NETWORK else ''))
       self.sysTray.messageClicked.connect(self.bringArmoryToFront)
       self.sysTray.activated.connect(self.sysTrayActivated)
       menu = QtWidgets.QMenu(self)
@@ -4872,7 +4863,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 if True:
    # 1) Show splash screen during actual loading (bridge startup)
    pixLogo = QtGui.QPixmap('./img/splashlogo.png')
-   if USE_TESTNET or USE_REGTEST:
+   if IS_TEST_NETWORK:
       pixLogo = QtGui.QPixmap('./img/splashlogo_testnet.png')
    SPLASH = ArmorySplashScreen(pixLogo)
    SPLASH.setMask(pixLogo.mask())
