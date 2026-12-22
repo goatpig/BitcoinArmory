@@ -2820,9 +2820,9 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             LOGEXCEPT('Failed to open webbrowser')
             QtWidgets.QMessageBox.critical(self, self.tr('Could not open browser'), self.tr(
                'Armory encountered an error opening your web browser.  To view '
-               'this transaction on blockchain.info, please copy and paste '
+               f'this transaction on {BLOCKEXPLORE_NAME}, please copy and paste '
                'the following URL into your browser: '
-               '<br><br>%s' % (BLOCKEXPLORE_URL_TX % txHash)), QtWidgets.QMessageBox.Ok)
+               f'<br><br>{BLOCKEXPLORE_URL_TX % txHash}'), QtWidgets.QMessageBox.Ok)
       elif action==actCopyTxID:
          clipb = QtWidgets.QApplication.clipboard()
          clipb.clear()
