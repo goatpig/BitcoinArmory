@@ -1,11 +1,31 @@
+////////////////////////////////////////////////////////////////////////////////
+//                                                                            //
+//  Copyright (C) 2026, goatpig.                                              //
+//  Distributed under the MIT license                                         //
+//  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
+//                                                                            //
+////////////////////////////////////////////////////////////////////////////////
+
 #pragma once
 
-#include "BlockchainScanner.h"
+#include <unordered_map>
+
 #include <Utils/ThreadSafeClasses.h>
 #include <Utils/ReentrantLock.h>
+#include <Utils/Types.h>
+#include <Utils/BinaryData.h>
+#include <Utils/FileUtils.h>
+#include <Progress.h>
+#include "BlockObj.h"
+
+class LMDBBlockDatabase;
+class BlockFiles;
+class ScrAddrFilter;
 
 namespace Armory
 {
+   class Blockchain;
+
    /////////////////////////////////////////////////////////////////////////////
    struct PreparedInput
    {
@@ -80,7 +100,30 @@ namespace Armory
    };
 
    /////////////////////////////////////////////////////////////////////////////
-   // overarching context for the scan
+   // overarching context carried across scans
+   class ScannerContext
+   {
+   private:
+      //tx hash to tx key map of relevant outputs
+      HashMap hashMap_;
+
+      //scrAddr and their respective unique int id
+      ScrAddrIdMap scrAddrIds_;
+
+      mutable std::mutex mu_;
+
+   public:
+      void init(LMDBBlockDatabase*);
+      void update(ScrAddrFilter*);
+      void merge(ScannerContext&);
+      void updateHashMap(const HashMap&);
+
+      const HashMap& getHashMap(void) const;
+      const ScrAddrIdMap& getScrAddrIdMap(void) const;
+   };
+
+   /////////////////////////////////////////////////////////////////////////////
+   // context for one scan
    class ScanContext : public Lockable
    {
    public:
@@ -145,7 +188,7 @@ namespace Armory
    };
 
    /////////////////////////////////////////////////////////////////////////////
-   // context per scan task
+   // context per task, for a given scan
    class ScanTaskContext
    {
       friend class ScanTask;

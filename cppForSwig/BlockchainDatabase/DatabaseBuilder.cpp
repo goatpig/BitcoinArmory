@@ -22,7 +22,6 @@
 #include "BlockUtils.h"
 #include "lmdb_wrapper.h"
 #include "Blockchain.h"
-#include "BlockchainScanner.h"
 #include "ScannerBare.h"
 #include "BlockchainScanner_Super.h"
 #include "ScrAddrFilter.h"

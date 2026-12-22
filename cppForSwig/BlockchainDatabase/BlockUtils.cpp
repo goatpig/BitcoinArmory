@@ -27,7 +27,6 @@
 #include "Progress.h"
 #include "lmdb_wrapper.h"
 #include "ScannerBare.h"
-#include "BlockchainScanner.h"
 #include "DatabaseBuilder.h"
 #include "BDV_Notification.h"
 #include "txio.h"
@@ -270,25 +269,7 @@ Hash32 BlockDataManager::applyBlockRangeToDB(
    const BDMProgress::ReportFunc& prog, uint32_t blk0,
    ScrAddrFilter& scrAddrData)
 {
-   // Start scanning and timer
-   /*
-   BlockchainScanner bcs(blockchain_, iface_, &scrAddrData,
-      blockFiles_,
-      Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
-      Config::DBSettings::reportProgress() ? prog : nullptr);
-
-   //no need to setup a context for a side scan, it assumes
-   //address history is fresh
-   ScannerContext ctx;
-   if (!bcs.scan(ctx, blk0)) {
-      return Hash32{};
-   }
-
-   //need to merge hashmap with main context now
-   dbBuilder_->mergeContext(ctx);
-   return bcs.getTopScannedBlockHash();
-   */
-
+   // Start scanning
    Scanner scanner{
       iface_, blockFiles_,
       Config::DBSettings::threadCount(),

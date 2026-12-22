@@ -158,7 +158,6 @@ ARMORYSIGNER_SOURCE_FILES = Signer/Script.cpp \
 
 BLOCKCHAINDB_SOURCE_FILES = BlockchainDatabase/Blockchain.cpp \
 	BlockchainDatabase/BlockchainData.cpp \
-	BlockchainDatabase/BlockchainScanner.cpp \
 	BlockchainDatabase/ScannerBare.cpp \
 	BlockchainDatabase/BlockchainScanner_Super.cpp \
 	BlockchainDatabase/BlockDataMap.cpp \

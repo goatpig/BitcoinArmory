@@ -15,13 +15,13 @@
 class LMDBBlockDatabase;
 class BlockDataManager;
 class ScrAddrFilter;
-class ScannerContext;
 class UnresolvedHashException {};
 
 namespace Armory
 {
    class Blockchain;
    class ReorganizationState;
+   class ScannerContext;
 
    namespace Database
    {
