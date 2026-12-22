@@ -17,32 +17,19 @@ description: "Open-source Bitcoin wallet: cold storage, offline signing, runs on
 social_image: /images/social/og-default.png
 social_image_alt: "Armory - open-source Bitcoin wallet. Cold storage, offline signing, runs on your own node."
 
-# X (Twitter) handle without the @, used for the twitter:site card tag. Leave empty to omit.
-twitter_username:
+# Armory on X (without the @): used in the social cards and the footer
+twitter_username: btc_armory
 
 # URL of your avatar or profile pic (you could use your GitHub profile pic)
-avatar: https://raw.githubusercontent.com/goatpig/BitcoinArmory/master/img/armory_icon_fullres.png
+avatar: /images/armory-icon.png
 
 #
 # Flags below are optional
 #
 
-# Includes an icon in the footer for each username you enter
+# GitHub repository, used in the footer links
 footer-links:
-  dribbble:
-  email:
-  facebook:
-  flickr:
   github: goatpig/BitcoinArmory
-  instagram:
-  linkedin:
-  pinterest:
-  rss: # just type anything here for a working RSS icon
-  twitter:
-  stackoverflow: # your stackoverflow profile, e.g. "users/50476/bart-kiers"
-  youtube: # channel/<your_long_string> or user/<user-name>
-  googleplus: # anything in your profile username that comes after plus.google.com/
-
 
 # Your website URL (e.g. http://barryclark.github.io or http://www.barryclark.co)
 # Used for Sitemap.xml and your RSS feed

@@ -22,7 +22,7 @@ server after editing `_config.yml`.
 - `_posts/`: release notes (`category: releases`) and news (`category: news`)
 - `docs/`, `contribute/`, `about.md`, `contact.md`: site pages
 - `_layouts/`, `_includes/`, `_sass/`, `images/`: templates, styles and assets
-- `images/icon-192.png`, `apple-touch-icon.png` and
+- `images/armory-icon.png`, `icon-192.png`, `apple-touch-icon.png` and
   `social/og-default.png` are made from `img/armory_icon_fullres.png` in the `master` branch
 - `images/social/`: preview images used when pages are shared on social media.
   A post can use its own with `image:` in its front matter.

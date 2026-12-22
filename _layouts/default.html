@@ -1,30 +1,70 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     {% include meta.html %}
     <title>{{ meta_title }}</title>
 
-    <link rel="stylesheet" type="text/css" href="{{ site.baseurl }}/style.css" />
-    <link rel="alternate" type="application/rss+xml" title="{{ site.name }} - {{ site.description }}" href="{{ site.baseurl }}/feed.xml" />
-
-    <!-- Created with Jekyll Now - http://github.com/barryclark/jekyll-now -->
-    {% include head.html %}
-
+    <link rel="stylesheet" type="text/css" href="{{ '/style.css' | relative_url }}" />
+    <link rel="alternate" type="application/atom+xml" title="{{ site.name }}" href="{{ '/feed.xml' | relative_url }}" />
+    <script src="{{ '/js/site.js' | relative_url }}" defer></script>
+    <!-- Originally based on Jekyll Now - https://github.com/barryclark/jekyll-now -->
   </head>
 
-    <body>
+  <body>
+    {% include head.html %}
 
-    <div id="main" role="main" class="container">
-      {{ content }}
-    </div>
-
-    <div class="wrapper-footer">
+    <main id="main">
+      {% if page.hero %}{% include hero.html %}{% endif %}
       <div class="container">
-        <footer class="footer">
-          {% include svg-icons.html %}
-        </footer>
+        {{ content }}
       </div>
-    </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container site-footer__inner">
+        <div class="site-footer__brand">
+          <a href="{{ '/' | relative_url }}" class="brand">
+            <img src="{{ site.avatar | relative_url }}" alt="" width="28" height="28" />
+            <span>{{ site.name }}</span>
+          </a>
+          <p>Open-source Bitcoin wallet since 2011.</p>
+        </div>
+        <nav class="site-footer__cols" aria-label="Site and project links">
+          <div>
+            <h2>Armory</h2>
+            <ul>
+              <li><a href="{{ '/about/' | relative_url }}">About</a></li>
+              <li><a href="{{ '/releases/' | relative_url }}">Download</a></li>
+              <li><a href="https://github.com/users/goatpig/projects/1">Roadmap</a></li>
+              <li><a href="{{ '/security/' | relative_url }}">Security</a></li>
+              <li><a href="{{ '/contribute/' | relative_url }}">Contribute</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Documentation</h2>
+            <ul>
+              <li><a href="{{ '/docs/verify' | relative_url }}">Verify a download</a></li>
+              <li><a href="{{ '/docs/building/' | relative_url }}">Build from source</a></li>
+              <li><a href="{{ '/docs/pathing' | relative_url }}">Pathing</a></li>
+              <li><a href="{{ '/docs/faq' | relative_url }}">FAQ</a></li>
+            </ul>
+          </div>
+          <div>
+            <h2>Community</h2>
+            <ul>
+              <li><a href="https://github.com/{{ site.footer-links.github }}">GitHub</a></li>
+              <li><a href="https://github.com/{{ site.footer-links.github }}/issues">Report a bug</a></li>
+              <li><a href="https://bitcointalk.org/index.php?board=97.0">Bitcointalk forum</a></li>
+              {% if site.twitter_username %}<li><a href="https://x.com/{{ site.twitter_username }}">X (@{{ site.twitter_username }})</a></li>{% endif %}
+              <li><a href="{{ '/feed.xml' | relative_url }}">News feed (Atom)</a></li>
+            </ul>
+          </div>
+        </nav>
+      </div>
+      <div class="container site-footer__base">
+        <p>This website is open source too. <a href="https://github.com/{{ site.footer-links.github }}/tree/gh-pages">Suggest a change on GitHub</a>.</p>
+      </div>
+    </footer>
 
   </body>
 </html>

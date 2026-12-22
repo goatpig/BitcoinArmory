@@ -2,7 +2,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0d1626" />
 
-    {% if page.title %}
+    {% if page.title and page.title_is_full %}{% assign meta_title = page.title %}{% elsif page.title %}
       {% assign meta_title = page.title | append: " – " | append: site.name %}
     {% else %}
       {% assign meta_title = site.name | append: " – " | append: site.tagline %}

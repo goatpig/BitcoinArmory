@@ -24,6 +24,7 @@ Since 0.94, stable releases come with a list of SHA-256 checksums signed by goat
 goatpig (Offline signing key for Armory releases) <moothecowlord@gmail.com>
 Fingerprint: 745D 707F BA53 968B DF63  AA8D 8C52 1176 4922 589A
 ~~~
+{: .signing-key}
 
 <!--/email_off-->
 

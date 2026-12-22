@@ -23,6 +23,7 @@ Stable Armory releases since 0.94 are signed with goatpig's offline signing key:
 goatpig (Offline signing key for Armory releases) <moothecowlord@gmail.com>
 Fingerprint: 745D 707F BA53 968B DF63  AA8D 8C52 1176 4922 589A
 ~~~
+{: .signing-key}
 
 <!--/email_off-->
 
@@ -66,7 +67,17 @@ The warning `This key is not certified with a trusted signature` only means that
 
 ## 4. Check the hash of your download
 
-On Linux:
+Pick your operating system:
+
+<div class="os-tabs" role="group" aria-label="Choose your operating system">
+<input type="radio" name="os" id="os-linux" checked>
+<label for="os-linux">Linux</label>
+<input type="radio" name="os" id="os-macos">
+<label for="os-macos">macOS</label>
+<input type="radio" name="os" id="os-windows">
+<label for="os-windows">Windows</label>
+
+<div class="os-tabs__panel os-tabs__panel--linux" markdown="1">
 
 ~~~ bash
 sha256sum --ignore-missing -c hashes.txt
@@ -74,7 +85,10 @@ sha256sum --ignore-missing -c hashes.txt
 
 The file you downloaded must be reported as `OK`, and no line may say `FAILED`.
 
-On macOS, print the hash of your download and compare it with the line for that file in `hashes.txt`:
+</div>
+<div class="os-tabs__panel os-tabs__panel--macos" markdown="1">
+
+Print the hash of your download and compare it with the line for that file in `hashes.txt`:
 
 ~~~ bash
 shasum -a 256 DOWNLOADED_FILE
@@ -82,13 +96,19 @@ shasum -a 256 DOWNLOADED_FILE
 
 The two hashes must match exactly.
 
-On Windows, in PowerShell, print the hash of your download and compare it with the line for that file in `hashes.txt`:
+</div>
+<div class="os-tabs__panel os-tabs__panel--windows" markdown="1">
+
+In PowerShell, print the hash of your download and compare it with the line for that file in `hashes.txt`:
 
 ~~~ powershell
 Get-FileHash .\DOWNLOADED_FILE -Algorithm SHA256
 ~~~
 
 The two hashes must be the same. PowerShell prints letters in upper case and `hashes.txt` uses lower case; that difference does not matter.
+
+</div>
+</div>
 
 If anything does not match, delete the file and do not run it.
 
