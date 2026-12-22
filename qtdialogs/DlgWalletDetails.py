@@ -895,7 +895,7 @@ class DlgWalletDetails(ArmoryDialog):
             self.labelValues[WLTFIELDS.Secure].setText(
                self.tr('<i>Offline</i>'))
          else:
-            owner = unicode(dlg.edtOwnerString.text())
+            owner = str(dlg.edtOwnerString.text())
             self.wlt.setSetting('IsMine', False)
             self.wlt.setSetting('BelongsTo', owner)
 
