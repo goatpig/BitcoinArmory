@@ -744,8 +744,7 @@ class DlgSettings(ArmoryDialog):
       elif modeIdx == USERMODE.Advanced:
          strDescr += self.tr(
             '"Advanced" mode provides '
-            'extra Armory features such as private key '
-            'importing & sweeping, message signing, and the offline wallet '
+            'extra Armory features such as message signing and the offline wallet '
             'interface.  But, with advanced features come advanced risks...')
       elif modeIdx == USERMODE.Expert:
          strDescr += self.tr(
