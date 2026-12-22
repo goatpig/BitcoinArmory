@@ -2073,9 +2073,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.lblUnconfFunds.setText(('<b><font color="%s">%s</font></b>' % \
             (uncolor, coin2str(unconfFunds))))
 
-         if resetMainLedger == False:
-            self.ledgerModel.reset()
-         else:
+         self.ledgerModel.reset(hard=resetMainLedger)
+         if resetMainLedger:
             self.ledgerView.scrollToTop()
       except AttributeError:
          raise
