@@ -1417,7 +1417,12 @@ class SentToAddrBookModel(QtCore.QAbstractTableModel):
             # Only grab addresses that are not in any of your Armory wallets
             if not self.main.wallets.getWltForScrAddr(scrAddr):
                txHashList = abe.txHashes
-               self.addrBook.append( [scrAddr, txHashList] )
+               try:
+                  addrStr = scrAddr_to_addrStr(scrAddr)
+               except Exception:
+                  # no address for this script
+                  addrStr = ''
+               self.addrBook.append([scrAddr, txHashList, addrStr])
          except Exception as e:
             # This is not necessarily an error. It could be a lock box LOGERROR(str(e))
             pass
@@ -1432,12 +1437,7 @@ class SentToAddrBookModel(QtCore.QAbstractTableModel):
       COL = ADDRBOOKCOLS
       row,col  = index.row(), index.column()
       scrAddr  = self.addrBook[row][0]
-      if scrAddr[0] in [ADDRBYTE, P2SHBYTE]:
-         addrB58 = scrAddr_to_addrStr(scrAddr)
-         addr160 = scrAddr[1:]
-      else:
-         addrB58 = ''
-         addr160 = ''
+      addrStr  = self.addrBook[row][2]
       wlt      = self.main.wallets.getWltForScrAddr(scrAddr)
       txList   = self.addrBook[row][1]
       numSent  = len(txList)
@@ -1447,7 +1447,7 @@ class SentToAddrBookModel(QtCore.QAbstractTableModel):
       #ADDRBOOKCOLS = enum('Address', 'WltID', 'NumSent', 'Comment')
       if role==QtCore.Qt.DisplayRole:
          if col==COL.Address:
-            return addrB58
+            return addrStr
          if col==COL.NumSent:
             return numSent
          if col==COL.Comment:
