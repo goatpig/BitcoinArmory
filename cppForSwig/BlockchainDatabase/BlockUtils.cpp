@@ -277,7 +277,7 @@ Hash32 BlockDataManager::applyBlockRangeToDB(
 
    //we expect empty address history for a side scan, we only
    //need to init the scanner context with the saf address map
-   auto ctx = std::make_unique<ScannerContext>();
+   auto ctx = std::make_unique<AddressContext>();
    ctx->update(&scrAddrData);
 
    auto startHeader = blockchain_->getHeaderByHeight(blk0);

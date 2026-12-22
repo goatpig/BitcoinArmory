@@ -100,8 +100,8 @@ namespace Armory
    };
 
    /////////////////////////////////////////////////////////////////////////////
-   // overarching context carried across scans
-   class ScannerContext
+   // carries addresses and outputs data across scans
+   class AddressContext
    {
    private:
       //tx hash to tx key map of relevant outputs
@@ -115,7 +115,7 @@ namespace Armory
    public:
       void init(LMDBBlockDatabase*);
       void update(ScrAddrFilter*);
-      void merge(ScannerContext&);
+      void merge(AddressContext&);
       void updateHashMap(const HashMap&);
 
       const HashMap& getHashMap(void) const;
@@ -418,7 +418,7 @@ namespace Armory
          uint32_t, const BDMProgress::ReportFunc&);
 
       ScanContext::ScanResult run(HeaderPtr, std::shared_ptr<Blockchain>,
-         const std::unique_ptr<ScannerContext>&);
+         const std::unique_ptr<AddressContext>&);
       const Hash32& getTopScannedBlockHash(void) const;
    };
 } //namespace Armory

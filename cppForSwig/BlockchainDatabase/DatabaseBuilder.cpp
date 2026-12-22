@@ -251,7 +251,7 @@ Builder::Builder(BlockDataManager& bdm,
    db_(bdm.getIFace()), scrAddrFilter_(bdm.getScrAddrFilter()),
    progress_(progress)
 {
-   scannerCtx_ = std::make_unique<ScannerContext>();
+   scannerAddrCtx_ = std::make_unique<AddressContext>();
 }
 
 ////////
@@ -814,7 +814,7 @@ Hash32 Builder::initTransactionHistory(
    const ReorganizationState& reorgState)
 {
    //Scan history
-   scannerCtx_->init(db_);
+   scannerAddrCtx_->init(db_);
    auto topScannedBlockHash = scanHistory(
       reorgState, Config::DBSettings::reportProgress(), true
    );
@@ -870,13 +870,13 @@ Hash32 Builder::scanHistory(const ReorganizationState& reorgState,
       LOGINFO << "scanning new blocks from #" << startHeader->getBlockHeight() << " to #" <<
          blockchain_->top()->getBlockHeight();
 
-      scannerCtx_->update(scrAddrFilter_.get());
+      scannerAddrCtx_->update(scrAddrFilter_.get());
       Scanner scanner{
          db_, blockFiles_,
          Config::DBSettings::threadCount(),
          reportProgress ? progress_ : nullptr};
 
-      auto result = scanner.run(startHeader, blockchain_, scannerCtx_);
+      auto result = scanner.run(startHeader, blockchain_, scannerAddrCtx_);
       if (!result.success) {
          LOGERR << std::format("scan failed with error: {}", result.error);
          //TODO: deal with errors
@@ -1533,7 +1533,7 @@ unsigned Builder::getCheckedTxCount() const
 }
 
 ////////
-void Builder::mergeContext(ScannerContext& incoming)
+void Builder::mergeContext(AddressContext& incoming)
 {
-   scannerCtx_->merge(incoming);
+   scannerAddrCtx_->merge(incoming);
 }

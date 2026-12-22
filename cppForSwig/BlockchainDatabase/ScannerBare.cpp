@@ -41,11 +41,11 @@ Scanner::Scanner(LMDBBlockDatabase* db, std::shared_ptr<BlockFiles> blkFiles,
 
 ScanContext::ScanResult Scanner::run(
    HeaderPtr startHeader, std::shared_ptr<Blockchain> bcPtr,
-   const std::unique_ptr<ScannerContext>& ctx)
+   const std::unique_ptr<AddressContext>& addrCtx)
 {
    Threading::ThreadPool pool{threadCount_};
    auto scanCtx = std::make_shared<ScanContext>(
-      db_, ctx->getScrAddrIdMap(), ctx->getHashMap(), bcPtr, startHeader);
+      db_, addrCtx->getScrAddrIdMap(), addrCtx->getHashMap(), bcPtr, startHeader);
    pool.scheduleTask(std::make_unique<ScanTask>(
       threadCount_, startHeader, blkFiles_, scanCtx));
    pool.run();
@@ -64,9 +64,9 @@ ScanContext::ScanResult Scanner::run(
    SingleLock lock{scanCtx.get()};
    auto scanResult = scanCtx->waitOnFinality();
    if (scanResult.success) {
-      //as a final step, update the hash map of the ScannerContext
+      //as a final step, update the hash map of the AddressContext
       auto scanHashMap = scanCtx->moveHashMap();
-      ctx->updateHashMap(scanHashMap);
+      addrCtx->updateHashMap(scanHashMap);
    }
    pool.shutdown();
    return scanResult;
@@ -88,50 +88,8 @@ PreparedTx::PreparedTx(const BinaryData& hash) :
 /*** Context definitions ***/
 
 ////////////////////////////////////////////////////////////////////////////////
-// ScannerContext
-void ScannerContext::update(ScrAddrFilter* saf)
-{
-   scrAddrIds_ = std::move(saf->getScrAddrIds());
-}
-
-const ScrAddrIdMap& ScannerContext::getScrAddrIdMap() const
-{
-   return scrAddrIds_;
-}
-
-void ScannerContext::updateHashMap(const HashMap& incomingMap)
-{
-   //ScannerBare implementation of the hash map update: straight forward
-   //merge of the incoming map into the context's map
-   std::unique_lock<std::mutex> lock(mu_);
-   for (const auto& hashPair : incomingMap) {
-      auto emplaceIter = hashMap_.emplace(hashPair.first, hashPair.second);
-      if (emplaceIter.second == false) {
-         for (const auto& txKey : hashPair.second) {
-            emplaceIter.first->second.emplace(txKey);
-         }
-      }
-   }
-}
-
-const HashMap& ScannerContext::getHashMap() const
-{
-   //lock the mutex to reflect the map changes in caller thread
-   std::unique_lock<std::mutex> lock{mu_};
-   return hashMap_;
-}
-
-void ScannerContext::merge(ScannerContext& incoming)
-{
-   //we only care to merge the hashMap from the incoming context
-   //we also expect the incoming hashMap has a single txkey per hash
-   //therefor, we can use update(hashMap) as is and ignore the return map
-   updateHashMap(incoming.hashMap_);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// ScanContext
-void ScannerContext::init(LMDBBlockDatabase* db)
+// AddressContext
+void AddressContext::init(LMDBBlockDatabase* db)
 {
    if (!hashMap_.empty()) {
       throw std::runtime_error("hashmap isn't empty");
@@ -156,6 +114,48 @@ void ScannerContext::init(LMDBBlockDatabase* db)
    }
 }
 
+void AddressContext::update(ScrAddrFilter* saf)
+{
+   scrAddrIds_ = std::move(saf->getScrAddrIds());
+}
+
+const ScrAddrIdMap& AddressContext::getScrAddrIdMap() const
+{
+   return scrAddrIds_;
+}
+
+void AddressContext::updateHashMap(const HashMap& incomingMap)
+{
+   //ScannerBare implementation of the hash map update: straight forward
+   //merge of the incoming map into the context's map
+   std::unique_lock<std::mutex> lock(mu_);
+   for (const auto& hashPair : incomingMap) {
+      auto emplaceIter = hashMap_.emplace(hashPair.first, hashPair.second);
+      if (emplaceIter.second == false) {
+         for (const auto& txKey : hashPair.second) {
+            emplaceIter.first->second.emplace(txKey);
+         }
+      }
+   }
+}
+
+const HashMap& AddressContext::getHashMap() const
+{
+   //lock the mutex to reflect the map changes in caller thread
+   std::unique_lock<std::mutex> lock{mu_};
+   return hashMap_;
+}
+
+void AddressContext::merge(AddressContext& incoming)
+{
+   //we only care to merge the hashMap from the incoming context
+   //we also expect the incoming hashMap has a single txkey per hash
+   //therefor, we can use update(hashMap) as is and ignore the return map
+   updateHashMap(incoming.hashMap_);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// ScanContext
 ScanContext::ScanContext(const LMDBBlockDatabase* dbPtr,
    const ScrAddrIdMap& scrAddrIdMap, HashMap txHashMap,
    std::shared_ptr<Blockchain> bcPtr, HeaderPtr startHeader) :

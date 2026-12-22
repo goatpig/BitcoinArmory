@@ -21,7 +21,7 @@ namespace Armory
 {
    class Blockchain;
    class ReorganizationState;
-   class ScannerContext;
+   class AddressContext;
 
    namespace Database
    {
@@ -32,7 +32,7 @@ namespace Armory
          std::shared_ptr<Blockchain> blockchain_;
          LMDBBlockDatabase* db_;
          std::shared_ptr<ScrAddrFilter> scrAddrFilter_;
-         std::unique_ptr<ScannerContext> scannerCtx_;
+         std::unique_ptr<AddressContext> scannerAddrCtx_;
 
          const BDMProgress::ReportFunc progress_;
          unsigned checkedTransactions_ = 0;
@@ -62,7 +62,7 @@ namespace Armory
 
          bool init(void);
          ReorganizationState update(void);
-         void mergeContext(ScannerContext&);
+         void mergeContext(AddressContext&);
 
          void verifyChain(void);
          void checkTxHintsIntegrity(void);
