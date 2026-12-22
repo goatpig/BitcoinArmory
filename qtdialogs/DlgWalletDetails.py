@@ -869,9 +869,10 @@ class DlgWalletDetails(ArmoryDialog):
       def callbackInner(success, unlockTime):
          # this has to run in the Qt GUI thread
          if success == False:
-            QtWidgets.QMessageBox.error(self, self.tr('Unlock Failed'),
+            QtWidgets.QMessageBox.critical(self, self.tr('Unlock Failed'),
                self.tr("Failed to test KDF unlock time =("),
                QtWidgets.QMessageBox.Ok)
+            return
          kdftimestr = "%0.3f sec" % (unlockTime / 1000.)
          self.labelValues[WLTFIELDS.Time].setText(kdftimestr)
 
