@@ -34,28 +34,40 @@ using namespace Armory::Config;
 #define MAINNET_DEFAULT_DATADIR "Armory"
 #define TESTNET_DEFAULT_DATADIR "Armory/testnet3"
 #define REGTEST_DEFAULT_DATADIR "Armory/regtest"
+#define TESTNET4_DEFAULT_DATADIR "Armory/testnet4"
+#define SIGNET_DEFAULT_DATADIR "Armory/signet"
 
 #define MAINNET_DEFAULT_BLOCKPATH "Bitcoin/blocks"
 #define TESTNET_DEFAULT_BLOCKPATH "Bitcoin/testnet3/blocks"
 #define REGTEST_DEFAULT_BLOCKPATH "Bitcoin/regtest/blocks"
+#define TESTNET4_DEFAULT_BLOCKPATH "Bitcoin/testnet4/blocks"
+#define SIGNET_DEFAULT_BLOCKPATH "Bitcoin/signet/blocks"
 
 #elif defined(__APPLE__)
 #define MAINNET_DEFAULT_DATADIR "Library/Application Support/Armory"
 #define TESTNET_DEFAULT_DATADIR "Library/Application Support/Armory/testnet3"
 #define REGTEST_DEFAULT_DATADIR "Library/Application Support/Armory/regtest"
+#define TESTNET4_DEFAULT_DATADIR "Library/Application Support/Armory/testnet4"
+#define SIGNET_DEFAULT_DATADIR "Library/Application Support/Armory/signet"
 
 #define MAINNET_DEFAULT_BLOCKPATH "Library/Application Support/Bitcoin/blocks"
 #define TESTNET_DEFAULT_BLOCKPATH "Library/Application Support/Bitcoin/testnet3/blocks"
 #define REGTEST_DEFAULT_BLOCKPATH "Library/Application Support/Bitcoin/regtest/blocks"
+#define TESTNET4_DEFAULT_BLOCKPATH "Library/Application Support/Bitcoin/testnet4/blocks"
+#define SIGNET_DEFAULT_BLOCKPATH "Library/Application Support/Bitcoin/signet/blocks"
 
 #else
 #define MAINNET_DEFAULT_DATADIR ".armory"
 #define TESTNET_DEFAULT_DATADIR ".armory/testnet3"
 #define REGTEST_DEFAULT_DATADIR ".armory/regtest"
+#define TESTNET4_DEFAULT_DATADIR ".armory/testnet4"
+#define SIGNET_DEFAULT_DATADIR ".armory/signet"
 
 #define MAINNET_DEFAULT_BLOCKPATH ".bitcoin/blocks"
 #define TESTNET_DEFAULT_BLOCKPATH ".bitcoin/testnet3/blocks"
 #define REGTEST_DEFAULT_BLOCKPATH ".bitcoin/regtest/blocks"
+#define TESTNET4_DEFAULT_BLOCKPATH ".bitcoin/testnet4/blocks"
+#define SIGNET_DEFAULT_BLOCKPATH ".bitcoin/signet/blocks"
 
 #endif
 
@@ -64,7 +76,9 @@ void Armory::Config::printHelp()
 {
   static std::string_view helpMsg = R"(
 --help                     print help message and exit
---testnet                  run db against testnet bitcoin network
+--testnet                  run db against testnet3 bitcoin network
+--testnet4                 run db against testnet4 bitcoin network
+--signet                   run db against the default signet network
 --regtest                  run db against regression test network
 --rescan                   delete all processed history data and rescan
                            blockchain from the first block
@@ -382,6 +396,18 @@ void BaseSettings::detectDataDir(std::map<std::string, std::string>& args)
          case NETWORK_MODE_REGTEST:
          {
             dataDir_ = REGTEST_DEFAULT_DATADIR;
+            break;
+         }
+
+         case NETWORK_MODE_TESTNET4:
+         {
+            dataDir_ = TESTNET4_DEFAULT_DATADIR;
+            break;
+         }
+
+         case NETWORK_MODE_SIGNET:
+         {
+            dataDir_ = SIGNET_DEFAULT_DATADIR;
             break;
          }
 
@@ -761,16 +787,16 @@ void NetworkSettings::processArgs(
    }
 
    //network type
-   iter = args.find("testnet");
-   if (iter != args.end()) {
+   if (args.find("testnet") != args.end()) {
       selectNetwork(NETWORK_MODE_TESTNET);
+   } else if (args.find("regtest") != args.end()) {
+      selectNetwork(NETWORK_MODE_REGTEST);
+   } else if (args.find("testnet4") != args.end()) {
+      selectNetwork(NETWORK_MODE_TESTNET4);
+   } else if (args.find("signet") != args.end()) {
+      selectNetwork(NETWORK_MODE_SIGNET);
    } else {
-      iter = args.find("regtest");
-      if (iter != args.end()) {
-         selectNetwork(NETWORK_MODE_REGTEST);
-      } else {
-         selectNetwork(NETWORK_MODE_MAINNET);
-      }
+      selectNetwork(NETWORK_MODE_MAINNET);
    }
 
    //server mode: --public, --public-withauth and --ephemeral each set one,
@@ -878,6 +904,38 @@ void NetworkSettings::selectNetwork(NETWORK_MODE mode)
 
          if (btcPort_ == UINT16_MAX) {
             btcPort_ = NODE_PORT_REGTEST;
+         }
+         break;
+      }
+
+      case NETWORK_MODE_TESTNET4:
+      {
+         if (rpcPort_ == UINT16_MAX) {
+            rpcPort_ = RPC_PORT_TESTNET4;
+         }
+
+         if (dbPort_ == UINT16_MAX) {
+            dbPort_ = LISTEN_PORT_TESTNET4;
+         }
+
+         if (btcPort_ == UINT16_MAX) {
+            btcPort_ = NODE_PORT_TESTNET4;
+         }
+         break;
+      }
+
+      case NETWORK_MODE_SIGNET:
+      {
+         if (rpcPort_ == UINT16_MAX) {
+            rpcPort_ = RPC_PORT_SIGNET;
+         }
+
+         if (dbPort_ == UINT16_MAX) {
+            dbPort_ = LISTEN_PORT_SIGNET;
+         }
+
+         if (btcPort_ == UINT16_MAX) {
+            btcPort_ = NODE_PORT_SIGNET;
          }
          break;
       }
@@ -1023,6 +1081,18 @@ void Pathing::processArgs(const std::map<std::string, std::string>& args,
          case NETWORK_MODE_REGTEST:
          {
             blkFilePath_ = REGTEST_DEFAULT_BLOCKPATH;
+            break;
+         }
+
+         case NETWORK_MODE_TESTNET4:
+         {
+            blkFilePath_ = TESTNET4_DEFAULT_BLOCKPATH;
+            break;
+         }
+
+         case NETWORK_MODE_SIGNET:
+         {
+            blkFilePath_ = SIGNET_DEFAULT_BLOCKPATH;
             break;
          }
 

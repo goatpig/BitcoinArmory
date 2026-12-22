@@ -4950,6 +4950,81 @@ TEST(ConfigTests, DefaultBlockPath_Regtest)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(ConfigTests, Testnet4AndSignet)
+{
+   //network parameters as set in Bitcoin Core's chainparams, with the genesis
+   //hash and the raw genesis block to check the header against
+   struct TestNetwork
+   {
+      std::string name;
+      std::string magic;
+      uint16_t p2pPort, rpcPort, dbPort;
+      std::string genesisHash;
+      std::string genesisBlock;
+   };
+
+   const std::vector<TestNetwork> networks{
+      { "testnet4", "1c163f28", 48333, 48332, 19003,
+         "43f08bdab050e35b567c864b91f47f50ae725ae2de53bcfbbaf284da00000000",
+         "0100000000000000000000000000000000000000000000000000000000000000"
+         "000000004e7b2b9128fe0291db0693af2ae418b767e657cd407e80cb1434221e"
+         "aea7a07a046f3566ffff001dbb0c781701010000000100000000000000000000"
+         "00000000000000000000000000000000000000000000ffffffff5504ffff001d"
+         "01044c4c30332f4d61792f323032342030303030303030303030303030303030"
+         "3030303031656264353863323434393730623361613964373833626230303130"
+         "31316662653865613865393865303065ffffffff0100f2052a01000000232100"
+         "0000000000000000000000000000000000000000000000000000000000000000"
+         "ac00000000" },
+      { "signet", "0a03cf40", 38333, 38332, 19004,
+         "f61eee3b63a380a477a063af32b2bbc97c9ff9f01f2c4225e973988108000000",
+         "0100000000000000000000000000000000000000000000000000000000000000"
+         "000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa"
+         "4b1e5e4a008f4d5fae77031e8ad2220301010000000100000000000000000000"
+         "00000000000000000000000000000000000000000000ffffffff4d04ffff001d"
+         "0104455468652054696d65732030332f4a616e2f32303039204368616e63656c"
+         "6c6f72206f6e206272696e6b206f66207365636f6e64206261696c6f75742066"
+         "6f722062616e6b73ffffffff0100f2052a01000000434104678afdb0fe554827"
+         "1967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4"
+         "f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5fac00000000" }
+   };
+
+   using namespace Armory::Config;
+   std::filesystem::path datadir{"./fakehomedir_testnets"};
+   for (const auto& network : networks) {
+      FileUtils::removeDirectory(datadir);
+      std::filesystem::create_directory(datadir);
+      Armory::Config::reset();
+      Armory::Config::parseArgs({
+         "--datadir=./fakehomedir_testnets", "--" + network.name, "--offline"},
+         ProcessType::DB);
+
+      EXPECT_EQ(BitcoinSettings::getNetworkFlag(), network.name);
+      EXPECT_EQ(BitcoinSettings::getNetworkSubdir(), network.name);
+      EXPECT_EQ(BitcoinSettings::getMagicBytes(), READHEX(network.magic));
+
+      //80 bytes header, tx count, coinbase tx
+      auto block = READHEX(network.genesisBlock);
+      const auto& header = BitcoinSettings::getGenesisHeader();
+      ASSERT_EQ(header.getSize(), HEADER_SIZE);
+      EXPECT_EQ(header, block.getSliceRef(0, HEADER_SIZE));
+      EXPECT_EQ(BtcUtils::getHash256(header), READHEX(network.genesisHash));
+      EXPECT_EQ(header.getSliceRef(36, 32),
+         BtcUtils::getHash256(block.getSliceRef(81, block.getSize() - 81)));
+
+      EXPECT_EQ(NetworkSettings::btcPort(), network.p2pPort);
+      EXPECT_EQ(NetworkSettings::rpcPort(), network.rpcPort);
+      EXPECT_EQ(NetworkSettings::dbPort(), network.dbPort);
+
+      const auto& blkPath = Pathing::blkFilePath();
+      EXPECT_EQ(blkPath.filename(), "blocks");
+      EXPECT_EQ(blkPath.parent_path().filename(), network.name);
+   }
+
+   Armory::Config::reset();
+   FileUtils::removeDirectory(datadir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
 class WebSocketMessageTests : public ::testing::Test

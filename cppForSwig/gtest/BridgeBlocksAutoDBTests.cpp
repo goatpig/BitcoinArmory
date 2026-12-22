@@ -693,13 +693,21 @@ TEST_F(BridgeBlocksAutoDBTests, DontOverscan)
 
 ////////////////////////////////////////////////////////////////////////////////
 #ifndef _WIN32
-TEST(AutomationContextTests, AutomateNode_Regtest)
+class AutomationContextTests :
+   public ::testing::TestWithParam<std::pair<std::string, std::string>>
+{};
+
+TEST_P(AutomationContextTests, AutomateNode)
 {
+   //network flag & subfolder in Core's datadir
+   const auto& [network, subdir] = GetParam();
+   auto networkArg = "--" + network;
+
    //fake bitcoind: writes its arguments, one per line, and exits.
    //posix_spawn gets an empty environment, so only absolute paths
    auto tmpDir = std::filesystem::absolute("./automatenodetest");
    FileUtils::removeDirectory(tmpDir);
-   std::filesystem::create_directories(tmpDir / "regtest" / "blocks");
+   std::filesystem::create_directories(tmpDir / subdir / "blocks");
    std::filesystem::create_directories(tmpDir / "bin");
    std::filesystem::create_directories(tmpDir / "home");
    auto argsPath = tmpDir / "args.txt";
@@ -717,11 +725,11 @@ TEST(AutomationContextTests, AutomateNode_Regtest)
    //node, then automateDb() throws before spawning anything else
    auto own = (tmpDir / "bin" / "test").string();
    auto datadirArg = "--datadir=" + (tmpDir / "home").string();
-   char* argv[] = { own.data(), datadirArg.data(), (char*)"--regtest" };
+   char* argv[] = { own.data(), datadirArg.data(), networkArg.data() };
    Config::parseArgs(3, argv, Config::ProcessType::Bridge);
 
    Bridge::AutomationContext ctx(
-      tmpDir / "regtest", fakeBin, tmpDir / "db", true, true,
+      tmpDir / subdir, fakeBin, tmpDir / "db", true, true,
       BdmInitMode::RESUME, false);
    EXPECT_THROW(ctx.run([](Bridge::AutomationStep){}), std::runtime_error);
 
@@ -732,10 +740,18 @@ TEST(AutomationContextTests, AutomateNode_Regtest)
    auto has = [&lines](const std::string& arg) {
       return std::find(lines.begin(), lines.end(), arg) != lines.end();
    };
-   EXPECT_TRUE(has("--regtest"));
+   EXPECT_TRUE(has(networkArg));
    EXPECT_TRUE(has("--datadir=" + tmpDir.string()));
 
    Config::reset();
    FileUtils::removeDirectory(tmpDir);
 }
+
+INSTANTIATE_TEST_SUITE_P(Networks, AutomationContextTests,
+   ::testing::Values(
+      std::make_pair("testnet", "testnet3"),
+      std::make_pair("testnet4", "testnet4"),
+      std::make_pair("signet", "signet"),
+      std::make_pair("regtest", "regtest")),
+   [](const auto& info) { return info.param.first; });
 #endif
