@@ -2830,7 +2830,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       elif action==actComment:
          self.updateTxCommentFromView(self.ledgerView)
       elif action==actOpenWallet:
-         DlgWalletDetails(self.getSelectedWallet(), self.usermode, self, self).exec_()
+         DlgWalletDetails(self.wallets.get(wltID), self.usermode, self, self).exec_()
       elif flagged and action==actBump:
          txHash = hex_switchEndian(txHash)
          self.bumpFee(wltID, txHash)
