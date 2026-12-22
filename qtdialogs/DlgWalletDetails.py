@@ -475,7 +475,8 @@ class DlgWalletDetails(ArmoryDialog):
    #############################################################################
    def changeEncryption(self):
       dlgCrypt = DlgChangePassphrase(self, self.main, self.wlt)
-      dlgCrypt.exec_()
+      if not dlgCrypt.exec_():
+         return
 
       if dlgCrypt.chkDisableCrypt.isChecked():
          self.labelValues[WLTFIELDS.Secure].setText(self.tr('No Encryption'))
