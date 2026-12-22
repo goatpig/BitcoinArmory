@@ -198,6 +198,13 @@ class WalletMap(object):
          raise Exception(f"index {index} is too large")
       return self._dbIdList[index]['visible']
 
+   def toggleVisibility(self, index):
+      if index >= len(self._dbIdList):
+         raise Exception(f"index {index} is too large")
+      entry = self._dbIdList[index]
+      entry['visible'] = not entry['visible']
+      self._walletMap[entry['id']].setSetting('LedgerShow', entry['visible'])
+
    def updateVisibilityFilter(self,
       mode: WalletFilter=WalletFilter.SINGLE, index=None):
       for i in range(len(self._dbIdList)):

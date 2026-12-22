@@ -802,7 +802,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       # If a specific wallet is selected, just set that and you're done
       if currIdx > 4:
          self.wallets.updateVisibilityFilter(index=currIdx-7)
-      else:
+      elif currIdx < 4:
+         # the custom filter starts with the wallets that are visible already
          self.wallets.updateVisibilityFilter(mode=WalletFilter(currIdx))
 
       self.mainLedgerCurrentPage = 1
@@ -2254,10 +2255,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       if not col==WLTVIEWCOLS.Visible:
          return
 
-      wltID = self.walletIDList[row]
-      currEye = self.walletVisibleList[row]
-      self.walletVisibleList[row] = not currEye
-      self.setWltSetting(wltID, 'LedgerShow', not currEye)
+      self.wallets.toggleVisibility(row)
+      self.walletModel.dataChanged.emit(index, index)
 
       if TheBDM.getState()==BDM_BLOCKCHAIN_READY:
          self.changeWltFilter()
