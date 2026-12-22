@@ -1,11 +1,31 @@
 ---
-layout: default
+layout: page
+title: Download Armory
+description: "Armory releases since 0.93.3 and project news, with release notes and download links. Download only from GitHub and verify before running."
 id: releases
 ---
-<div class="posts">
+<p>Binaries are published on the <a href="https://github.com/goatpig/BitcoinArmory/releases">GitHub releases page</a>. Always <a href="{{ '/docs/verify' | relative_url }}">verify your download</a> before running it.</p>
+{% assign latest = site.categories.releases | first %}
+<div class="note note--warn">
+  <p>The current stable release is <a href="{{ latest.url | relative_url }}">{{ latest.title | remove: " Released" }}</a>, from {{ latest.date | date: "%B %Y" }}. {% if latest.title contains "0.96.5" %}It was built for the operating systems of that time. {% endif %}Armory {{ site.data.project.next.version }} is in development: pre-releases on GitHub are for testing, not for wallets that hold your savings.</p>
+</div>
+
+<h2>Releases</h2>
+<div class="releases-list">
 {% for post in site.categories.releases %}
-    <article class="post">
-      <h2><a href="{{ site.baseurl }}{{ post.url }}">{{ post.title }}</a></h2>
-    </article>
+  <article class="post">
+    <h3><a href="{{ post.url | relative_url }}">{{ post.title }}</a></h3>
+    <p class="meta"><time datetime="{{ post.date | date_to_xmlschema }}">{{ post.date | date: "%B %-d, %Y" }}</time></p>
+  </article>
+{% endfor %}
+</div>
+
+<h2>News</h2>
+<div class="releases-list">
+{% for post in site.categories.news %}
+  <article class="post">
+    <h3><a href="{{ post.url | relative_url }}">{{ post.title }}</a></h3>
+    <p class="meta"><time datetime="{{ post.date | date_to_xmlschema }}">{{ post.date | date: "%B %-d, %Y" }}</time></p>
+  </article>
 {% endfor %}
 </div>

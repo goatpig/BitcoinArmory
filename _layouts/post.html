@@ -2,16 +2,20 @@
 layout: default
 ---
 
-<article class="post">
+<article class="post-full">
   <h1>{{ page.title }}</h1>
+  <p class="meta"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%B %-d, %Y" }}</time></p>
+
+  {% if page.image and page.show_image %}<img class="post-image" src="{{ page.image | relative_url }}" alt="{{ page.image_alt | escape }}" />{% endif %}
+
+  {% if page.categories contains "releases" and content contains 'id="downloads"' %}
+  <div class="note">
+    <p><a href="#downloads">Downloads</a> are listed at the end of these notes. Download only from GitHub, and <a href="{{ '/docs/verify' | relative_url }}">verify every file</a> before you run it.</p>
+  </div>
+  {% endif %}
 
   <div class="entry">
     {{ content }}
   </div>
 
-  <div class="date">
-    Written on {{ page.date | date: "%B %e, %Y" }}
-  </div>
-
-  {% include disqus.html %}
 </article>
