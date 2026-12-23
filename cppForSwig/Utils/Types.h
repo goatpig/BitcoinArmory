@@ -25,6 +25,9 @@ namespace Armory
       using BlockId     = uint32_t;
       using FileId      = uint16_t;
       using BdvId       = uint64_t;
+
+      //NOTE: this will have to support at least 10B values for supernode,
+      //32 bits won't cut it
       using ScrAddrId   = uint32_t;
 
       //////////////////////////////////////////////////////////////////////////

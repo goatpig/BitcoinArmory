@@ -15,13 +15,17 @@
 class LMDBBlockDatabase;
 class BlockDataManager;
 class ScrAddrFilter;
-class ScannerContext;
 class UnresolvedHashException {};
 
 namespace Armory
 {
    class Blockchain;
    class ReorganizationState;
+   class AddressContext;
+   namespace Threading
+   {
+      class ThreadPool;
+   }
 
    namespace Database
    {
@@ -32,7 +36,7 @@ namespace Armory
          std::shared_ptr<Blockchain> blockchain_;
          LMDBBlockDatabase* db_;
          std::shared_ptr<ScrAddrFilter> scrAddrFilter_;
-         std::unique_ptr<ScannerContext> scannerCtx_;
+         std::unique_ptr<AddressContext> scannerAddrCtx_;
 
          const BDMProgress::ReportFunc progress_;
          unsigned checkedTransactions_ = 0;
@@ -51,8 +55,11 @@ namespace Armory
          BlockOffset parseForNewHeaders(const BDMProgress::ReportFunc&);
          void parseForNewBlocks(const BlockOffset&, const BDMProgress::ReportFunc&);
 
-         Hash32 initTransactionHistory(const ReorganizationState&);
-         Hash32 scanHistory(const ReorganizationState&, bool, bool);
+         Hash32 initTransactionHistory(
+            const ReorganizationState&,
+            std::shared_ptr<Threading::ThreadPool>);
+         Hash32 scanHistory(const ReorganizationState&, bool,
+            std::shared_ptr<Threading::ThreadPool>);
 
          void verifyTransactions(void);
          void cycleDatabases(void);
@@ -60,9 +67,9 @@ namespace Armory
       public:
          Builder(BlockDataManager&, const BDMProgress::ReportFunc&);
 
-         bool init(void);
-         ReorganizationState update(void);
-         void mergeContext(ScannerContext&);
+         bool init(std::shared_ptr<Threading::ThreadPool>);
+         ReorganizationState update(std::shared_ptr<Threading::ThreadPool>);
+         void mergeContext(AddressContext&);
 
          void verifyChain(void);
          void checkTxHintsIntegrity(void);

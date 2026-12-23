@@ -19,6 +19,7 @@
 #include <Utils/BtcUtils.h>
 #include <Utils/ArmoryConfig.h>
 #include <Utils/BitcoinSettings.h>
+#include <Utils/ThreadSafeClasses.h>
 #include <ZeroConf/Parser.h>
 #include <ZeroConf/Notifications.h>
 #include <ZeroConf/Utils.h>
@@ -26,7 +27,7 @@
 
 #include "Progress.h"
 #include "lmdb_wrapper.h"
-#include "BlockchainScanner.h"
+#include "ScannerBare.h"
 #include "DatabaseBuilder.h"
 #include "BDV_Notification.h"
 #include "txio.h"
@@ -125,6 +126,8 @@ BlockDataManager::BlockDataManager()
    } catch (...) {
       exceptPtr_ = std::current_exception();
    }
+   threadPool_ = std::make_shared<Threading::ThreadPool>(
+      Config::DBSettings::threadCount());
 }
 
 BlockDataManager::~BlockDataManager()
@@ -147,6 +150,11 @@ void BlockDataManager::cleanup()
    }
    delete iface_;
    iface_ = nullptr;
+
+   if (threadPool_) {
+      threadPool_->shutdown();
+      threadPool_.reset();
+   }
 }
 
 ////////
@@ -237,6 +245,7 @@ bool BlockDataManager::doInitialSyncOnLoad(BdmInitMode mode,
    const BDMProgress::ReportFunc &progress)
 {
    LOGINFO << "Executing: doInitialSyncOnLoad";
+   threadPool_->run();
    resetDatabases(mode);
    return loadDiskState(progress);
 }
@@ -246,7 +255,7 @@ bool BlockDataManager::loadDiskState(const BDMProgress::ReportFunc& progress)
    scrAddrData_->start();
    BDMstate_.store((int)BDMState::Initializing, std::memory_order_relaxed);
    dbBuilder_ = std::make_shared<Database::Builder>(*this, progress);
-   if (!dbBuilder_->init()) {
+   if (!dbBuilder_->init(threadPool_)) {
       //fatal error in db startup, terminate bdm
       return false;
    }
@@ -262,29 +271,32 @@ bool BlockDataManager::loadDiskState(const BDMProgress::ReportFunc& progress)
 
 ReorganizationState BlockDataManager::readBlkFileUpdate()
 {
-   return dbBuilder_->update();
+   return dbBuilder_->update(threadPool_);
 }
 
 Hash32 BlockDataManager::applyBlockRangeToDB(
    const BDMProgress::ReportFunc& prog, uint32_t blk0,
    ScrAddrFilter& scrAddrData)
 {
-   // Start scanning and timer
-   BlockchainScanner bcs(blockchain_, iface_, &scrAddrData,
-      blockFiles_,
-      Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
-      Config::DBSettings::reportProgress() ? prog : nullptr);
+   // Start scanning
+   Scanner scanner{
+      iface_, blockFiles_,
+      Config::DBSettings::reportProgress() ? prog : nullptr};
 
-   //no need to setup a context for a side scan, it assumes
-   //address history is fresh
-   ScannerContext ctx;
-   if (!bcs.scan(ctx, blk0)) {
+   //we expect empty address history for a side scan, we only
+   //need to init the scanner context with the saf address map
+   auto ctx = std::make_unique<AddressContext>();
+   ctx->update(&scrAddrData);
+
+   auto startHeader = blockchain_->getHeaderByHeight(blk0);
+   auto result = scanner.run(startHeader, blockchain_, ctx, threadPool_);
+   if (!result.success) {
+      LOGERR << std::format("scan failed with error: {}", result.error);
       return Hash32{};
+   } else {
+      dbBuilder_->mergeContext(*ctx);
+      return result.topScannedBlockHash;
    }
-
-   //need to merge hashmap with main context now
-   dbBuilder_->mergeContext(ctx);
-   return bcs.getTopScannedBlockHash();
 }
 
 std::pair<Hash32, Hash32> BlockDataManager::getLastScannedRange() const

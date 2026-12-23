@@ -22,7 +22,7 @@
 #include "BlockUtils.h"
 #include "lmdb_wrapper.h"
 #include "Blockchain.h"
-#include "BlockchainScanner.h"
+#include "ScannerBare.h"
 #include "BlockchainScanner_Super.h"
 #include "ScrAddrFilter.h"
 #include "Transactions.h"
@@ -251,11 +251,11 @@ Builder::Builder(BlockDataManager& bdm,
    db_(bdm.getIFace()), scrAddrFilter_(bdm.getScrAddrFilter()),
    progress_(progress)
 {
-   scannerCtx_ = std::make_unique<ScannerContext>();
+   scannerAddrCtx_ = std::make_unique<AddressContext>();
 }
 
 ////////
-bool Builder::init()
+bool Builder::init(std::shared_ptr<Threading::ThreadPool> thrPool)
 {
    if (Config::DBSettings::checkChain()) {
       verifyChain();
@@ -377,7 +377,7 @@ bool Builder::init()
 
    TIMER_START("scanning");
    while (true) {
-      auto topScannedBlockHash = initTransactionHistory(reorgState);
+      auto topScannedBlockHash = initTransactionHistory(reorgState, thrPool);
       //cycleDatabases(); (see above)
 
       if (blockchain_->top()->getThisHash() == topScannedBlockHash) {
@@ -811,12 +811,13 @@ void Builder::parseBlockFile(
 
 ////////
 Hash32 Builder::initTransactionHistory(
-   const ReorganizationState& reorgState)
+   const ReorganizationState& reorgState,
+   std::shared_ptr<Threading::ThreadPool> thrPool)
 {
    //Scan history
-   scannerCtx_->init(db_);
+   scannerAddrCtx_->init(db_);
    auto topScannedBlockHash = scanHistory(
-      reorgState, Config::DBSettings::reportProgress(), true
+      reorgState, Config::DBSettings::reportProgress(), thrPool
    );
 
    //return the hash of the last scanned block
@@ -824,7 +825,7 @@ Hash32 Builder::initTransactionHistory(
 }
 
 Hash32 Builder::scanHistory(const ReorganizationState& reorgState,
-   bool reportProgress, bool init)
+   bool reportProgress, std::shared_ptr<Threading::ThreadPool> thrPool)
 {
    /*
    Hold the main SAF merge lock. This is used to synchronize address
@@ -870,46 +871,31 @@ Hash32 Builder::scanHistory(const ReorganizationState& reorgState,
       LOGINFO << "scanning new blocks from #" << startHeader->getBlockHeight() << " to #" <<
          blockchain_->top()->getBlockHeight();
 
-      BlockchainScanner bcs(blockchain_,
-         db_, scrAddrFilter_.get(),
-         blockFiles_,
-         Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
-         reportProgress ? progress_ : nullptr);
+      scannerAddrCtx_->update(scrAddrFilter_.get());
+      Scanner scanner{
+         db_, blockFiles_,
+         reportProgress ? progress_ : nullptr};
 
-      if (!bcs.scan(*scannerCtx_, startHeader->getBlockHeight())) {
-         LOGERR << "scan failed!";
+      auto result = scanner.run(startHeader, blockchain_, scannerAddrCtx_, thrPool);
+      if (!result.success) {
+         LOGERR << std::format("scan failed with error: {}", result.error);
+         //TODO: deal with errors
          return Hash32{};
+      } else {
+         lastScanRange = std::make_pair(
+            startHeader->getThisHash(), result.topScannedBlockHash
+         );
+         scrAddrFilter_->updateScannedHash(result.topScannedBlockHash);
+         return result.topScannedBlockHash;
       }
-
-      scrAddrFilter_->updateScannedHash(bcs.getTopScannedBlockHash());
-      lastScanRange = std::make_pair(
-         startHeader->getThisHash(),
-         bcs.getTopScannedBlockHash()
-      );
-      return bcs.getTopScannedBlockHash();
    } else {
-      throw std::runtime_error("supernode scanner disabled for now");
-      /*
-      BlockchainScanner_Super bcs(
-         blockchain_, db_,
-         blockFiles_, init,
-         Config::DBSettings::threadCount(), Config::DBSettings::ramUsage(),
-         progress_, reportprogress);
-
-      bcs.scan();
-      bcs.scanSpentness();
-      bcs.updateSSH(init);
-      lastScanRange = std::make_pair(
-         startHeader->getThisHash(),
-         bcs.getTopScannedBlockHash()
-      );
-      return bcs.getTopScannedBlockHash();
-      */
+      throw std::runtime_error("supernode scanner needs reimplemented");
    }
 }
 
 ////////
-ReorganizationState Builder::update()
+ReorganizationState Builder::update(
+   std::shared_ptr<Threading::ThreadPool> thrPool)
 {
    //list new files in block data folder
    blockFiles_->detectNewBlockFiles();
@@ -924,7 +910,7 @@ ReorganizationState Builder::update()
    }
 
    //scan new blocks
-   auto topScannedHash = scanHistory(reorgState, false, false);
+   auto topScannedHash = scanHistory(reorgState, false, thrPool);
    if (topScannedHash != blockchain_->top()->getThisHash()) {
       LOGERR << "scan failure during DatabaseBuilder::update";
       throw std::runtime_error("scan failure during DatabaseBuilder::update");
@@ -1548,7 +1534,7 @@ unsigned Builder::getCheckedTxCount() const
 }
 
 ////////
-void Builder::mergeContext(ScannerContext& incoming)
+void Builder::mergeContext(AddressContext& incoming)
 {
-   scannerCtx_->merge(incoming);
+   scannerAddrCtx_->merge(incoming);
 }
