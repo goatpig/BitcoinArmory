@@ -512,6 +512,18 @@ std::shared_ptr<Wallets::AssetWallet_Single> Armory135Header::migrate(
             }
          };
          decryptedRoot = std::move(decryptPrivKey(passLbd, rootAddrObj));
+      } else if (rootAddrObj.hasPrivKey()) {
+         //unencrypted wallet, the private root is in the file as is
+         if (rootAddrObj.isEncrypted()) {
+            throw std::runtime_error("encrypted root in unencrypted wallet");
+         }
+
+         auto computedPubKey = Cryptography::ECDSA::computePublicKey(
+            rootAddrObj.privKey(), false);
+         if (rootAddrObj.pubKey() != computedPubKey) {
+            throw std::runtime_error("private root mismatch");
+         }
+         decryptedRoot = rootAddrObj.privKey();
       }
    }
 
