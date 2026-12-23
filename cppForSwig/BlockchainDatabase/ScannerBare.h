@@ -211,6 +211,7 @@ namespace Armory
    private:
       State state_;
       bool isFinal_;
+      uint32_t workerPeak;
       std::map<State, std::pair<std::chrono::milliseconds, uint32_t>> timestamps;
 
    public:
@@ -218,7 +219,6 @@ namespace Armory
       const HeaderPtr startHeader;
       const std::shared_ptr<BlockFiles> blockFiles;
       uint32_t workerCount;
-      uint32_t workerPeak;
 
       //a job can have multiple workers, this counter is used to
       //coordinate them during
@@ -295,113 +295,103 @@ namespace Armory
 
    /////////////////////////////////////////////////////////////////////////////
    // the jobs for the scan task
-   class LoadJob : public Threading::Job
+   class ScanJob : public Threading::Job
    {
-   private:
+   protected:
       const std::shared_ptr<ScanContext> scanCtx_;
       const std::shared_ptr<ScanTaskContext> taskCtx_;
 
    public:
+      ScanJob(const std::string&,
+         std::shared_ptr<ScanContext>,
+         std::shared_ptr<ScanTaskContext>);
+      virtual ~ScanJob(void) = 0; 
+      virtual bool hasEnoughWorkers(void) const = 0;
+   };
+
+   struct LoadJob : public ScanJob
+   {
       LoadJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 
-   class ReadJob : public Threading::Job
+   struct ReadJob : public ScanJob
    {
-   private:
-      const std::shared_ptr<ScanContext> scanCtx_;
-      const std::shared_ptr<ScanTaskContext> taskCtx_;
-
-   public:
       ReadJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 
    ////////
-   class PrepareJob : public Threading::Job
+   struct PrepareJob : public ScanJob
    {
-   private:
-      const std::shared_ptr<ScanContext> scanCtx_;
-      const std::shared_ptr<ScanTaskContext> taskCtx_;
-
-   public:
       PrepareJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 
    ////////
-   class MergeBlocksJob : public Threading::Job
+   struct MergeBlocksJob : public ScanJob
    {
-   private:
-      const std::shared_ptr<ScanContext> scanCtx_;
-      const std::shared_ptr<ScanTaskContext> taskCtx_;
-
-   public:
       MergeBlocksJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 
    ////////
-   class ScanOutputsJob : public Threading::Job
+   struct ScanOutputsJob : public ScanJob
    {
-   private:
-      const std::shared_ptr<ScanContext> scanCtx_;
-      const std::shared_ptr<ScanTaskContext> taskCtx_;
-
-   public:
       ScanOutputsJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 
    ////////
-   class MergeOutputsJob : public Threading::Job
+   struct MergeOutputsJob : public ScanJob
    {
-   private:
-      const std::shared_ptr<ScanContext> scanCtx_;
-      const std::shared_ptr<ScanTaskContext> taskCtx_;
-
-   public:
       MergeOutputsJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 
    ////////
-   class ScanInputsJob : public Threading::Job
+   struct ScanInputsJob : public ScanJob
    {
-   private:
-      const std::shared_ptr<ScanContext> scanCtx_;
-      const std::shared_ptr<ScanTaskContext> taskCtx_;
-
-   public:
       ScanInputsJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 
    ////////
-   class CommitJob : public Threading::Job
+   struct CommitJob : public ScanJob
    {
-   private:
-      const std::shared_ptr<ScanContext> scanCtx_;
-      const std::shared_ptr<ScanTaskContext> taskCtx_;
-
-   public:
       CommitJob(
          std::shared_ptr<ScanContext>,
          std::shared_ptr<ScanTaskContext>);
+
+      bool hasEnoughWorkers(void) const override;
       Threading::Job::Finality run(void) override;
    };
 

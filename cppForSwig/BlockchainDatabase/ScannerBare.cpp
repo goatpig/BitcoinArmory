@@ -470,86 +470,90 @@ std::pair<std::unique_ptr<Threading::Job>, bool> ScanTask::getJob()
    {
       case ScanTaskContext::State::LOAD:
       {
-         if (taskCtx_->workerCount >= 1) {
-            //no more than one loader job per task
+         auto job = std::make_unique<LoadJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<LoadJob>(scanCtx_, taskCtx_),
-            false };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       case ScanTaskContext::State::READ:
       {
-         if (taskCtx_->workerCount >= 1) {
+         auto job = std::make_unique<ReadJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<ReadJob>(scanCtx_, taskCtx_),
-            false };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       case ScanTaskContext::State::PREPARE:
       {
-         if (taskCtx_->workerCount >= scanCtx_->maxWorkers) {
+         auto job = std::make_unique<PrepareJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<PrepareJob>(scanCtx_, taskCtx_),
-            taskCtx_->workerCount < scanCtx_->maxWorkers };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       case ScanTaskContext::State::MERGE_BLOCKS:
       {
-         if (taskCtx_->workerCount >= 1) {
-            //no more than one block merge job per task
+         auto job = std::make_unique<MergeBlocksJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<MergeBlocksJob>(scanCtx_, taskCtx_),
-            false };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       case ScanTaskContext::State::SCAN_OUTPUTS:
       {
-         if (taskCtx_->workerCount >= scanCtx_->maxWorkers) {
+         auto job = std::make_unique<ScanOutputsJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<ScanOutputsJob>(scanCtx_, taskCtx_),
-            taskCtx_->workerCount < scanCtx_->maxWorkers };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       case ScanTaskContext::State::MERGE_OUTPUTS:
       {
-         if (taskCtx_->workerCount >= 1) {
-            //no more than one output merge job per task
+         auto job = std::make_unique<MergeOutputsJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<MergeOutputsJob>(scanCtx_, taskCtx_),
-            false };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       case ScanTaskContext::State::SCAN_INPUTS:
       {
-         if (taskCtx_->workerCount >= scanCtx_->maxWorkers) {
+         auto job = std::make_unique<ScanInputsJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<ScanInputsJob>(scanCtx_, taskCtx_),
-            taskCtx_->workerCount < scanCtx_->maxWorkers };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       case ScanTaskContext::State::COMMIT:
       {
-         if (taskCtx_->workerCount >= 1) {
-            //no more than one commit job per task
+         auto job = std::make_unique<CommitJob>(scanCtx_, taskCtx_);
+         if (job->hasEnoughWorkers()) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
-         return { std::make_unique<CommitJob>(scanCtx_, taskCtx_),
-            false };
+         auto hasEnoughWorkers = job->hasEnoughWorkers();
+         return { std::move(job), !hasEnoughWorkers };
       }
 
       default:
@@ -646,6 +650,18 @@ void ScanTask::setFailure(const std::string& err)
 /*** Jobs implementation starts here ***/
 
 ////////////////////////////////////////////////////////////////////////////////
+// ScanJob
+ScanJob::ScanJob(const std::string& jobName,
+   std::shared_ptr<ScanContext> scanCtx,
+   std::shared_ptr<ScanTaskContext> taskCtx) :
+   Threading::Job{taskCtx->taskId, jobName},
+   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+{}
+
+ScanJob::~ScanJob()
+{}
+
+////////////////////////////////////////////////////////////////////////////////
 /* LoadJob - Single-threaded
 
    Find a consecutive string of blocks for memTarget worth of data to parse,
@@ -654,18 +670,27 @@ void ScanTask::setFailure(const std::string& err)
 */
 LoadJob::LoadJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "load block file"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"load block file", scanCtx, taskCtx}
 {}
+
+bool LoadJob::hasEnoughWorkers() const
+{
+   return taskCtx_->workerCount >= 1;
+}
 
 Threading::Job::Finality LoadJob::run()
 {
    /***
    Line up memTarget worth of block data.
    We treat ramUsage as the number of block files to load per task.
-   We treat a block file is 128MB worth of data.
+   We treat a block file as 128MB worth of data.
    ***/
+#ifndef UNIT_TESTS
    size_t memTarget = Config::DBSettings::ramUsage() * 128 * 1024 * 1024;
+#else
+   size_t memTarget = 600;
+#endif
+
    std::set<Types::FileId> filesToLoad;
    BlocksByHeight blocksByHeight;
 
@@ -711,9 +736,13 @@ Threading::Job::Finality LoadJob::run()
 */
 ReadJob::ReadJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "prepare block data"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"prepare block data", scanCtx, taskCtx}
 {}
+
+bool ReadJob::hasEnoughWorkers() const
+{
+   return taskCtx_->workerCount >= 1;
+}
 
 Threading::Job::Finality ReadJob::run()
 {
@@ -782,9 +811,16 @@ Threading::Job::Finality ReadJob::run()
 */
 PrepareJob::PrepareJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "prepare block data"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"prepare block data", scanCtx, taskCtx}
 {}
+
+bool PrepareJob::hasEnoughWorkers() const
+{
+   uint32_t threshold = std::min(
+      (taskCtx_->blocksToPrepare.size() + 2) / 2,
+      (size_t)scanCtx_->maxWorkers);
+   return taskCtx_->workerCount >= threshold;
+}
 
 Threading::Job::Finality PrepareJob::run()
 {
@@ -906,9 +942,13 @@ Threading::Job::Finality PrepareJob::run()
 */
 MergeBlocksJob::MergeBlocksJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "merge block data"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"merge block data", scanCtx, taskCtx}
 {}
+
+bool MergeBlocksJob::hasEnoughWorkers() const
+{
+   return taskCtx_->workerCount >= 1;
+}
 
 Threading::Job::Finality MergeBlocksJob::run()
 {
@@ -946,9 +986,16 @@ Threading::Job::Finality MergeBlocksJob::run()
 */
 ScanOutputsJob::ScanOutputsJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "scan outputs"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"scan outputs", scanCtx, taskCtx}
 {}
+
+bool ScanOutputsJob::hasEnoughWorkers() const
+{
+   uint32_t threshold = std::min(
+      taskCtx_->blocksToScan.size() + 1,
+      (size_t)scanCtx_->maxWorkers);
+   return taskCtx_->workerCount >= threshold;
+}
 
 Threading::Job::Finality ScanOutputsJob::run()
 {
@@ -1051,9 +1098,13 @@ Threading::Job::Finality ScanOutputsJob::run()
 */
 MergeOutputsJob::MergeOutputsJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "merge scan outputs result"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"merge scan outputs result", scanCtx, taskCtx}
 {}
+
+bool MergeOutputsJob::hasEnoughWorkers() const
+{
+   return taskCtx_->workerCount >= 1;
+}
 
 Threading::Job::Finality MergeOutputsJob::run()
 {
@@ -1107,9 +1158,16 @@ Threading::Job::Finality MergeOutputsJob::run()
 */
 ScanInputsJob::ScanInputsJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "scan inputs"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"scan inputs", scanCtx, taskCtx}
 {}
+
+bool ScanInputsJob::hasEnoughWorkers() const
+{
+   uint32_t threshold = std::min(
+      taskCtx_->blocksToScan.size() + 1,
+      (size_t)scanCtx_->maxWorkers);
+   return taskCtx_->workerCount >= threshold;
+}
 
 Threading::Job::Finality ScanInputsJob::run()
 {
@@ -1218,9 +1276,13 @@ Threading::Job::Finality ScanInputsJob::run()
 */
 CommitJob::CommitJob(std::shared_ptr<ScanContext> scanCtx,
    std::shared_ptr<ScanTaskContext> taskCtx) :
-   Threading::Job{taskCtx->taskId, "commit scan result"},
-   scanCtx_{scanCtx}, taskCtx_{taskCtx}
+   ScanJob{"commit scan result", scanCtx, taskCtx}
 {}
+
+bool CommitJob::hasEnoughWorkers() const
+{
+   return taskCtx_->workerCount >= 1;
+}
 
 Threading::Job::Finality CommitJob::run()
 {
