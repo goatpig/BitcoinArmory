@@ -337,11 +337,40 @@ std::pair<TxIOCache::PurgeStatus, uint32_t> TxIOCache::update(
    for (auto& tx : txs) {
       //add fresh tx
       dbCache_->addTx(tx);
+      missingTxKeys.erase(tx.getDBKey());
    }
+   removeZcTxs(missingTxKeys);
    dbCache_->addHeaders(headers);
    return { PurgeStatus::NoPurge, fromHeight };
 }
 
+void TxIOCache::removeZcTxs(const std::set<Types::TxKey>& txKeys)
+{
+   //undo what these txs did to the zc txios, call this under lock
+   auto txioIter = zcTxios_.begin();
+   while (txioIter != zcTxios_.end()) {
+      auto& zcTxio = txioIter->second;
+      if (txKeys.find(zcTxio.getTxKeyOfOutput()) != txKeys.end()) {
+         //the output is gone, get rid of the txio
+         zcTxios_.erase(txioIter++);
+         continue;
+      }
+
+      if (zcTxio.hasTxIn() &&
+         txKeys.find(zcTxio.getTxKeyOfInput()) != txKeys.end()) {
+         //the output isn't spent anymore: a mined one has no zc left to
+         //track, reset the txin of a zc one
+         if (!zcTxio.hasTxOutZC()) {
+            zcTxios_.erase(txioIter++);
+            continue;
+         }
+         zcTxio.setTxIn(Types::INVALID_TXIO_KEY);
+      }
+      ++txioIter;
+   }
+}
+
+////////
 TxIOCache::UpdateZCResult TxIOCache::updateZC(
    std::shared_ptr<AsyncClient::BlockDataViewer> bdvPtr,
    const std::vector<TxIOPair>& zcTxios,
@@ -356,27 +385,7 @@ TxIOCache::UpdateZCResult TxIOCache::updateZC(
    if (!invalidatedZC.empty()) {
       //we have invalidated zc hashes, let's purge them
       auto invalidatedKeys = dbCache_->purgeTxs(invalidatedZC);
-
-      //purge the txio map using the keys
-      auto txioIter = zcTxios_.begin();
-      while (txioIter != zcTxios_.end()) {
-         auto& zcTxio = txioIter->second;
-         const auto& outKey = zcTxio.getTxKeyOfOutput();
-         if (invalidatedKeys.find(outKey) != invalidatedKeys.end()) {
-            //output is invalidated, get rid of the txio
-            zcTxios_.erase(txioIter++);
-            continue;
-         }
-
-         if (zcTxio.hasTxIn()) {
-            const auto& inKey = zcTxio.getTxKeyOfInput();
-            if (invalidatedKeys.find(inKey) != invalidatedKeys.end()) {
-               //input is invalidated, reset it
-               zcTxio.setTxIn({});
-            }
-         }
-         ++txioIter;
-      }
+      removeZcTxs(invalidatedKeys);
    }
 
    std::set<Types::TxKey> missingTxKeys;
@@ -422,7 +431,12 @@ TxIOCache::UpdateZCResult TxIOCache::updateZC(
          auto txs = futTxs.get();
          for (auto& tx : txs) {
             dbCache_->addTx(tx);
+            missingTxKeys.erase(tx.getDBKey());
          }
+
+         //the db leaves out the txs that got replaced or mined since, it
+         //notifies us of that next
+         removeZcTxs(missingTxKeys);
          return { PurgeStatus::NoPurge, {} };
       } catch (const ClientMessageError&) {
          return { PurgeStatus::PurgeZC, {} };

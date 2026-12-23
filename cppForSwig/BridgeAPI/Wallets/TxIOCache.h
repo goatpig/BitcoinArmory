@@ -120,6 +120,7 @@ namespace Armory
             std::shared_ptr<AsyncClient::BlockDataViewer>,
             const std::vector<TxIOPair>&,
             const std::set<BinaryData>&, bool);
+         void removeZcTxs(const std::set<Types::TxKey>&);
          std::vector<UTXO> getZcUTXOs(bool, const AddressFilter&) const;
          void updateBlockBranching(const NewBlockNotif&);
 
