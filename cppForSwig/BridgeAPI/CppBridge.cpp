@@ -2380,6 +2380,13 @@ void CppBridge::restoreWallet(
 
          //move new wallet file in datadir
          auto newPath = wltManager_->getWalletsDir() / newWltPath.filename();
+         if (std::filesystem::exists(newPath)) {
+            //the file of a wallet that isn't loaded: keep it, it can have
+            //data that isn't in the backup
+            auto keptPath = setAside(newPath);
+            LOGWARN << "[restoreFromBackup] existing file kept as: " <<
+               keptPath.string();
+         }
          std::filesystem::rename(newWltPath, newPath);
 
          //reload new wallet

@@ -6,6 +6,8 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
+#include <fstream>
+
 #include "BridgeTestUtils.h"
 #include "Wallets/Seeds/Backups.h"
 
@@ -1972,6 +1974,35 @@ TEST_F(BridgeWalletTests, RestoreWallet_LoadedFromElsewhere)
 
    bridge_.reset();
    FileUtils::removeDirectory(otherDir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, RestoreWallet_FileNotLoaded)
+{
+   //the wallet is in the datadir, but it isn't loaded: its control header is
+   //encrypted. A restore has to keep the file: labels, comments and imported
+   //keys aren't in the backup.
+   auto [walletId, lines, path] = createWalletWithBackup("ctrlPass");
+   ASSERT_FALSE(walletId.empty());
+   auto readFile = [](const std::filesystem::path& path)
+   {
+      std::ifstream file(path, std::ios::binary);
+      return std::string{std::istreambuf_iterator<char>(file), {}};
+   };
+   const auto original = readFile(path);
+   ASSERT_FALSE(original.empty());
+   ASSERT_TRUE(loadWallets(bridge_).empty());
+
+   auto oldPath = FileUtils::appendTagToPath(path, "_old");
+   for (unsigned i = 0; i < 2; i++) {
+      restoreWallet(bridge_, lines, walletId,
+         Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+         "newpass", 1ms, 0, false, 500);
+      EXPECT_EQ(getWalletFiles(), (std::set<std::string>{
+         path.filename().string(), oldPath.filename().string()}));
+      EXPECT_TRUE(readFile(oldPath) == original);
+      EXPECT_FALSE(readFile(path) == original);
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
