@@ -1674,7 +1674,9 @@ class SendBitcoinsFrame(ArmoryFrame):
          self.frmSelectedWlt.useAllCCList = True
          self.frmSelectedWlt.updateOnCoinControl()
       except:
-         utxolist, balance = findUtxo(self.wlt.getRBFTxOutList())
+         #at least one is spent by a zc, the others can be mined utxos
+         utxolist, balance = findUtxo(
+            [*self.wlt.getFullUTXOList(), *self.wlt.getRBFTxOutList()])
          self.frmSelectedWlt.customUtxoList = utxolist
          self.frmSelectedWlt.altBalance = balance
          self.frmSelectedWlt.updateOnRBF(True) 

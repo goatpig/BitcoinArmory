@@ -640,6 +640,12 @@ std::vector<UTXO> TxIOCache::getUTXOs(
          continue;
       }
 
+      //skip the outputs that a zc spends
+      auto zcIter = zcTxios_.find(txio.first);
+      if (zcIter != zcTxios_.end() && zcIter->second.hasTxIn()) {
+         continue;
+      }
+
       const auto& txKey = txio.second.getTxKeyOfOutput();
       if (!txKeyIsValid(txKey)) {
          continue;
