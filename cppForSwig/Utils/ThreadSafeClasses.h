@@ -605,6 +605,7 @@ namespace Armory
          ThreadPool(uint32_t);
          ~ThreadPool(void);
 
+         uint32_t threadCount(void) const;
          void scheduleTask(std::unique_ptr<Task>);
          void run(void);
          void shutdown(void);

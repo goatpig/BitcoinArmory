@@ -34,21 +34,22 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 // Scanner
-Scanner::Scanner(LMDBBlockDatabase* db, std::shared_ptr<BlockFiles> blkFiles,
-   uint32_t threadCount, const BDMProgress::ReportFunc&) :
-   db_{db}, blkFiles_{blkFiles}, threadCount_{threadCount}
+Scanner::Scanner(LMDBBlockDatabase* db,
+   std::shared_ptr<BlockFiles> blkFiles,
+   const BDMProgress::ReportFunc&) :
+   db_{db}, blkFiles_{blkFiles}
 {}
 
 ScanContext::ScanResult Scanner::run(
    HeaderPtr startHeader, std::shared_ptr<Blockchain> bcPtr,
-   const std::unique_ptr<AddressContext>& addrCtx)
+   const std::unique_ptr<AddressContext>& addrCtx,
+   std::shared_ptr<Threading::ThreadPool> pool)
 {
-   Threading::ThreadPool pool{threadCount_};
    auto scanCtx = std::make_shared<ScanContext>(
-      db_, addrCtx->getScrAddrIdMap(), addrCtx->getHashMap(), bcPtr, startHeader);
-   pool.scheduleTask(std::make_unique<ScanTask>(
-      threadCount_, startHeader, blkFiles_, scanCtx));
-   pool.run();
+      db_, addrCtx->getScrAddrIdMap(), addrCtx->getHashMap(), bcPtr,
+      startHeader, pool->threadCount());
+   pool->scheduleTask(std::make_unique<ScanTask>(
+      startHeader, blkFiles_, scanCtx));
 
    /*
    A thread pool runs any amount of tasks, it isn't aware of what each
@@ -68,7 +69,6 @@ ScanContext::ScanResult Scanner::run(
       auto scanHashMap = scanCtx->moveHashMap();
       addrCtx->updateHashMap(scanHashMap);
    }
-   pool.shutdown();
    return scanResult;
 }
 
@@ -158,9 +158,10 @@ void AddressContext::merge(AddressContext& incoming)
 // ScanContext
 ScanContext::ScanContext(const LMDBBlockDatabase* dbPtr,
    const ScrAddrIdMap& scrAddrIdMap, HashMap txHashMap,
-   std::shared_ptr<Blockchain> bcPtr, HeaderPtr startHeader) :
+   std::shared_ptr<Blockchain> bcPtr, HeaderPtr startHeader,
+   uint32_t threadCount) :
    db{dbPtr}, scrAddrIds_{scrAddrIdMap}, hashMap_{std::move(txHashMap)},
-   start{getTimestampMs()}
+   maxWorkers{threadCount}, start{getTimestampMs()}
 {
    //sort headers by fileId from targeted start
    const auto& headersById = bcPtr->headersById();
@@ -357,10 +358,9 @@ ScanContext::ScanResult ScanContext::waitOnFinality()
 ////////////////////////////////////////////////////////////////////////////////
 // ScanTaskContext
 ScanTaskContext::ScanTaskContext(Threading::TaskId id,
-   uint32_t threadCount, HeaderPtr header,
+   HeaderPtr header,
    std::shared_ptr<BlockFiles> blkFiles) :
-   taskId{id}, maxThreadCount{threadCount},
-   startHeader{header}, blockFiles{blkFiles}
+   taskId{id}, startHeader{header}, blockFiles{blkFiles}
 {
    state_ = State::LOAD;
    timestamps[State::LOAD] = std::make_pair(getTimestampMs(), 0);
@@ -454,13 +454,13 @@ void ScanTaskContext::printStats(std::chrono::milliseconds start) const
 
 ////////////////////////////////////////////////////////////////////////////////
 // ScanTask
-ScanTask::ScanTask(uint32_t threadCount, HeaderPtr startHeader,
+ScanTask::ScanTask(HeaderPtr startHeader,
    std::shared_ptr<BlockFiles> blkFiles,
    std::shared_ptr<ScanContext> scanCtx) :
    Threading::Task{}, scanCtx_{scanCtx}
 {
    taskCtx_ = std::make_shared<ScanTaskContext>(
-      getId(), threadCount, startHeader, blkFiles);
+      getId(), startHeader, blkFiles);
 }
 
 std::pair<std::unique_ptr<Threading::Job>, bool> ScanTask::getJob()
@@ -491,12 +491,12 @@ std::pair<std::unique_ptr<Threading::Job>, bool> ScanTask::getJob()
 
       case ScanTaskContext::State::PREPARE:
       {
-         if (taskCtx_->workerCount >= taskCtx_->maxThreadCount) {
+         if (taskCtx_->workerCount >= scanCtx_->maxWorkers) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
          return { std::make_unique<PrepareJob>(scanCtx_, taskCtx_),
-            taskCtx_->workerCount < taskCtx_->maxThreadCount };
+            taskCtx_->workerCount < scanCtx_->maxWorkers };
       }
 
       case ScanTaskContext::State::MERGE_BLOCKS:
@@ -512,12 +512,12 @@ std::pair<std::unique_ptr<Threading::Job>, bool> ScanTask::getJob()
 
       case ScanTaskContext::State::SCAN_OUTPUTS:
       {
-         if (taskCtx_->workerCount >= taskCtx_->maxThreadCount) {
+         if (taskCtx_->workerCount >= scanCtx_->maxWorkers) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
          return { std::make_unique<ScanOutputsJob>(scanCtx_, taskCtx_),
-            taskCtx_->workerCount < taskCtx_->maxThreadCount };
+            taskCtx_->workerCount < scanCtx_->maxWorkers };
       }
 
       case ScanTaskContext::State::MERGE_OUTPUTS:
@@ -533,12 +533,12 @@ std::pair<std::unique_ptr<Threading::Job>, bool> ScanTask::getJob()
 
       case ScanTaskContext::State::SCAN_INPUTS:
       {
-         if (taskCtx_->workerCount >= taskCtx_->maxThreadCount) {
+         if (taskCtx_->workerCount >= scanCtx_->maxWorkers) {
             return { nullptr, false };
          }
          taskCtx_->incrementWorkerCount();
          return { std::make_unique<ScanInputsJob>(scanCtx_, taskCtx_),
-            taskCtx_->workerCount < taskCtx_->maxThreadCount };
+            taskCtx_->workerCount < scanCtx_->maxWorkers };
       }
 
       case ScanTaskContext::State::COMMIT:
@@ -633,7 +633,6 @@ std::unique_ptr<Threading::Task> ScanTask::getNextTask() const
 
    //build & return next scan task
    return std::make_unique<ScanTask>(
-      taskCtx_->maxThreadCount,
       nextHeader,
       taskCtx_->blockFiles,
       scanCtx_);
@@ -757,7 +756,7 @@ Threading::Job::Finality ReadJob::run()
       return Threading::Job::Finality::JOB_STILL_RUNNING;
    } else {
       //setup the block preparation job
-      taskCtx_->resultOfPrepareJob.reserve(taskCtx_->maxThreadCount);
+      taskCtx_->resultOfPrepareJob.reserve(scanCtx_->maxWorkers);
 
       //setup a continuous vector of headers we need to prepare block data for
       taskCtx_->blocksToPrepare.reserve(taskCtx_->filesToLoad.size() * 200);
@@ -1022,9 +1021,9 @@ Threading::Job::Finality ScanOutputsJob::run()
    std::unique_lock<std::mutex> lock{taskCtx_->taskMu};
 
    //move in the hashes
-   if (taskCtx_->hashMaps.capacity() != taskCtx_->maxThreadCount * 2) {
+   if (taskCtx_->hashMaps.capacity() != scanCtx_->maxWorkers * 2) {
       //make room for hashes found by the input scanner too
-      taskCtx_->hashMaps.reserve(taskCtx_->maxThreadCount * 2);
+      taskCtx_->hashMaps.reserve(scanCtx_->maxWorkers * 2);
    }
    if (!knownHashes.empty()) {
       taskCtx_->hashMaps.emplace_back(std::move(knownHashes));

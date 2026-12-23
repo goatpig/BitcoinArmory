@@ -22,6 +22,10 @@ namespace Armory
    class Blockchain;
    class ReorganizationState;
    class AddressContext;
+   namespace Threading
+   {
+      class ThreadPool;
+   }
 
    namespace Database
    {
@@ -51,8 +55,11 @@ namespace Armory
          BlockOffset parseForNewHeaders(const BDMProgress::ReportFunc&);
          void parseForNewBlocks(const BlockOffset&, const BDMProgress::ReportFunc&);
 
-         Hash32 initTransactionHistory(const ReorganizationState&);
-         Hash32 scanHistory(const ReorganizationState&, bool, bool);
+         Hash32 initTransactionHistory(
+            const ReorganizationState&,
+            std::shared_ptr<Threading::ThreadPool>);
+         Hash32 scanHistory(const ReorganizationState&, bool,
+            std::shared_ptr<Threading::ThreadPool>);
 
          void verifyTransactions(void);
          void cycleDatabases(void);
@@ -60,8 +67,8 @@ namespace Armory
       public:
          Builder(BlockDataManager&, const BDMProgress::ReportFunc&);
 
-         bool init(void);
-         ReorganizationState update(void);
+         bool init(std::shared_ptr<Threading::ThreadPool>);
+         ReorganizationState update(std::shared_ptr<Threading::ThreadPool>);
          void mergeContext(AddressContext&);
 
          void verifyChain(void);

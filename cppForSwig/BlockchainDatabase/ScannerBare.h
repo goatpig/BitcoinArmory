@@ -135,6 +135,7 @@ namespace Armory
       };
 
       const LMDBBlockDatabase* db;
+      const uint32_t maxWorkers;
       const std::chrono::milliseconds start;
 
    private:
@@ -168,7 +169,7 @@ namespace Armory
 
    public:
       ScanContext(const LMDBBlockDatabase*, const ScrAddrIdMap&, HashMap,
-         std::shared_ptr<Blockchain>, HeaderPtr);
+         std::shared_ptr<Blockchain>, HeaderPtr, uint32_t);
 
       std::vector<Types::FileId> filterFilesToLoad(
          const std::set<Types::FileId>&) const;
@@ -214,7 +215,6 @@ namespace Armory
 
    public:
       const Threading::TaskId taskId;
-      const uint32_t maxThreadCount;
       const HeaderPtr startHeader;
       const std::shared_ptr<BlockFiles> blockFiles;
       uint32_t workerCount;
@@ -258,7 +258,7 @@ namespace Armory
       std::vector<HashMapUnique> hashMaps;
 
    public:
-      ScanTaskContext(Threading::TaskId, uint32_t, HeaderPtr,
+      ScanTaskContext(Threading::TaskId, HeaderPtr,
          std::shared_ptr<BlockFiles>);
       void incrementWorkerCount(void);
       void bumpState(void);
@@ -280,7 +280,7 @@ namespace Armory
       void setTaskIsFinal(void);
 
    public:
-      ScanTask(uint32_t, HeaderPtr,
+      ScanTask(HeaderPtr,
          std::shared_ptr<BlockFiles>,
          std::shared_ptr<ScanContext>);
 
@@ -411,14 +411,14 @@ namespace Armory
    private:
       const LMDBBlockDatabase* db_;
       const std::shared_ptr<BlockFiles> blkFiles_;
-      const uint32_t threadCount_;
 
    public:
       Scanner(LMDBBlockDatabase*, std::shared_ptr<BlockFiles>,
-         uint32_t, const BDMProgress::ReportFunc&);
+         const BDMProgress::ReportFunc&);
 
       ScanContext::ScanResult run(HeaderPtr, std::shared_ptr<Blockchain>,
-         const std::unique_ptr<AddressContext>&);
+         const std::unique_ptr<AddressContext>&,
+         std::shared_ptr<Threading::ThreadPool>);
       const Hash32& getTopScannedBlockHash(void) const;
    };
 } //namespace Armory

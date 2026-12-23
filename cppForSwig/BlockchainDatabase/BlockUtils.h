@@ -82,6 +82,7 @@ private:
    std::exception_ptr exceptPtr_ = nullptr;
 
    unsigned checkTransactionCount_ = 0;
+   std::shared_ptr<Armory::Threading::ThreadPool> threadPool_;
    Armory::Threading::Queue<std::shared_ptr<BDVNotificationHook>> oneTimeHooks_;
    std::promise<bool> startPromise_;
    std::shared_future<bool> startFuture_;

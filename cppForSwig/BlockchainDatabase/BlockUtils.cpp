@@ -19,6 +19,7 @@
 #include <Utils/BtcUtils.h>
 #include <Utils/ArmoryConfig.h>
 #include <Utils/BitcoinSettings.h>
+#include <Utils/ThreadSafeClasses.h>
 #include <ZeroConf/Parser.h>
 #include <ZeroConf/Notifications.h>
 #include <ZeroConf/Utils.h>
@@ -125,6 +126,8 @@ BlockDataManager::BlockDataManager()
    } catch (...) {
       exceptPtr_ = std::current_exception();
    }
+   threadPool_ = std::make_shared<Threading::ThreadPool>(
+      Config::DBSettings::threadCount());
 }
 
 BlockDataManager::~BlockDataManager()
@@ -147,6 +150,11 @@ void BlockDataManager::cleanup()
    }
    delete iface_;
    iface_ = nullptr;
+
+   if (threadPool_) {
+      threadPool_->shutdown();
+      threadPool_.reset();
+   }
 }
 
 ////////
@@ -237,6 +245,7 @@ bool BlockDataManager::doInitialSyncOnLoad(BdmInitMode mode,
    const BDMProgress::ReportFunc &progress)
 {
    LOGINFO << "Executing: doInitialSyncOnLoad";
+   threadPool_->run();
    resetDatabases(mode);
    return loadDiskState(progress);
 }
@@ -246,7 +255,7 @@ bool BlockDataManager::loadDiskState(const BDMProgress::ReportFunc& progress)
    scrAddrData_->start();
    BDMstate_.store((int)BDMState::Initializing, std::memory_order_relaxed);
    dbBuilder_ = std::make_shared<Database::Builder>(*this, progress);
-   if (!dbBuilder_->init()) {
+   if (!dbBuilder_->init(threadPool_)) {
       //fatal error in db startup, terminate bdm
       return false;
    }
@@ -262,7 +271,7 @@ bool BlockDataManager::loadDiskState(const BDMProgress::ReportFunc& progress)
 
 ReorganizationState BlockDataManager::readBlkFileUpdate()
 {
-   return dbBuilder_->update();
+   return dbBuilder_->update(threadPool_);
 }
 
 Hash32 BlockDataManager::applyBlockRangeToDB(
@@ -272,7 +281,6 @@ Hash32 BlockDataManager::applyBlockRangeToDB(
    // Start scanning
    Scanner scanner{
       iface_, blockFiles_,
-      Config::DBSettings::threadCount(),
       Config::DBSettings::reportProgress() ? prog : nullptr};
 
    //we expect empty address history for a side scan, we only
@@ -281,7 +289,7 @@ Hash32 BlockDataManager::applyBlockRangeToDB(
    ctx->update(&scrAddrData);
 
    auto startHeader = blockchain_->getHeaderByHeight(blk0);
-   auto result = scanner.run(startHeader, blockchain_, ctx);
+   auto result = scanner.run(startHeader, blockchain_, ctx, threadPool_);
    if (!result.success) {
       LOGERR << std::format("scan failed with error: {}", result.error);
       return Hash32{};

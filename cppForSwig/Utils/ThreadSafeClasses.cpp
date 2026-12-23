@@ -34,6 +34,14 @@ void ThreadPool::shutdown()
          thr.join();
       }
    }
+
+   std::unique_lock<std::mutex> lock{mu_};
+   threadIds_.clear();
+}
+
+uint32_t ThreadPool::threadCount() const
+{
+   return threadCount_;
 }
 
 ////////
