@@ -1543,7 +1543,7 @@ std::map<BinaryData, BinaryData> ScriptSpender::getPartialSigs() const
 
    std::map<BinaryData, BinaryData> sigMap;
    for (const auto& sigPair : stackItemMultisig->sigs) {
-      if (sigPair.first > stackItemMultisig->pubkeyVec.size()) {
+      if (sigPair.first >= stackItemMultisig->pubkeyVec.size()) {
          LOGWARN << "sig index out of bounds";
          break;
       }
@@ -1576,6 +1576,9 @@ std::map<unsigned, KeyAndSig> ScriptSpender::getRelevantPubkeys() const
       std::map<unsigned, KeyAndSig> result;
       auto splitScript = BtcUtils::splitPushOnlyScriptRefs(finalInputScript_);
       for (const auto& scriptData : splitScript) {
+         if (scriptData.empty()) {
+            continue;
+         }
          uint8_t firstByte = scriptData[0];
          if (firstByte == 0x30) {
             //sig
@@ -1714,7 +1717,7 @@ void ScriptSpender::toPSBT(BinaryWriter& bw) const
          if (!bip32Path.second.isValid()) {
             continue;
          }
-         bw.put_uint8_t(34);
+         bw.put_var_int(bip32Path.first.getSize() + 1); //key length
          bw.put_uint8_t(PSBT::ENUM_INPUT::PSBT_IN_BIP32_DERIVATION);
          bw.put_BinaryData(bip32Path.first);
 
@@ -1774,7 +1777,7 @@ std::shared_ptr<ScriptSpender> ScriptSpender::fromPSBT(
 
    uint32_t sigHash = (uint32_t)SIGHASH_ALL;
 
-   auto inputDataPairs = BtcUtils::getPSBTDataPairs(brr);
+   auto inputDataPairs = PSBT::getPSBTDataPairs(brr);
    for (const auto& dataPair : inputDataPairs) {
       const auto& key = dataPair.first;
       const auto& val = dataPair.second;
@@ -1904,6 +1907,8 @@ std::shared_ptr<ScriptSpender> ScriptSpender::fromPSBT(
          outpoint.getTxHash(), outpoint.getTxOutIndex());
    }
 
+   //the sighash commits to the sequence, keep the unsigned tx's
+   spender->setSequence(txin.getSequence());
    spender->setTxMap(txMap);
    auto feed = std::make_shared<ResolverFeed_SpenderResolutionChecks>();
 
@@ -1981,8 +1986,12 @@ std::shared_ptr<ScriptSpender> ScriptSpender::fromPSBT(
                continue;
             }
 
-            SecureBinaryData sig(iter->second);
-            spender->injectSignature(sig, pubkey.first);
+            //a PSBT can carry more partial sigs than the script needs
+            //(BIP174 combiner), stop injecting once the spender is signed
+            if (!spender->isSigned()) {
+               SecureBinaryData sig(iter->second);
+               spender->injectSignature(sig, pubkey.first);
+            }
             partialSigs.erase(iter);
          }
 

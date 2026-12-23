@@ -857,8 +857,8 @@ std::pair<SecureBinaryData, SecureBinaryData> SecurePrint::encrypt(
    /*
    2. extend the passphrase
    */
-   Wallets::Encryption::KdfRomix kdf{spKDFBytes, 1, salt_.getRef()};
-   auto encryptionKey = kdf.DeriveKey(passphrase_);
+   auto encryptionKey = Wallets::Encryption::KdfRomix::deriveKey(
+      {spKDFBytes, 1, salt_.getRef()}, passphrase_);
 
    /*
    3. Encrypt the data. We use the libbtc call directly because
@@ -940,10 +940,9 @@ SecureBinaryData SecurePrint::decrypt(
    }
 
    //kdf the passphrase
-   Wallets::Encryption::KdfRomix kdf{spKDFBytes, 1, salt_.getRef()};
-   auto encryptionKey = kdf.DeriveKey(passphrase);
+   auto encryptionKey = Wallets::Encryption::KdfRomix::deriveKey(
+      {spKDFBytes, 1, salt_.getRef()}, passphrase);
 
-   //
    auto decrypt = [this, &encryptionKey](
       const BinaryDataRef& ciphertext, SecureBinaryData& result)->bool
    {
@@ -1150,10 +1149,15 @@ std::unique_ptr<WalletBackup> Helpers::getBIP39BackupString(
          //clear libbtc/trezor bip39 mnemonic buffer
          mnemonic_clear();
 
-         //convert raw entropy to mnemonic phrase
+         //convert raw entropy to mnemonic phrase, null when the entropy
+         //length isn't one BIP39 takes
          auto mnemonicPtr = mnemonic_from_data(
             seedBip39->getRawEntropy().getPtr(),
             seedBip39->getRawEntropy().getSize());
+         if (mnemonicPtr == nullptr) {
+            throw std::runtime_error("[getBIP39BackupString]"
+               " invalid entropy length for a BIP39 mnemonic");
+         }
          std::string_view mnemonicView{mnemonicPtr, strlen(mnemonicPtr)};
 
          //copy mnemonic phrase

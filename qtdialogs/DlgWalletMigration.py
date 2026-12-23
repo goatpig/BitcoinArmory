@@ -6,7 +6,7 @@
 #                                                                            #
 ##############################################################################
 
-from armoryengine.CppBridge import ServerPush, TheBridge
+from armoryengine.CppBridge import BridgePrompt, TheBridge
 from armoryengine.ArmoryUtils import unixTimeToFormatStr
 from ui.QtExecuteSignal import TheSignalExecution
 from ui.Wizards import SetPassphrasePage, VerifyPassphrasePage, \
@@ -44,10 +44,10 @@ class DlgUnlockMigratingWallet(DlgUnlockWallet):
          self.reject()
 
 ################################################################################
-class DlgWalletMigration(ArmoryDialog, ServerPush):
+class DlgWalletMigration(ArmoryDialog, BridgePrompt):
    """Dialog for migrating a legacy wallet to the new format."""
    def __init__(self, parent, main, wltPath, walletData):
-      ServerPush.__init__(self)
+      BridgePrompt.__init__(self)
       ArmoryDialog.__init__(self, parent, main)
 
       self.initMemberVariables(wltPath, walletData)
@@ -398,17 +398,14 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
             packet.success = True
             passPacket.passphrase = self.newPassphrase
 
-            kdfSec = self.advancedOptionsTab.getKdfSec()
-            if kdfSec <= 0:
-               kdfSec = 2.0
-            kdfMB = int(
-               self.advancedOptionsTab.getKdfBytes()
-               / (1024**2))
-            if kdfMB > 0:
-               passPacket.kdfTargetMB = kdfMB
+            #the KDF targets either the compute time or the memory,
+            #nextFromSetPassphrase checked the picked one
+            if self.advancedOptionsTab.useKdfMemory():
+               passPacket.kdfTargetMB = \
+                  self.advancedOptionsTab.getKdfTargetMB()
             else:
                passPacket.kdfTargetMs = \
-                  int(kdfSec * 1000)
+                  int(self.advancedOptionsTab.getKdfSec() * 1000)
 
             self.newPassphrase = None
          else:
@@ -532,7 +529,7 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
    def proceedWithMigration(self):
       """
       Ask bridge to migrate the wallet, notifications will be sent
-      to overloaded parseProtoPacket (from ServerPush parent class)
+      to overloaded parseProtoPacket (from BridgePrompt parent class)
       """
       # Mark migration as started
       self.migrationStarted = True
@@ -545,7 +542,15 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
 
       TheBridge.wltManager.migrateWallet(
          self.walletPath,
-         self.callbackId, wrapperFunc)
+         self.promptId, wrapperFunc)
+
+   ####
+   def accept(self):
+      """Done button: only a migration that worked is Accepted."""
+      if self.migrationFailed:
+         super().reject()
+      else:
+         super().accept()
 
    ####
    def reject(self):
@@ -592,6 +597,11 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
    ####
    def nextFromSetPassphrase(self):
       """Called when setPassphrasePage is complete."""
+      kdfError = self.advancedOptionsTab.getKdfError()
+      if kdfError is not None:
+         QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+            QtWidgets.QMessageBox.Ok)
+         return
       self.newPassphrase = self.setPassphrasePage.pageFrame.getPassphrase()
       self.verifyPassphrasePage.pageFrame.edtPasswd3.clear()
       self.stack.setCurrentWidget(self.verifyPassphrasePage)

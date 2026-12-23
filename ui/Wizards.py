@@ -12,7 +12,8 @@
 
 from qtpy import QtCore, QtGui, QtWidgets
 
-from armoryengine.ArmoryUtils import USE_TESTNET, USE_REGTEST, int_to_binary
+from armoryengine.ArmoryUtils import USE_TESTNET, USE_REGTEST, int_to_binary, \
+   LOGDEBUG
 from ui.WalletFrames import NewWalletFrame, SetPassphraseFrame, \
    VerifyPassphraseFrame, WalletBackupFrame, WalletProgressFrame, \
    WizardCreateWatchingOnlyWalletFrame, CardDeckFrame
@@ -21,7 +22,7 @@ from ui.TxFramesOffline import SignBroadcastOfflineTxFrame
 from ui.QtExecuteSignal import TheSignalExecution
 from armoryengine.PyBtcWallet import PyBtcWallet
 from armoryengine.BDM import TheBDM, BDM_OFFLINE, BDM_UNINITIALIZED
-from armoryengine.CppBridge import ServerPush
+from armoryengine.CppBridge import BridgePrompt
 
 from qtdialogs.qtdefines import AddToRunningDialogsList, \
    USERMODE, GETFONT, MSGBOX
@@ -76,9 +77,9 @@ class ArmoryWizardPage(QtWidgets.QWizardPage):
       return True
 
 ################################################################################
-class CreateWalletNotifHandler(ServerPush):
+class CreateWalletNotifHandler(BridgePrompt):
    def __init__(self, page):
-      ServerPush.__init__(self)
+      BridgePrompt.__init__(self)
       self.wizard = page.wizard
       self.frame = page.pageFrame
 
@@ -96,7 +97,7 @@ class CreateWalletNotifHandler(ServerPush):
 
    def parseProtoPacket(self, payload):
       if payload.which() == 'cleanup':
-         TheBDM.unregisterPrompt(self.callbackId)
+         TheBDM.unregisterPrompt(self.promptId)
          self.frame.setDone()
          return
 
@@ -271,9 +272,12 @@ class WalletWizard(ArmoryWizard):
    def setPrivatePassphrase(self, callback):
       #i hate python
       self.passphrase = self.verifyPassphrasePage.pageFrame.getPassphrase()
-      kdfMs = int(self.walletCreationPage.pageFrame.getKdfSec() * 1000)
-      kdfMB = int(self.walletCreationPage.pageFrame.getKdfBytes() / 1024**2)
-      callback(kdfMs, kdfMB, self.passphrase)
+      #the KDF targets either the compute time or the memory
+      frame = self.walletCreationPage.pageFrame
+      if frame.useKdfMemory():
+         callback(0, frame.getKdfTargetMB(), self.passphrase)
+      else:
+         callback(int(frame.getKdfSec() * 1000), 0, self.passphrase)
 
    def createNewWalletFromWizard(self):
       entropy = None
@@ -296,7 +300,7 @@ class WalletWizard(ArmoryWizard):
 
       handler = CreateWalletNotifHandler(self.walletProgressPage)
       PyBtcWallet().createNewWallet(
-         replyCallback=finalizeCb, callbackId=handler.callbackId,
+         replyCallback=finalizeCb, promptId=handler.promptId,
          shortLabel=self.walletCreationPage.pageFrame.getName(),
          longLabel=self.walletCreationPage.pageFrame.getDescription(),
          extraEntropy=entropy)
@@ -358,16 +362,12 @@ class WalletCreationPage(ArmoryWizardPage):
          'The name and description can be changed at any time.'))
 
    def validatePage(self):
-      result = True
-      if self.pageFrame.getKdfSec() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Target Compute Time'), \
-            self.tr('You entered Target Compute Time incorrectly.\n\nEnter: <Number> (ms, s)'), QtWidgets.QMessageBox.Ok)
-         result = False
-      elif self.pageFrame.getKdfBytes() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Max Memory Usage'), \
-            self.tr('You entered Max Memory Usage incorrectly.\n\nEnter: <Number> (kb, mb)'), QtWidgets.QMessageBox.Ok)
-         result = False
-      return result
+      kdfError = self.pageFrame.getKdfError()
+      if kdfError is not None:
+         QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+            QtWidgets.QMessageBox.Ok)
+         return False
+      return True
 
    def isManualEntropy(self):
       return self.pageFrame.getManualEntropy()

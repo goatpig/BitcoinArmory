@@ -162,7 +162,7 @@ std::shared_ptr<Wallets::AssetWallet> PeerStore::bootstrapWallet(
    } catch (const std::filesystem::filesystem_error&) {
       throw Exception("failed to setup peers wallet");
    }
-   currentname.append("-lock");
+   currentname += "-lock";
    std::filesystem::remove(currentname);
 
    Wallets::IO::ReadOnlyFileParams roFileParams{params.filePath,
@@ -802,7 +802,6 @@ PeerKey PeerKey::fromHumanReadable(const std::string& str)
    if (brr.getSizeRemaining() != 36) {
       throw std::runtime_error("invalid peer key size");
    }
-
 
    auto header = brr.get_BinaryDataRef(3);
    uint32_t headerInt =

@@ -16,7 +16,9 @@ import binascii
 from armoryengine.BinaryPacker import BinaryPacker, UINT8, BINARY_CHUNK
 from armoryengine.ArmoryUtils import DATATYPE, ADDRBYTE, P2SHBYTE, \
    binary_to_hex, prettyHex, hash256, hash160, SCRADDR_BYTE_LIST, \
-   ADDRBYTE, P2SHBYTE, PRIVKEYBYTE, computeChecksum, LOGERROR
+   ADDRBYTE, P2SHBYTE, PRIVKEYBYTE, computeChecksum, LOGERROR, \
+   BASE16CHARS, ChecksumError, InvalidHashError, P2SHNotSupportedError, \
+   checkAddrStrValid
 
 
 ################################################################################
@@ -67,7 +69,7 @@ def binary_to_base58(binstr):
    """
    padding = 0
    for b in binstr:
-      if b==b'\x00':
+      if b==0:
          padding+=1
       else:
          break
@@ -174,31 +176,26 @@ def addrStr_is_p2sh(b58Str):
    if not hash256(binStr[:21])[:4] == binStr[-4:]:
       return False
 
-   return (binStr[0] == P2SHBYTE)
+   return (binStr[0:1] == P2SHBYTE)
 
 ################################################################################
 # As of version 0.90.1, this returns the prefix byte with the hash160.  This is
 # because we need to handle/distinguish regular addresses from P2SH.  All code
 # using this method must be updated to expect 2 outputs and check the prefix.
-def addrStr_to_hash160(b58Str, p2shAllowed=True, \
-                       addrByte = ADDRBYTE, p2shByte = P2SHBYTE):
+def addrStr_to_hash160(b58Str, p2shAllowed=True,
+   addrByte = ADDRBYTE, p2shByte = P2SHBYTE):
    binStr = base58_to_binary(b58Str)
-   
-   addrByteInt = int.from_bytes(addrByte, "little")
-   p2shByteInt = int.from_bytes(p2shByte, "little")
-
-   if not p2shAllowed and binStr[0]==addrByteInt:
+   byte0 = binStr[0:1]
+   if not p2shAllowed and byte0 == p2shByte:
       raise P2SHNotSupportedError
    if not len(binStr) == 25:
       raise BadAddressError('Address string is %d bytes' % len(binStr))
-
    if not hash256(binStr[:21])[:4] == binStr[-4:]:
       raise ChecksumError('Address string has invalid checksum')
+   if not byte0 in (addrByte, p2shByte):
+      raise BadAddressError('Unknown addr prefix: %s' % binary_to_hex(byte0))
 
-   if not binStr[0] in (addrByteInt, p2shByteInt):
-      raise BadAddressError('Unknown addr prefix: %s' % binary_to_hex(binStr[0]))
-
-   return (binStr[0], binStr[1:-4])
+   return (byte0, binStr[1:-4])
 
 ################################################################################
 def isLikelyDataType(theStr, dtype=None):
@@ -281,15 +278,15 @@ def addrStr_to_scrAddr(addrStr, p2pkhByte = ADDRBYTE, p2shByte = P2SHBYTE):
       return ''
 
    if not checkAddrStrValid(addrStr, [p2pkhByte, p2shByte]):
-      BadAddressError('Invalid address: "%s"' % addrStr)
+      raise BadAddressError('Invalid address: "%s"' % addrStr)
 
    atype, a160 = addrStr_to_hash160(addrStr, True, p2pkhByte, p2shByte)
-   if atype==int.from_bytes(p2pkhByte, "little"):
+   if atype == p2pkhByte:
       return p2pkhByte + a160
-   elif atype==int.from_bytes(p2shByte, "little"):
+   elif atype == p2shByte:
       return p2shByte + a160
    else:
-      BadAddressError('Invalid address: "%s"' % addrStr)
+      raise BadAddressError('Invalid address: "%s"' % addrStr)
 
 ################################################################################
 # output script type to address type resolution

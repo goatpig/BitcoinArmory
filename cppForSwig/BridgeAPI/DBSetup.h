@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <filesystem>
+#include "bdmenums.h"
 
 namespace AsyncClient
 {
@@ -18,7 +19,7 @@ namespace AsyncClient
 }
 
 class BinaryData;
-class RemoteCallback;
+struct ServerPushHandler;
 
 namespace Armory
 {
@@ -71,9 +72,11 @@ namespace Armory
          const std::filesystem::path dbDir_;
          const bool automateNode_;
          const bool automateDb_;
+         const BdmInitMode dbInitMode_;
+         const bool clearMempool_;
 
          std::shared_ptr<NetworkPeers::ClientStore> peers_;
-         uint32_t dbPort_ = UINT32_MAX;
+         uint16_t dbPort_ = UINT16_MAX;
          bool hasRun_ = false;
 
          std::string rpcLogin_;
@@ -93,7 +96,8 @@ namespace Armory
             const std::filesystem::path&,
             const std::filesystem::path&,
             const std::filesystem::path&,
-            bool, bool
+            bool, bool,
+            BdmInitMode, bool
          );
 
          bool run(const CallbackFunc&);
@@ -101,7 +105,7 @@ namespace Armory
 
          bool isDbRunning(void);
          bool isSatoshiRunning(void);
-         uint32_t getDbPort(void) const;
+         uint16_t getDbPort(void) const;
          std::shared_ptr<NetworkPeers::ClientStore> getPeerStore(void) const;
       };
 
@@ -110,14 +114,14 @@ namespace Armory
 
       BdvPtr setupClientConnection(
          std::shared_ptr<NetworkPeers::ClientStore>,
-         const std::string&, const std::string&, bool,
+         const std::string&, uint16_t, bool,
          const std::function<bool(const BinaryData&)>&,
-         std::shared_ptr<RemoteCallback>
+         std::shared_ptr<ServerPushHandler>
       );
       BdvPtr setupClientConnection(
          std::shared_ptr<NetworkPeers::ClientStore>,
          const NetworkPeers::PeerKey&,
-         std::shared_ptr<RemoteCallback>
+         std::shared_ptr<ServerPushHandler>
       );
    } //namespace Bridge
 } //namespace Armory

@@ -13,10 +13,10 @@ from __future__ import (absolute_import, division,
 ##############################################################################
 
 import ast
+from decimal import Decimal, DecimalException, ROUND_DOWN
 import codecs
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
-from email.mime.base import MIMEBase
 from email.mime.text import MIMEText
 from email.utils import COMMASPACE, formatdate
 import hashlib
@@ -29,7 +29,6 @@ import optparse
 import os
 import platform
 import random
-import signal
 import smtplib
 from struct import pack, unpack
 import sys
@@ -40,8 +39,7 @@ import shutil
 import base64
 import socket
 import subprocess
-import binascii
-import hmac, hashlib
+import hmac
 
 from pathlib import Path
 
@@ -119,7 +117,6 @@ parser.add_option("--ignore-new-zeroconf",dest="ignoreZC",default=False, action=
 parser.add_option("--multisigfile",  dest="multisigFile",  default=DEFAULT, type='str',          help="File to store information about multi-signature transactions")
 parser.add_option("--force-wallet-check", dest="forceWalletCheck", default=False, action="store_true", help="Force the wallet sanity check on startup")
 parser.add_option("--disable-wallet-check", dest="disableWalletCheck", default=False, action="store_true", help="Disable the wallet sanity check on startup")
-parser.add_option("--disable-modules", dest="disableModules", default=False, action="store_true", help="Disable looking for modules in the execution directory")
 parser.add_option("--disable-conf-permis", dest="disableConfPermis", default=False, action="store_true", help="Disable forcing permissions on bitcoin.conf")
 parser.add_option("--disable-detsign", dest="enableDetSign", action="store_false", help="Disable Transaction Deterministic Signing (RFC 6979)")
 parser.add_option("--enable-detsign", dest="enableDetSign", action="store_true", help="Enable Transaction Deterministic Signing (RFC 6979) - Enabled by default")
@@ -251,8 +248,6 @@ class P2SHNotSupportedError(Exception): pass
 class isMSWallet(Exception): pass
 class SignerException(Exception): pass
 
-if getattr(sys, 'frozen', False):
-   sys.argv = [arg.decode('utf8') for arg in sys.argv]
 
 CLI_OPTIONS = None
 CLI_ARGS = None
@@ -352,6 +347,7 @@ elif OS_MACOSX:
    platform.mac_ver()
    OS_NAME         = 'MacOSX'
    OS_VARIANT      = platform.mac_ver()
+   USER_HOME_DIR   = os.path.expanduser('~/Library/Application Support')
 
    if BTC_HOME_DIR == '':
       BTC_HOME_DIR = os.path.join(USER_HOME_DIR, 'Bitcoin')
@@ -448,7 +444,7 @@ if not CLI_OPTIONS.armoryDBDir==DEFAULT:
 
 # Change the log file to use
 ARMORY_LOG_FILE = os.path.join(ARMORY_HOME_DIR, 'armorylog.txt')
-ARMCPP_LOG_FILE = os.path.join(ARMORY_HOME_DIR, 'armorycpplog.txt')
+ARMCPP_LOG_FILE = os.path.join(ARMORY_HOME_DIR, 'bridgeLog.txt')
 ARMDB_LOG_FILE = os.path.join(ARMORY_HOME_DIR, 'dbLog.txt')
 if not sys.argv[0] in ['ArmoryQt.py', 'ArmoryQt.exe', 'Armory.exe']:
    basename = os.path.basename(sys.argv[0])
@@ -1025,9 +1021,9 @@ def GetSystemDetails():
       out.Memory = stat.ullTotalPhys//1024.
       out.CpuStr = platform.processor()
    elif OS_MACOSX:
-      memsizeStr = subprocess_check_output('sysctl hw.memsize', shell=True)
+      memsizeStr = subprocess.check_output('sysctl hw.memsize', shell=True)
       out.Memory = int(memsizeStr.split(b": ")[1]) // 1024
-      out.CpuStr = subprocess_check_output('sysctl -n machdep.cpu.brand_string', shell=True).decode('utf-8')
+      out.CpuStr = subprocess.check_output('sysctl -n machdep.cpu.brand_string', shell=True).decode('utf-8').strip()
    else:
       out.CpuStr = 'Unknown'
       raise OSError("Can't get system specs in: %s" % platform.system())
@@ -1191,8 +1187,14 @@ def str2coin(theStr, negAllowed=True, maxDec=8, roundHighPrec=True):
    if len(coinStr.strip())==0:
       raise ValueError
 
-   floatVal = float(coinStr)
-   satoshiVal = int(floatVal * ONE_BTC)
+   try:
+      # round to satoshis before scaling: int() of a huge exponent
+      # ("1e999990") would build a million digit number, quantize
+      # raises instead
+      satoshiVal = int(Decimal(coinStr.strip()).quantize(
+         Decimal('1e-8'), rounding=ROUND_DOWN) * ONE_BTC)
+   except DecimalException:
+      raise ValueError(coinStr)
    if satoshiVal < 0 and negAllowed == False:
       raise NegativeValueError
    return satoshiVal
@@ -1776,9 +1778,9 @@ def bytesToHumanSize(nBytes):
 def packVarInt(n):
    """ Writes 1,3,5 or 9 bytes depending on the size of n """
    if   n < 0xfd:  return pack('B', n)
-   elif n < 1<<16: return [b'\xfd'+pack('<H',n), 3]
-   elif n < 1<<32: return [b'\xfe'+pack('<I',n), 5]
-   else:           return [b'\xff'+pack('<Q',n), 9]
+   elif n < 1<<16: return b'\xfd'+pack('<H',n)
+   elif n < 1<<32: return b'\xfe'+pack('<I',n)
+   else:           return b'\xff'+pack('<Q',n)
 
 def unpackVarInt(hvi):
    """ Returns a pair: the integer value and number of bytes read """
@@ -2169,15 +2171,16 @@ def checkAddrBinValid(addrBin, validPrefixes=None):
 
    if not isinstance(validPrefixes, list):
       validPrefixes = [validPrefixes]
-      
+
    prefix = checkAddrType(addrBin)
-   return (prefix in validPrefixes)
+   return (prefix in [p[0] for p in validPrefixes])
 
 ################################################################################
 def checkAddrStrValid(addrStr, validPrefixes=[ADDRBYTE, P2SHBYTE]):
    """ Check that a Base58 address-string is valid on this network """
-   if(addrStr == ''):
+   if addrStr == '':
       return False
+   from armoryengine.AddressUtils import base58_to_binary
    return checkAddrBinValid(base58_to_binary(addrStr), validPrefixes)
 
 ################################################################################
@@ -2716,8 +2719,8 @@ def send_email(send_from, server, password, send_to, subject, text):
 #############################################################################
 def getLastBytesOfFile(filename, nBytes=500*1024):
    if not os.path.exists(filename):
-      LOGERROR('File does not exist!')
-      return ''
+      LOGERROR('File does not exist: %s', filename)
+      return b''
 
    sz = os.path.getsize(filename)
    with open(filename, 'rb') as fin:

@@ -11,7 +11,7 @@
 #include <ZeroConf/Utils.h>
 #include <ZeroConf/Notifications.h>
 #include <Node/BitcoinP2P.h>
-#include <Node/nodeRPC.h>
+#include <Node/RPC.h>
 
 ///////////////////////////////////////////////////////////////////////////////
 // BDV_Notification
@@ -95,11 +95,10 @@ BDV_Action BDV_Notification_Refresh::actionType() const
 ///////////////////////////////////////////////////////////////////////////////
 // BDV_Notification_Progress
 BDV_Notification_Progress::BDV_Notification_Progress(
-   BDMPhase phase, double prog, unsigned time, unsigned numProg,
+   const Armory::BDMProgress::Tick& t,
    const std::vector<std::string>& walletIDs) :
    BDV_Notification(BDV_NOTIF_BROADCAST),
-   phase(phase), progress(prog), time(time),
-   numericProgress(numProg), walletIDs(walletIDs)
+   tick{t}, walletIDs(walletIDs)
 {}
 
 BDV_Action BDV_Notification_Progress::actionType() const
@@ -109,6 +108,16 @@ BDV_Action BDV_Notification_Progress::actionType() const
 
 ///////////////////////////////////////////////////////////////////////////////
 // BDV_Notification_NodeStatus
+BDV_Notification_UpdateNodeStatus::BDV_Notification_UpdateNodeStatus() :
+   BDV_Notification(BDV_NOTIF_BROADCAST)
+{}
+
+BDV_Action BDV_Notification_UpdateNodeStatus::actionType() const
+{
+   return BDV_UpdateNodeStatus;
+}
+
+////
 BDV_Notification_NodeStatus::BDV_Notification_NodeStatus(
    std::shared_ptr<Node::Status> nss) :
    BDV_Notification(BDV_NOTIF_BROADCAST), status(nss)
@@ -123,12 +132,8 @@ BDV_Action BDV_Notification_NodeStatus::actionType() const
 // BDV_Notification_Error
 BDV_Notification_Error::BDV_Notification_Error(Armory::Types::BdvId bdvID,
    int errCode, const BinaryData& errData, const std::string& errStr) :
-   BDV_Notification(bdvID)
-{
-   errStruct.errCode_ = errCode;
-   errStruct.errData_ = errData;
-   errStruct.errorStr_ = errStr;
-}
+   BDV_Notification(bdvID), errStruct{{}, errStr, errData, errCode}
+{}
 
 BDV_Action BDV_Notification_Error::actionType() const
 {
@@ -137,5 +142,5 @@ BDV_Action BDV_Notification_Error::actionType() const
 
 bool BDV_Notification_Error::fatal() const
 {
-   return errStruct.errCode_ == BDM_FATAL_ERROR_CODE;
+   return errStruct.errorCode == BDM_FATAL_ERROR_CODE;
 }
