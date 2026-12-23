@@ -242,16 +242,14 @@ class SendBitcoinsFrame(ArmoryFrame):
       # Created a standard wallet chooser frame. Pass the call back method
       # for when the user selects a wallet.
       if self.lbox is None:
-         coinControlCallback = self.coinControlUpdate if self.main.usermode == USERMODE.Expert else None
-         RBFcallback = self.RBFupdate if self.main.usermode == USERMODE.Expert else None
          self.frmSelectedWlt = SelectWalletFrame(parent, main,
             VERTICAL,
             self.wlt.dbId,
             wltIDList=self.wltIDList,
             selectWltCallback=self.setWallet, \
-            coinControlCallback=coinControlCallback,
+            coinControlCallback=self.coinControlUpdate,
             onlyOfflineWallets=self.onlyOfflineWallets,
-            RBFcallback=RBFcallback)
+            RBFcallback=self.RBFupdate)
       else:
          self.frmSelectedWlt = LockboxSelectFrame(\
             parent, main, VERTICAL, self.lbox.uniqueIDB58)
