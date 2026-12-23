@@ -47,9 +47,10 @@ KdfRomix::Params KdfRomix::computeKdfParams(
    std::chrono::milliseconds approx{0};
    while (true) {
       auto start = std::chrono::system_clock::now();
+      auto sequenceCount = getSequenceCount(memoryReqtBytes);
       SecureBinaryData lookupTable;
-      lookupTable.resize(memoryReqtBytes);
-      testKey = oneIter(testKey, memoryReqtBytes, salt, lookupTable);
+      lookupTable.resize((size_t)sequenceCount * HASH_OUTPUT_BYTES);
+      testKey = oneIter(testKey, sequenceCount, salt, lookupTable);
       auto end = std::chrono::system_clock::now();
 
       if ((end-start) >= targetCompute / 4 || memoryReqtBytes >= KDF_MAX_MEMORY_B) {
@@ -63,13 +64,14 @@ KdfRomix::Params KdfRomix::computeKdfParams(
    // time on this system.
    std::chrono::milliseconds allIters{0};
    uint32_t numTest = 1;
+   auto sequenceCount = getSequenceCount(memoryReqtBytes);
    SecureBinaryData lookupTable;
-   lookupTable.resize(memoryReqtBytes);
+   lookupTable.resize((size_t)sequenceCount * HASH_OUTPUT_BYTES);
    while (true) {
       auto _testKey = testKey;
       auto start = std::chrono::system_clock::now();
       for (uint32_t i = 0; i < numTest; i++) {
-         _testKey = oneIter(_testKey, memoryReqtBytes, salt, lookupTable);
+         _testKey = oneIter(_testKey, sequenceCount, salt, lookupTable);
       }
       auto end = std::chrono::system_clock::now();
       allIters = std::chrono::duration_cast<std::chrono::milliseconds>(end-start);
@@ -95,39 +97,55 @@ KdfRomix::Params KdfRomix::computeKdfParams(
 }
 
 ////////
+uint32_t KdfRomix::getSequenceCount(uint32_t memReqtBytes)
+{
+   //the lookup table is made of 64-byte slots, from 1 kB up to
+   //KDF_MAX_DERIVE_MEMORY_B
+   auto sequenceCount = memReqtBytes / HASH_OUTPUT_BYTES;
+   if (sequenceCount < DEFAULT_KDF_START_MEMORY_B / HASH_OUTPUT_BYTES ||
+      sequenceCount > KDF_MAX_DERIVE_MEMORY_B / HASH_OUTPUT_BYTES) {
+      throw std::runtime_error("invalid KDF memory size");
+   }
+   return sequenceCount;
+}
+
+////////
 SecureBinaryData KdfRomix::oneIter(const SecureBinaryData& password,
-   uint32_t memReqtBytes, const SecureBinaryData& salt,
+   uint32_t sequenceCount, const SecureBinaryData& salt,
    SecureBinaryData& lookupTable)
 {
+   //the table holds sequenceCount 64-byte slots, everything below runs
+   //on sequenceCount
+   if (sequenceCount < DEFAULT_KDF_START_MEMORY_B / HASH_OUTPUT_BYTES ||
+      sequenceCount > KDF_MAX_DERIVE_MEMORY_B / HASH_OUTPUT_BYTES ||
+      lookupTable.getSize() < (size_t)sequenceCount * HASH_OUTPUT_BYTES) {
+      throw std::runtime_error("invalid KDF lookup table");
+   }
+
    // Concatenate the salt/IV to the password
    SecureBinaryData saltedPassword = password + salt;
 
    // Prepare the lookup table
    lookupTable.fill(0);
-   const uint32_t sequenceCount = memReqtBytes / HASH_OUTPUT_BYTES;
    uint8_t* frontOfLUT = lookupTable.getPtr();
-   uint8_t* nextRead = NULL;
-   uint8_t* nextWrite = NULL;
 
    // First hash to seed the lookup table, input is variable length anyway
    Cryptography::Hash::getSha512(saltedPassword.getRef(), frontOfLUT);
 
    // Compute sequenceCount consecutive hashes of the passphrase
    // Every iteration is stored in the next 64-bytes in the Lookup table
-   for (uint32_t nByte = 0;
-      nByte < memReqtBytes - HASH_OUTPUT_BYTES;
-      nByte += HASH_OUTPUT_BYTES) {
-      // Compute hash of slot i, put result in slot i+1
-      nextRead = frontOfLUT + nByte;
-      nextWrite = nextRead + HASH_OUTPUT_BYTES;
-      BinaryDataRef nextReadRef(nextRead, HASH_OUTPUT_BYTES);
-      Cryptography::Hash::getSha512(nextReadRef, nextWrite);
+   for (uint32_t i = 1; i < sequenceCount; i++) {
+      // Compute hash of slot i-1, put result in slot i
+      BinaryDataRef prevRef(
+         frontOfLUT + (size_t)(i - 1) * HASH_OUTPUT_BYTES, HASH_OUTPUT_BYTES);
+      Cryptography::Hash::getSha512(prevRef,
+         frontOfLUT + (size_t)i * HASH_OUTPUT_BYTES);
    }
 
    // LookupTable should be complete, now start lookup sequence.
    // Start with the last hash from the previous step
    SecureBinaryData X(
-      frontOfLUT + memReqtBytes - HASH_OUTPUT_BYTES,
+      frontOfLUT + (size_t)(sequenceCount - 1) * HASH_OUTPUT_BYTES,
       HASH_OUTPUT_BYTES);
    SecureBinaryData Y(HASH_OUTPUT_BYTES);
 
@@ -171,18 +189,18 @@ SecureBinaryData KdfRomix::oneIter(const SecureBinaryData& password,
 SecureBinaryData KdfRomix::deriveKey(const Params& params,
    const SecureBinaryData& password)
 {
-   //sanity check
-   if (params.numIterations == 0 ||
-      params.memoryReqtBytes < DEFAULT_KDF_START_MEMORY_B) {
+   //sanity checks, before anything is allocated
+   if (params.numIterations == 0) {
       throw std::runtime_error("invalid KDF params");
    }
+   auto sequenceCount = getSequenceCount(params.memoryReqtBytes);
 
    SecureBinaryData masterKey = password;
    SecureBinaryData lookupTable;
-   lookupTable.resize(params.memoryReqtBytes);
+   lookupTable.resize((size_t)sequenceCount * HASH_OUTPUT_BYTES);
    for (uint32_t i = 0; i < params.numIterations; i++) {
       masterKey = oneIter(masterKey,
-         params.memoryReqtBytes, params.salt, lookupTable);
+         sequenceCount, params.salt, lookupTable);
    }
    return masterKey;
 }
@@ -245,6 +263,14 @@ std::shared_ptr<KeyDerivationFunction> KeyDerivationFunction::deserialize(
 
                //memTarget
                auto memTarget = brr.get_uint32_t();
+               if (memTarget % HASH_OUTPUT_BYTES != 0 ||
+                  memTarget < DEFAULT_KDF_START_MEMORY_B ||
+                  memTarget > KDF_MAX_DERIVE_MEMORY_B) {
+                  //Armory doesn't create such sizes: this entry may be
+                  //damaged. It still loads, keys it protects may not unlock
+                  LOGWARN << "unexpected KDF memory size " << memTarget <<
+                     ", this KDF entry may be damaged";
+               }
 
                //salt
                auto len = brr.get_var_int();

@@ -31,6 +31,10 @@ Update:
 #define DEFAULT_KDF_START_MEMORY_B 1024
 #define KDF_MAX_MEMORY_B 256 * 1024 * 1024
 
+//the most a KDF read from a wallet can ask for: Armory 1.35 let users
+//pick up to 2048 MB, new KDFs stay under KDF_MAX_MEMORY_B
+#define KDF_MAX_DERIVE_MEMORY_B (2048U * 1024 * 1024)
+
 namespace Armory
 {
    namespace Wallets
@@ -61,6 +65,7 @@ namespace Armory
                std::chrono::milliseconds, uint32_t, bool=false);
             void printParams(const Params&);
 
+            uint32_t getSequenceCount(uint32_t);
             SecureBinaryData oneIter(const SecureBinaryData&,
                uint32_t, const SecureBinaryData&, SecureBinaryData&);
             SecureBinaryData deriveKey(

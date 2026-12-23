@@ -4711,6 +4711,52 @@ TEST_F(KdfTests, Romix_KnownAnswer)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(KdfTests, Romix_SequenceCount)
+{
+   /*
+   The lookup table is made of 64-byte slots: a memory size that isn't a
+   multiple of 64 runs on the slots it holds, as the multiple below it
+   would. Sizes out of bounds are refused before anything is allocated.
+   */
+   using namespace Wallets::Encryption;
+   auto key = SecureBinaryData::fromString("0123456789AB");
+   auto salt = katSalt();
+
+   auto derive = [&key, &salt](uint32_t mem)->std::string
+   {
+      return KdfRomix::deriveKey({mem, 1, salt}, key).toHexStr();
+   };
+   EXPECT_EQ(derive(1025),
+      "7eb513cb5451770e1da8b40b2785ad085920b8a3455ba59d44521700edf7c7e1");
+   EXPECT_EQ(derive(1087), derive(1024));
+   EXPECT_EQ(derive(1024 * 1024 + 32), derive(1024 * 1024));
+   EXPECT_NE(derive(1088), derive(1024));
+
+   //from 1 kB to 2048 MB, the most Armory 1.35 let users pick
+   EXPECT_EQ(KdfRomix::getSequenceCount(1024), 16U);
+   EXPECT_EQ(KdfRomix::getSequenceCount(512 * 1024 * 1024), 8388608U);
+   EXPECT_EQ(KdfRomix::getSequenceCount(KDF_MAX_DERIVE_MEMORY_B), 33554432U);
+   EXPECT_THROW(KdfRomix::getSequenceCount(1023), std::runtime_error);
+   EXPECT_THROW(KdfRomix::getSequenceCount(KDF_MAX_DERIVE_MEMORY_B + 64),
+      std::runtime_error);
+   EXPECT_THROW(KdfRomix::getSequenceCount(UINT32_MAX), std::runtime_error);
+   EXPECT_THROW(KdfRomix::deriveKey({UINT32_MAX, 1, salt}, key),
+      std::runtime_error);
+
+   //oneIter refuses a table smaller than its slots
+   SecureBinaryData table;
+   table.resize(1024);
+   EXPECT_THROW(KdfRomix::oneIter(key, 17, salt, table), std::runtime_error);
+
+   //a kdf entry with such a size still loads (with a warning in the log)
+   KeyDerivationFunction_Romix odd(1, 1025, salt);
+   auto loaded = KeyDerivationFunction::deserialize(odd.serialize());
+   ASSERT_NE(loaded, nullptr);
+   EXPECT_TRUE(loaded->isSame(&odd));
+   EXPECT_EQ(loaded->deriveKey(key).toHexStr(), derive(1024));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(KdfTests, Romix_TargetTime)
 {
    const auto keyToDerive = SecureBinaryData::fromString("0123456789AB");
