@@ -277,7 +277,7 @@ UtxoSelection Selector::getUtxoSelection(
             //many utxos, double val
             auto utxos6 = CoinSubSelection::selectManyUtxo_DoubleSpendVal(
                sortedVec, payStruct.spendVal(), compiledFee_manyOutputs);
-            if (utxos6.empty()) {
+            if (!utxos6.empty()) {
                selections.emplace_back(UtxoSelection{utxos6});
             }
          }
@@ -300,6 +300,63 @@ UtxoSelection Selector::getUtxoSelection(
          }
       } catch (const std::exception&) {
          continue;
+      }
+   }
+
+   /*
+   The selections above go by an estimate of the fee, which can fall short
+   with small utxos: none of them pays for itself then. Add the utxos that
+   are worth more than what they cost to spend, best ones first, until they
+   cover the actual fee.
+   */
+   UtxoSelection fallback;
+   if (selectPtr == nullptr && !useExhaustiveList) {
+      struct NetUtxo
+      {
+         const UTXO* utxo;
+         bool isZC;
+         double net;
+      };
+      std::vector<NetUtxo> netUtxos;
+      for (const auto& utxo : utxoVec) {
+         double size = utxo.getInputRedeemSize();
+         if (utxo.isSegWit()) {
+            //1 for the witness item count
+            size += 1 + 0.25 * utxo.getWitnessDataSize();
+         }
+         double net = utxo.getAmount();
+         if (payStruct.fee() == 0) {
+            net -= size * payStruct.fee_byte();
+         }
+         if (net > 0) {
+            netUtxos.push_back(
+               {&utxo, utxo.getNumConfirm(topHeight_) == 0, net});
+         }
+      }
+
+      //no zc unless there is no way around it
+      std::stable_sort(netUtxos.begin(), netUtxos.end(),
+         [](const NetUtxo& a, const NetUtxo& b)
+         {
+            return a.isZC != b.isZC ? b.isZC : a.net > b.net;
+         });
+
+      std::vector<UTXO> utxos;
+      double netVal = 0;
+      for (const auto& netUtxo : netUtxos) {
+         utxos.push_back(*netUtxo.utxo);
+         netVal += netUtxo.net;
+         if (netVal < payStruct.spendVal()) {
+            continue;
+         }
+
+         auto utxosCopy = utxos;
+         fallback = UtxoSelection{utxosCopy};
+         try {
+            SelectionScoring::computeScore(fallback, payStruct, topHeight_);
+            selectPtr = &fallback;
+            break;
+         } catch (const std::exception&) {}
       }
    }
 

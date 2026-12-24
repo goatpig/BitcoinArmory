@@ -140,6 +140,58 @@ TEST_F(CoinSelectionTest, ManyUtxo_DoubleSpendVal_StopsAtBestTally)
    EXPECT_EQ(selection.size(), 2U);
 }
 
+TEST_F(CoinSelectionTest, SmallUtxos_EstimatedFeeTooLow)
+{
+   //the fee that sorts out the selections is an estimate, there has to be
+   //one that pays the actual fee when the wallet can afford it
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+
+   std::vector<UTXO> utxos;
+   for (uint64_t amount : {2741, 5000, 5000, 5000}) {
+      UTXO utxo(amount, topHeight - 10, 0, utxos.size(), txHash, script);
+      utxo.txinRedeemSizeBytes = 148;
+      utxos.push_back(utxo);
+   }
+
+   for (uint64_t spend = 600; spend <= 5100; spend += 100) {
+      std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recs;
+      recs[0].push_back(std::make_shared<Recipient_P2PKH>(
+         READHEX("1111111111111111111111111111111111111111"), spend));
+      CoinSelection::PaymentStruct payStruct(recs, 0, 20.0f, 0);
+      CoinSelection::Selector selector(
+         [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+         {}, 17741, topHeight);
+
+      CoinSelection::UtxoSelection selection;
+      ASSERT_NO_THROW(selection =
+         selector.getUtxoSelectionForRecipients(payStruct, utxos)) << spend;
+      EXPECT_GE(selection.value_, spend + selection.fee_) << spend;
+      EXPECT_GE(selection.fee_, 20 * selection.size_) << spend;
+   }
+
+   //no more utxos than it takes: each is worth 340 once its cost is paid,
+   //the outputs and the header cost 880
+   utxos.clear();
+   for (unsigned i = 0; i < 200; i++) {
+      UTXO utxo(3300, topHeight - 10, 0, i, txHash, script);
+      utxo.txinRedeemSizeBytes = 148;
+      utxos.push_back(utxo);
+   }
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recs;
+   recs[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), 5000));
+   CoinSelection::PaymentStruct payStruct(recs, 0, 20.0f, 0);
+   CoinSelection::Selector selector(
+      [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+      {}, 200 * 3300, topHeight);
+   auto selection = selector.getUtxoSelectionForRecipients(payStruct, utxos);
+   EXPECT_LE(selection.utxoVec_.size(), 20U);
+}
+
 TEST_F(CoinSelectionTest, PreferConfirmedUtxos)
 {
    const unsigned topHeight = 1000;
