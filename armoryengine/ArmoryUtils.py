@@ -159,9 +159,16 @@ DONATION       = int(5000000)
 CENT          = int(1000000)
 UNINITIALIZED = None
 UNKNOWN       = -2
-MIN_TX_FEE    = 20000
+MIN_TX_FEE    = 2000 #default flat fee, 10 sat/B for a 200 bytes tx
 MIN_RELAY_TX_FEE = 20000
-MIN_FEE_BYTE = 200
+#fee rates, in sat/B
+MIN_FEE_BYTE = 1 #a lower rate may not be relayed
+DEFAULT_FEE_BYTE = 10 #manual rate, when the node has no estimate
+#Send asks about a fee over one of these
+HIGH_FEE_NODE_RATIO = 10 #times the node's fastest estimate, but
+HIGH_FEE_FLOOR = 50 #not under this rate
+HIGH_FEE_BYTE = 100 #when the node has no estimate
+HIGH_FEE_AMOUNT_RATIO = 0.1 #part of the amount sent
 MT_WAIT_TIMEOUT_SEC = 20
 DEFAULT_FEE_TYPE = "Auto"
 DEFAULT_CHANGE_TYPE = 'P2PKH'

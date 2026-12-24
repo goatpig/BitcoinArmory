@@ -289,6 +289,15 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       DEFAULT_ADDR_TYPE = \
          TheSettings.getSettingOrSetDefault('Default_ReceiveType', 'P2PKH')
 
+      # Opening Send used to save the fee defaults of the time. Drop them once,
+      # any other value stays.
+      if not TheSettings.get('OldFeeDefaultsDropped'):
+         for name, oldDefault in (
+            ('Default_FeeByte', 200), ('Default_Fee', 20000)):
+            if str(TheSettings.get(name)) == str(oldDefault):
+               TheSettings.delete(name)
+         TheSettings.set('OldFeeDefaultsDropped', True)
+
 
       if not self.abortLoad:
          self.acquireProcessMutex()
