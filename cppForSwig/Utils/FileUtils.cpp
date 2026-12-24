@@ -9,6 +9,7 @@
 #ifdef _WIN32
    #include <windows.h>
 #else
+   #include <sys/file.h>
    #include <sys/mman.h>
    #include <pwd.h>
 #endif
@@ -17,6 +18,7 @@
 #include <string_view>
 #include <cstring>
 #include <cerrno>
+#include <thread>
 
 #include "FileUtils.h"
 #include "log.h"
@@ -29,6 +31,8 @@ using namespace std::string_view_literals;
 namespace {
    constexpr auto blkFilePrefix = "blk"sv;
    constexpr auto blkFileNumTemplace = "blk{:05}.dat"sv;
+   //WalletManager looks for wallets in all files but the ones named "-lock"
+   constexpr auto dirLockName = "bridge-lock"sv;
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -306,6 +310,87 @@ void FileCopy::xorMe(uint64_t xorKey)
    for (unsigned i = 0; i < data_.size() / 8; i++) {
       data64[i] ^= xorKey;
    }
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// DirLock
+DirLock::DirLock(
+   const std::filesystem::path& dir, std::chrono::milliseconds wait)
+{
+   const auto path = dir / dirLockName;
+   const auto deadline = std::chrono::steady_clock::now() + wait;
+   while (!tryLock(path)) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+         taken_ = true;
+         return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+   }
+}
+
+#ifdef _WIN32
+bool DirLock::tryLock(const std::filesystem::path& path)
+{
+   //no sharing: nobody else can open the file while we have it
+   auto handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+      0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+   if (handle != INVALID_HANDLE_VALUE) {
+      handle_ = handle;
+      return true;
+   }
+
+   auto errorCode = GetLastError();
+   if (errorCode == ERROR_SHARING_VIOLATION) {
+      return false;
+   }
+   LOGWARN << "cannot lock " << path.string() << ", error: " << errorCode <<
+      ". Going on without it";
+   return true;
+}
+
+DirLock::~DirLock()
+{
+   if (handle_ != nullptr) {
+      CloseHandle(handle_);
+   }
+}
+#else
+bool DirLock::tryLock(const std::filesystem::path& path)
+{
+   //O_CLOEXEC: ArmoryDB and bitcoind, which the bridge starts and may
+   //outlive it, would otherwise keep the lock
+   if (fd_ == -1) {
+      fd_ = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+   }
+   if (fd_ == -1 && errno == EACCES) {
+      //the file may belong to another user, reading is enough to lock it
+      fd_ = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+   }
+
+   //flock and not fcntl: closing any other fd on the file drops the latter
+   if (fd_ != -1 && flock(fd_, LOCK_EX | LOCK_NB) == 0) {
+      return true;
+   }
+   auto errorCode = errno;
+   if (fd_ != -1 && errorCode == EWOULDBLOCK) {
+      return false;
+   }
+   LOGWARN << "cannot lock " << path.string() << ", error: " <<
+      std::strerror(errorCode) << ". Going on without it";
+   return true;
+}
+
+DirLock::~DirLock()
+{
+   if (fd_ != -1) {
+      close(fd_);
+   }
+}
+#endif
+
+bool DirLock::isTaken() const
+{
+   return taken_;
 }
 
 /////////////////////////////////////////////////////////////////////////////

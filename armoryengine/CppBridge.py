@@ -28,6 +28,9 @@ from armoryengine.BIP15x import \
    CHACHA20POLY1305MAXPACKETSIZE
 BRIDGE_CLIENT_HEADER = 1
 
+#exit code of a bridge that found another one on its datadir, see BridgeMain.cpp
+BRIDGE_EXIT_DIR_IN_USE = 17
+
 import sys
 
 ################################################################################
@@ -60,6 +63,10 @@ import Types_capnp as Types
 ##
 ################################################################################
 class BridgeError(Exception):
+   pass
+
+################################################################################
+class BridgeDirInUseError(BridgeError):
    pass
 
 ################################################################################
@@ -175,6 +182,8 @@ class BridgeSocket(object):
          self.listenSocket.close()
 
          exitCode = self.processFut.result()
+         if exitCode == BRIDGE_EXIT_DIR_IN_USE:
+            raise BridgeDirInUseError("another bridge is using the datadir")
          raise BridgeError(f"CppBridge exited at startup, code: {exitCode}")
       self.clientSocket = listenFut.result()
 
