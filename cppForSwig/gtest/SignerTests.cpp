@@ -9633,6 +9633,98 @@ TEST_F(ExtrasTest, PSBT_Bip32PathMustMatchPubkey)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_SingleSigDerivation)
+{
+   /*
+   The input of a single sig script only has the hash of the key, the key
+   itself is in the derivation record or in the one for the partial sig.
+   */
+   auto privKey = SecureBinaryData(READHEX(
+      "0101010101010101010101010101010101010101010101010101010101010101"));
+   auto pubkey = Cryptography::ECDSA::computePublicKey(privKey, true);
+   auto keyHash = BtcUtils::getHash160(pubkey);
+   auto p2wpkhScript = BtcUtils::getP2WPKHOutputScript(keyHash);
+   auto nestedHash = BtcUtils::getHash160(p2wpkhScript);
+
+   for (const auto& script : {BtcUtils::getP2PKHScript(keyHash),
+      p2wpkhScript, BtcUtils::getP2SHScript(nestedHash)}) {
+      auto feed = std::make_shared<ResolverUtils::TestResolverFeed>();
+      feed->addPrivKey(privKey, true);
+      feed->addValPair(nestedHash, p2wpkhScript);
+
+      //supporting tx, one output to the script
+      BinaryWriter bwTx;
+      bwTx.put_uint32_t(1);
+      bwTx.put_var_int(1);
+      bwTx.put_BinaryData(READHEX(std::string(64, '1')));
+      bwTx.put_uint32_t(0);
+      bwTx.put_var_int(0);
+      bwTx.put_uint32_t(UINT32_MAX);
+      bwTx.put_var_int(1);
+      bwTx.put_uint64_t(100000000);
+      bwTx.put_var_int(script.getSize());
+      bwTx.put_BinaryData(script);
+      bwTx.put_uint32_t(0);
+      auto supportingTx = bwTx.getData();
+
+      UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0,
+         BtcUtils::getHash256(supportingTx), script);
+      Signer signer;
+      signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+      signer.addSupportingTx(supportingTx.getRef());
+
+      //the PSBT ends with the 0 of the input map and that of the output map
+      signer.setFeed(feed);
+      signer.resolvePublicData();
+      auto psbt = signer.toPSBT();
+      ASSERT_EQ(psbt.getSliceRef(psbt.getSize() - 2, 2), READHEX("0000"));
+
+      auto withRecord = [&psbt, &pubkey](uint8_t type, const BinaryData& val)
+      {
+         BinaryWriter bw;
+         bw.put_BinaryDataRef(psbt.getSliceRef(0, psbt.getSize() - 2));
+         bw.put_var_int(pubkey.getSize() + 1);
+         bw.put_uint8_t(type);
+         bw.put_BinaryData(pubkey);
+         bw.put_var_int(val.getSize());
+         bw.put_BinaryData(val);
+         bw.put_uint8_t(0);
+         bw.put_uint8_t(0);
+         return bw.getData();
+      };
+
+      //PSBT_IN_BIP32_DERIVATION, fingerprint and m/0/5: it loads, its own
+      //PSBT loads too, and it signs
+      auto derivPsbt = withRecord(
+         0x06, READHEX("d90c6a4f0000000005000000"));
+      auto loaded = Signer::fromPSBT(derivPsbt);
+      EXPECT_FALSE(loaded.isSigned());
+      auto reloaded = Signer::fromPSBT(loaded.toPSBT());
+      reloaded.setFeed(feed);
+      reloaded.sign();
+      ASSERT_TRUE(reloaded.isSigned());
+      EXPECT_TRUE(reloaded.verify());
+
+      //PSBT_IN_PARTIAL_SIG
+      auto sig = READHEX("3044022074018ad4180097b873323c0015720b3684cc8123891048e7dbcd9b55ad679c99022073d369b740e3eb53dcefa33823c8070514ca55a7dd9544f157c167913261118c01");
+      auto sigSigner = Signer::fromPSBT(withRecord(0x02, sig));
+      EXPECT_TRUE(sigSigner.isSigned());
+
+      //a derivation for a key that isn't in the script is still refused
+      auto otherKey = SecureBinaryData(READHEX(
+         "0202020202020202020202020202020202020202020202020202020202020202"));
+      auto otherPubkey = Cryptography::ECDSA::computePublicKey(otherKey, true);
+      auto otherPsbt = derivPsbt;
+      auto pos = otherPsbt.find(pubkey, derivPsbt.getSize() - 60);
+      ASSERT_NE(pos, -1);
+      memcpy(otherPsbt.getPtr() + pos, otherPubkey.getPtr(), 33);
+      EXPECT_THROW(Signer::fromPSBT(otherPsbt), PSBT::DeserError);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from

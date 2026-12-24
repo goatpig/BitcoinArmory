@@ -1948,6 +1948,17 @@ std::shared_ptr<ScriptSpender> ScriptSpender::fromPSBT(
          feed->hashMap.emplace(hash, witnessScript);
       }
 
+      //a single sig script only has the hash of its key, the key comes with
+      //the derivation path or with the sig
+      for (const auto& bip32path : bip32paths) {
+         feed->hashMap.emplace(
+            BtcUtils::getHash160(bip32path.first), bip32path.first);
+      }
+      for (const auto& partialSig : partialSigs) {
+         feed->hashMap.emplace(
+            BtcUtils::getHash160(partialSig.first), partialSig.first);
+      }
+
       //resolve
       try {
          StackResolver resolver(spender->getOutputScript(), feed);
