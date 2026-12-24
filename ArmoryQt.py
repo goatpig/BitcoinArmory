@@ -4443,7 +4443,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          if le.balance > 0:
             title = self.tr('Bitcoins Received!')
             dispLines.append(self.tr('Amount:  %s BTC' % totalStr))
-            dispLines.append(self.tr('From:    %s' % wltName))
+            dispLines.append(self.tr('To:      %s' % wltName))
          elif le.balance < 0:
             try:
                recipStr = ''
