@@ -285,12 +285,10 @@ def TxInExtractAddrStrIfAvail(txinObj):
 
    if scrType in [CPP_TXIN_STDUNCOMPR, CPP_TXIN_STDCOMPR]:
       return hash160_to_addrStr( hash160(lastPush) )
-   elif scrType == CPP_TXIN_SPENDP2SH:
+   elif scrType in [CPP_TXIN_SPENDP2SH, CPP_TXIN_P2WPKH_P2SH,
+      CPP_TXIN_P2WSH_P2SH]:
+      # the redeem script is the last push for all of these
       return binScript_to_p2shAddrStr(lastPush)
-   elif scrType == CPP_TXIN_P2WPKH_P2SH:
-      return binScript_to_p2shAddrStr(hash160(rawScript))
-   elif scrType == CPP_TXIN_P2WSH_P2SH:
-      return binScript_to_p2shAddrStr(sha256(rawScript[1:]))
    else:
       return ''
 
