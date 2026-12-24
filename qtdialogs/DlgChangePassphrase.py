@@ -171,6 +171,9 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
             self.accept()
       def callbackWrapper(packet):
          TheSignalExecution.executeMethod(callback, packet)
+      #one attempt at a time, and its prompt is gone once it's over
+      self.btnAccept.setEnabled(False)
+      self.bridgeSocket.setPrompt(self.promptId, self)
       self.wallet.changePassphrase(True, self.promptId, callbackWrapper)
 
    def updateProgress(self, verbose: str):
@@ -184,6 +187,8 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
       if payload.which() == 'cleanup':
          self.updateProgress("done")
          TheBDM.unregisterPrompt(self.promptId)
+         #the prompt is free now, not before
+         TheSignalExecution.executeMethod(self.btnAccept.setEnabled, True)
 
       elif payload.which() == 'unlockRequest':
          packet = self.getNewPacket()
