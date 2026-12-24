@@ -10032,6 +10032,39 @@ TEST_F(ExtrasTest, LegacyTxSigCollect_MultisigSigIndex)
    EXPECT_NE(psbtHex.find(partialSigHex(pubkeys[1], sig1)), std::string::npos);
    EXPECT_EQ(psbtHex.find("2202" + pubkeys[0].toHexStr()), std::string::npos);
    EXPECT_EQ(psbtHex.find("2202" + pubkeys[2].toHexStr()), std::string::npos);
+
+   //the 3 keys signed, one more than the script needs. Swap the empty sigs
+   //that follow the keys for actual ones, and update the size of the input,
+   //which comes after the version, magic bytes, 4 empty bytes and txin count
+   std::stringstream ss(ustx);
+   std::string header, line, stateB64;
+   std::getline(ss, header);
+   while (std::getline(ss, line) && line[0] != '=') {
+      stateB64 += line;
+   }
+   auto state = BinaryData::fromString(
+      BtcUtils::base64_decode(stateB64)).toHexStr();
+   for (unsigned i : {0, 2}) {
+      auto keyHex = "21" + pubkeys[i].toHexStr();
+      auto pos = state.rfind(keyHex + "0000");
+      ASSERT_NE(pos, std::string::npos);
+      state.replace(pos + keyHex.size(), 2, "08" + sig1.toHexStr());
+   }
+   auto stateBin = READHEX(state);
+   ASSERT_EQ(stateBin[13], 0xfd);
+   auto sizePtr = stateBin.getPtr() + 14;
+   uint16_t size = READ_UINT16_LE(sizePtr) + 16;
+   memcpy(sizePtr, &size, 2);
+
+   stateB64 = BtcUtils::base64_encode(
+      std::string(stateBin.getCharPtr(), stateBin.getSize()));
+   auto signedUstx = header + "\n";
+   for (size_t i = 0; i < stateB64.size(); i += 64) {
+      signedUstx += stateB64.substr(i, 64) + "\n";
+   }
+   signedUstx += std::string(64, '=') + "\n";
+   auto signer3 = Signer::fromString(signedUstx);
+   EXPECT_TRUE(signer3.isSigned());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

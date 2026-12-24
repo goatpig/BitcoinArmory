@@ -1687,8 +1687,12 @@ void Signer::deserializeState_Legacy(const BinaryDataRef& ref)
             }
             sigId = keyIter - msPubkeys.begin();
          }
-         SecureBinaryData sig(kas.sig);
-         spender->injectSignature(sig, sigId);
+
+         //there can be more sigs than the script needs
+         if (!spender->isSigned()) {
+            SecureBinaryData sig(kas.sig);
+            spender->injectSignature(sig, sigId);
+         }
       }
 
       //TODO: sighash type
