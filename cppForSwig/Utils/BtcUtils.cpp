@@ -1328,7 +1328,7 @@ TxOutScriptType BtcUtils::getScriptTypeForScrAddr(BinaryDataRef scrAddr)
       } else if (prefix == scriptPrefix) {
          return TxOutScriptType::P2SH;
       }
-   } else if (scrAddr.getSize() == 32) {
+   } else if (scrAddr.getSize() == 33) {
       auto prefix = *scrAddr.getPtr();
       if (prefix == (uint8_t)ScriptPrefix::P2WSH) {
          return TxOutScriptType::P2WSH;
