@@ -90,6 +90,7 @@ class DlgShowKeyList(ArmoryDialog):
       self._omitAccountId = False
       self._accountDisplayNames = self._buildAccountDisplayNames()
       self._exportCancelled = False
+      self._copiedKeys = None
 
       self.strDescrReg = (self.tr(
          'The textbox below shows all keys that are part of this wallet, '
@@ -503,10 +504,17 @@ class DlgShowKeyList(ArmoryDialog):
       clipb = QtWidgets.QApplication.clipboard()
       clipb.clear()
       clipb.setText(str(self.txtBox.toPlainText()))
+      self._copiedKeys = clipb.text() if self.havePriv else None
       self.lblCopied.setText(self.tr('<i>Copied!</i>'))
 
    #############################################################################
    def cleanup(self):
+      # Don't leave private keys behind, unless something else was copied since
+      clipb = QtWidgets.QApplication.clipboard()
+      if self._copiedKeys and clipb.text() == self._copiedKeys:
+         clipb.clear()
+      self._copiedKeys = None
+
       for entry in self._entries:
          if entry.get('privKey'):
             entry['privKey'] = b''
