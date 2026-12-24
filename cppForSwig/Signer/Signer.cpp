@@ -2354,7 +2354,7 @@ Signer Signer::fromPSBT(BinaryDataRef psbtRef)
    BinaryDataRef unsignedTxRef;
 
    //getPSBTDataPairs guarantees keys aren't empty
-   auto globalDataPairs = BtcUtils::getPSBTDataPairs(brr);
+   auto globalDataPairs = PSBT::getPSBTDataPairs(brr);
    for (const auto& dataPair : globalDataPairs) {
       const auto& key = dataPair.first;
       const auto& val = dataPair.second;
@@ -2412,6 +2412,7 @@ Signer Signer::fromPSBT(BinaryDataRef psbtRef)
 
    Tx unsignedTx(unsignedTxRef);
    signer.setVersion(unsignedTx.getVersion());
+   signer.setLockTime(unsignedTx.getLockTime());
 
    /** txin section **/
    for (unsigned i=0; i < unsignedTx.getNumTxIn(); i++) {

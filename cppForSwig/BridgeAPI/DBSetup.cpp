@@ -338,7 +338,7 @@ namespace {
    Network::port_t freePort()
    {
       /*
-      Bind a socket to port 0 on the wildcard address, which is where
+      Bind a socket to port 0 on 127.0.0.1, which is where the automated
       ArmoryDB listens, and read back the port the OS picked. Returns 0
       if that fails.
       */
@@ -351,8 +351,9 @@ namespace {
          return 0;
       }
 
-      sockaddr_in addr{}; //zeroed: INADDR_ANY, port 0
+      sockaddr_in addr{}; //zeroed: port 0
       addr.sin_family = AF_INET;
+      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
       socklen_t addrLen = sizeof(addr);
       auto result = ::bind(sockfd, (sockaddr*)&addr, addrLen) == 0 &&
          getsockname(sockfd, (sockaddr*)&addr, &addrLen) == 0;
@@ -900,6 +901,16 @@ void AutomationContext::cleanupSatoshi()
       //connect to RPC
       auto rpc = Node::Core::RPC::Client(rpcLogin_, rpcPass_);
 
+      //Core turns down every request, stop included, until it's done starting
+      while (isSatoshiRunning() &&
+         rpc.testConnection() == Node::RpcState::Error_28) {
+         std::this_thread::sleep_for(250ms);
+      }
+      if (!nodeInstance_.isValid()) {
+         //it's gone already
+         return;
+      }
+
       //request shutdown
       if (!rpc.requestNodeShutdown()) {
          throw std::runtime_error("request was rejected by node");
@@ -1101,13 +1112,31 @@ void AutomationContext::cleanup(const CallbackFunc& notifyStep)
    }
    hasRun_ = false;
 
+   //a failure to shut the db down can't get in the way of the node's shutdown,
+   //report the first error once both had their turn
+   std::exception_ptr firstError;
    if (automateDb_) {
       notifyStep(AutomationStep::ShutdownDb);
-      cleanupDb();
+      try {
+         cleanupDb();
+      } catch (const std::exception& e) {
+         LOGERR << "failed to shut down ArmoryDB: " << e.what();
+         firstError = std::current_exception();
+      }
    }
    if (automateNode_) {
       notifyStep(AutomationStep::ShutdownNode);
-      cleanupSatoshi();
+      try {
+         cleanupSatoshi();
+      } catch (const std::exception& e) {
+         LOGERR << "failed to shut down Bitcoin Core: " << e.what();
+         if (firstError == nullptr) {
+            firstError = std::current_exception();
+         }
+      }
+   }
+   if (firstError != nullptr) {
+      std::rethrow_exception(firstError);
    }
    notifyStep(AutomationStep::Done);
 }

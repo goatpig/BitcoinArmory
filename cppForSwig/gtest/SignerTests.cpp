@@ -9452,6 +9452,181 @@ TEST_F(ExtrasTest, PSBT_InputBip32_UncompressedKey)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_OutputMustMatchTxOut)
+{
+   auto makeTxOut = [](uint64_t value, const BinaryData& script)->BinaryData
+   {
+      BinaryWriter bw;
+      bw.put_uint64_t(value);
+      bw.put_var_int(script.getSize());
+      bw.put_BinaryData(script);
+      return bw.getData();
+   };
+
+   auto fromPSBT = [](const BinaryData& rawTxOut)
+   {
+      TxOut txout(rawTxOut.getRef());
+      auto emptyMap = READHEX("00");
+      BinaryRefReader brr(emptyMap.getRef());
+      return ScriptRecipient::fromPSBT(brr, txout);
+   };
+
+   //OP_RETURN with a single push and no value round trips
+   {
+      auto rawTxOut = makeTxOut(0, READHEX("6a02aaaa"));
+      std::shared_ptr<ScriptRecipient> recipient;
+      EXPECT_NO_THROW(recipient = fromPSBT(rawTxOut));
+      ASSERT_NE(recipient, nullptr);
+      EXPECT_EQ(recipient->getSerializedScript(), rawTxOut);
+   }
+
+   //OP_RETURN with a second push
+   EXPECT_THROW(fromPSBT(makeTxOut(0, READHEX("6a02aaaa02bbbb"))),
+      ScriptRecipientException);
+
+   //OP_RETURN carrying a value
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX("6a02aaaa"))),
+      ScriptRecipientException);
+
+   //p2pkh sized and prefixed, but not ending in OP_EQUALVERIFY OP_CHECKSIG
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX(
+      "76a914111111111111111111111111111111111111111187ad"))),
+      ScriptRecipientException);
+
+   //p2sh sized and prefixed, but not ending in OP_EQUAL
+   EXPECT_THROW(fromPSBT(makeTxOut(1000, READHEX(
+      "a914111111111111111111111111111111111111111188"))),
+      ScriptRecipientException);
+
+   //the standard ones still round trip
+   for (const auto& script : {
+      READHEX("76a914111111111111111111111111111111111111111188ac"),
+      READHEX("a914111111111111111111111111111111111111111187"),
+      READHEX("00141111111111111111111111111111111111111111"),
+      READHEX("0020111111111111111111111111111111111111111111111111111111111111"
+         "1111")})
+   {
+      auto rawTxOut = makeTxOut(1000, script);
+      std::shared_ptr<ScriptRecipient> recipient;
+      EXPECT_NO_THROW(recipient = fromPSBT(rawTxOut));
+      ASSERT_NE(recipient, nullptr);
+      EXPECT_EQ(recipient->getSerializedScript(), rawTxOut);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_DuplicateKey)
+{
+   //two entries with the same key in one map
+   {
+      auto map = READHEX("0100" "0101" "0100" "0102" "00");
+      BinaryRefReader brr(map.getRef());
+      EXPECT_THROW(PSBT::getPSBTDataPairs(brr), PSBT::DeserError);
+   }
+
+   //same values under different keys are fine
+   {
+      auto map = READHEX("0100" "0101" "0101" "0101" "00");
+      BinaryRefReader brr(map.getRef());
+      std::map<BinaryDataRef, BinaryDataRef> pairs;
+      EXPECT_NO_THROW(pairs = PSBT::getPSBTDataPairs(brr));
+      EXPECT_EQ(pairs.size(), 2U);
+      EXPECT_EQ(brr.getSizeRemaining(), 0U);
+   }
+
+   //a global map with the unsigned tx twice
+   {
+      BinaryData txHash;
+      txHash.resize(32);
+      memset(txHash.getPtr(), 0xaa, 32);
+      auto p2wpkh = BtcUtils::getP2WPKHOutputScript(
+         READHEX("1111111111111111111111111111111111111111"));
+      UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0, txHash, p2wpkh);
+
+      Signer signer;
+      signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 1000));
+      auto psbt = signer.toPSBT();
+      EXPECT_NO_THROW(Signer::fromPSBT(psbt));
+
+      //magic (5) | key len (1) | type (1) | the unsigned tx entry...
+      BinaryRefReader brr(psbt.getRef());
+      brr.advance(5);
+      auto keyLen = brr.get_var_int();
+      brr.advance(keyLen);
+      auto valLen = brr.get_var_int();
+      brr.advance(valLen);
+      auto entryEnd = brr.getPosition();
+
+      BinaryWriter bw;
+      bw.put_BinaryDataRef(psbt.getSliceRef(0, entryEnd));
+      bw.put_BinaryDataRef(psbt.getSliceRef(5, entryEnd - 5));
+      bw.put_BinaryDataRef(psbt.getSliceRef(entryEnd,
+         psbt.getSize() - entryEnd));
+      EXPECT_THROW(Signer::fromPSBT(bw.getDataRef()), PSBT::DeserError);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_Bip32PathMustMatchPubkey)
+{
+   auto b58seed = SecureBinaryData::fromString(
+      "tprv8ZgxMBicQKsPd9TeAdPADNnSyH9SSUUbTVeFszDE23Ki6TBB5nCefAdHkK8Fm3qMQR6sHwA56zqRmKmxnHk37JkiFzvncDqoKmPWubu7hDF");
+
+   Wallets::IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{1ms, 0, {}},
+      nullptr, 0
+   };
+   auto wallet = Wallets::AssetWallet_Single::createFromSeed(
+      Seeds::ClearTextSeed_BIP32::fromBase58(b58seed),
+      params);
+
+   BIP32_Node node;
+   node.initFromBase58(b58seed);
+   auto masterFingerprint = node.getThisFingerprint();
+   node.derivePrivate(0x80000000);
+   node.derivePrivate(0x80000000);
+
+   // 0'/0'/0' and 0'/0'/1'
+   std::vector<SecureBinaryData> privKeys;
+   std::vector<BinaryData> pubKeys;
+   for (unsigned i=0; i<2; i++) {
+      auto nodeCopy = node;
+      nodeCopy.derivePrivate(i ^ 0x80000000);
+      privKeys.emplace_back(nodeCopy.movePrivateKey());
+      pubKeys.emplace_back(
+         Cryptography::ECDSA::computePublicKey(privKeys.back(), true));
+   }
+
+   auto lock = wallet->lockDecryptedContainer({});
+
+   //the path leads to the pubkey
+   {
+      auto feed = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
+      feed->setBip32PathForPubkey(pubKeys[0], BIP32_AssetPath(
+         pubKeys[0], {0x80000000, 0x80000000, 0x80000000},
+         masterFingerprint, nullptr));
+      EXPECT_EQ(feed->getPrivKeyForPubkey(pubKeys[0]), privKeys[0]);
+   }
+
+   //the path leads to another key of the wallet: that key is not used,
+   //the pubkey is looked up instead, and this wallet doesn't carry it
+   {
+      auto feed = std::make_shared<ResolverFeed_AssetWalletSingle>(wallet);
+      feed->setBip32PathForPubkey(pubKeys[0], BIP32_AssetPath(
+         pubKeys[0], {0x80000000, 0x80000000, 0x80000001},
+         masterFingerprint, nullptr));
+      EXPECT_THROW(feed->getPrivKeyForPubkey(pubKeys[0]), NoAssetException);
+
+      //asking again gives the same result
+      EXPECT_THROW(feed->getPrivKeyForPubkey(pubKeys[0]), NoAssetException);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from
@@ -9812,6 +9987,42 @@ TEST_F(ExtrasTest, Interpreter_IfAndCastToBool)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, TransactionVerifier_NoThrow)
+{
+   //a tx spending a bare output script that fails: 0 VERIFY
+   auto txHash = READHEX(std::string(64, '3'));
+   UTXO utxo(2000, UINT32_MAX, UINT16_MAX, 0, txHash, READHEX("0069"));
+
+   BinaryWriter bw;
+   bw.put_uint32_t(1);
+   bw.put_var_int(1);
+   bw.put_BinaryData(txHash);
+   bw.put_uint32_t(0);
+   bw.put_var_int(1);
+   bw.put_uint8_t(0x51);
+   bw.put_uint32_t(UINT32_MAX);
+   bw.put_var_int(1);
+   bw.put_uint64_t(1000);
+   bw.put_var_int(1);
+   bw.put_uint8_t(0x51);
+   bw.put_uint32_t(0);
+   auto bctx = BCTX::parse(bw.getData());
+   TransactionVerifier verifier(*bctx, std::vector<UTXO>{utxo});
+
+   //noThrow reports the failure, the default lets the script error out
+   bool result = true;
+   EXPECT_NO_THROW(result = verifier.verify(true));
+   EXPECT_FALSE(result);
+   EXPECT_THROW(verifier.verify(false), std::exception);
+   EXPECT_THROW(verifier.verify(), std::exception);
+
+   //evaluateState doesn't throw either
+   TxEvalState state;
+   EXPECT_NO_THROW(state = verifier.evaluateState());
+   EXPECT_FALSE(state.isValid());
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, GetRelevantPubkeys_EmptyPush)
 {
    auto sig = READHEX("3006020101020101");
@@ -10152,6 +10363,178 @@ TEST_F(MalformedScriptTest, Resolver_UnresolvedReference)
    auto signer = Signer::fromPSBT(makePSBT(READHEX("88"), {}).getRef());
    EXPECT_EQ(signer.getTxInCount(), 1U);
    EXPECT_FALSE(signer.evaluateSignedState().isValid());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+// Signer::fromPSBT has to carry the unsigned tx's nLockTime and each txin's
+// nSequence over. The BIP174 vector in ExtrasTest.PSBT uses the default
+// values (0 and 0xffffffff), so it can't tell. This uses the same inputs,
+// outputs and keys with non default values.
+class PSBTLockTimeSequenceTest : public ExtrasTest
+{
+protected:
+   void SetUp() override
+   {
+      ExtrasTest::SetUp();
+
+      //keys 0' to 3' under m/0'/0' of the BIP174 test vector's seed
+      BIP32_Node node;
+      node.initFromBase58(SecureBinaryData::fromString(
+         "tprv8ZgxMBicQKsPd9TeAdPADNnSyH9SSUUbTVeFszDE23Ki6TBB5nCefAdHkK8Fm3qMQR6sHwA56zqRmKmxnHk37JkiFzvncDqoKmPWubu7hDF"));
+      node.derivePrivate(0x80000000);
+      node.derivePrivate(0x80000000);
+      for (unsigned i=0; i<4; i++) {
+         auto nodeCopy = node;
+         nodeCopy.derivePrivate(i ^ 0x80000000);
+         privKeys_.emplace_back(nodeCopy.movePrivateKey());
+      }
+
+      Tx tx(READHEX("0200000000010158e87a21b56daf0c23be8e7070456c336f7cbaa5c8757924f545887bb2abdd7501000000171600145f275f436b09a8cc9a2eb2a2f528485c68a56323feffffff02d8231f1b0100000017a914aed962d6654f9a2b36608eb9d64d2b260db4f1118700c2eb0b0000000017a914b7f5faf40e3d40a5a459b1db3535f2b72fa921e88702483045022100a22edcc6e5bc511af4cc4ae0de0fcd75c7e04d8c1c3a8aa9d820ed4b967384ec02200642963597b9b1bc22c75e9f3e117284a962188bf5e8a74c895089046a20ad770121035509a48eb623e10aace8bfd0212fdb8a8e5af3c94b0b133b95e114cab89e4f7965000000"));
+      auto txOut = tx.getTxOutCopy(1);
+      utxo_ = UTXO(txOut.getAmount(), UINT16_MAX, UINT16_MAX, 1,
+         tx.getThisHash(), txOut.getScript());
+   }
+
+   Signer createSigner() const
+   {
+      //the BIP174 vector's unsigned tx, with lockTime_ and sequences_
+      auto hashFromHexits = [](const std::string& hexits)->BinaryData
+      {
+         //txids read byte reversed
+         auto hash = READHEX(hexits);
+         BinaryData hashBE; hashBE.resize(32);
+         auto hashPtr = hash.getPtr();
+         auto hashBEPtr = (uint8_t*)hashBE.getPtr();
+         for (unsigned i=0; i<32; i++) {
+            hashBEPtr[i] = hashPtr[31-i];
+         }
+         return hashBE;
+      };
+
+      Signer signer;
+      signer.setVersion(2);
+      signer.setLockTime(lockTime_);
+
+      auto spender0 = std::make_shared<ScriptSpender>(hashFromHexits(
+         "75ddabb27b8845f5247975c8a5ba7c6f336c4570708ebe230caf6db5217ae858"), 0);
+      spender0->setSequence(sequences_[0]);
+      signer.addSpender(spender0);
+
+      auto spender1 = std::make_shared<ScriptSpender>(hashFromHexits(
+         "1dea7cd05979072a3578cab271c02244ea8a090bbb46aa680a65ecd027048d83"), 1);
+      spender1->setSequence(sequences_[1]);
+      signer.addSpender(spender1);
+
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 149990000));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("00aea9a2e5f0f876a588df5546e8742d1d87008f"), 100000000));
+      return signer;
+   }
+
+   std::shared_ptr<ResolverUtils::TestResolverFeed> createFeed(
+      const std::vector<unsigned>& privKeyIds) const
+   {
+      //the redeem and witness scripts of both inputs, and the given keys
+      auto feed = std::make_shared<ResolverUtils::TestResolverFeed>();
+      for (auto id : privKeyIds) {
+         feed->addPrivKey(privKeys_[id], true);
+      }
+
+      //p2sh multisig input
+      auto msScript1 = READHEX("5221029583bf39ae0a609747ad199addd634fa6108559d6c5cd39b4c2183f1ab96e07f2102dab61ff49a14db6a7d02b0cd1fbb78fc4b18312b5b4e54dae4dba2fbfef536d752ae");
+      feed->addValPair(BtcUtils::getHash160(msScript1), msScript1);
+
+      //p2sh-p2wsh multisig input
+      auto msScript2 = READHEX("522103089dc10c7ac6db54f91329af617333db388cead0c231f723379d1b99030b02dc21023add904f3d6dcf59ddb906b0dee23529b7ffb9ed50e5e86151926860221f0e7352ae");
+      auto hash256 = BtcUtils::getSha256(msScript2);
+      feed->addValPair(hash256, msScript2);
+      auto p2wshScript = BtcUtils::getP2WSHOutputScript(hash256);
+      feed->addValPair(BtcUtils::getHash160(p2wshScript), p2wshScript);
+      return feed;
+   }
+
+   Signer createResolvedSigner(const std::vector<unsigned>& privKeyIds) const
+   {
+      //the unsigned tx with what it takes to resolve and sign both inputs
+      auto signer = createSigner();
+      signer.populateUtxo(utxo_);
+      signer.addSupportingTx(READHEX("0200000001aad73931018bd25f84ae400b68848be09db706eac2ac18298babee71ab656f8b0000000048473044022058f6fc7c6a33e1b31548d481c826c015bd30135aad42cd67790dab66d2ad243b02204a1ced2604c6735b6393e5b41691dd78b00f0c5942fb9f751856faa938157dba01feffffff0280f0fa020000000017a9140fb9463421696b82c833af241c78c17ddbde493487d0f20a270100000017a91429ca74f8a08f81999428185c97b5d852e4063f618765000000"));
+      signer.setFeed(createFeed(privKeyIds));
+      return signer;
+   }
+
+   BinaryData createSignedTx() const
+   {
+      //the tx signed with all 4 keys, without going through a PSBT
+      auto signer = createResolvedSigner({0, 1, 2, 3});
+      signer.sign();
+      return signer.serializeSignedTx();
+   }
+
+   Signer importPSBT(const BinaryData& psbt, const char* what) const
+   {
+      //imports the PSBT, checks the tx fields and that it exports back as is
+      SCOPED_TRACE(what);
+      auto signer = Signer::fromPSBT(psbt);
+      EXPECT_EQ(signer.getLockTime(), lockTime_);
+      for (unsigned i=0; i<sequences_.size(); i++) {
+         EXPECT_EQ(signer.getTxInSequence(i), sequences_[i]);
+      }
+      EXPECT_EQ(signer.toPSBT().toHexStr(), psbt.toHexStr());
+      return signer;
+   }
+
+   const uint32_t lockTime_ = 850000;
+   const std::vector<uint32_t> sequences_{ 0xfffffffd, 0xfffffffe };
+   std::vector<SecureBinaryData> privKeys_;
+   UTXO utxo_;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(PSBTLockTimeSequenceTest, FromPSBT)
+{
+   auto signedTx = createSignedTx();
+
+   /* test starts here */
+
+   //unsigned
+   {
+      auto signer = createSigner();
+      importPSBT(signer.toPSBT(), "unsigned");
+   }
+
+   //resolved, signed after the import: the sighash has to commit to the
+   //imported nLockTime and nSequence, so it yields the reference tx
+   {
+      auto signer = createResolvedSigner({});
+      signer.resolvePublicData();
+      auto signer2 = importPSBT(signer.toPSBT(), "resolved");
+
+      signer2.setFeed(createFeed({0, 1, 2, 3}));
+      signer2.sign();
+      EXPECT_EQ(signer2.serializeSignedTx().toHexStr(), signedTx.toHexStr());
+   }
+
+   //partial sigs made before the export have to verify after the import
+   {
+      auto signerHalf1 = createResolvedSigner({0, 2});
+      signerHalf1.sign();
+      auto signer = importPSBT(signerHalf1.toPSBT(), "half 1");
+
+      auto signerHalf2 = createResolvedSigner({1, 3});
+      signerHalf2.sign();
+      auto signer2 = importPSBT(signerHalf2.toPSBT(), "half 2");
+
+      signer.merge(signer2);
+      EXPECT_TRUE(signer.verify());
+      EXPECT_EQ(signer.serializeSignedTx().toHexStr(), signedTx.toHexStr());
+
+      //finalized
+      auto signer3 = importPSBT(signer.toPSBT(), "finalized");
+      EXPECT_EQ(signer3.serializeSignedTx().toHexStr(), signedTx.toHexStr());
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

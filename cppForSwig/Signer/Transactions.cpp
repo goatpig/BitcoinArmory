@@ -138,7 +138,7 @@ bool TransactionVerifier::verify(bool noThrow, bool strict) const
    }
 
    //check signatures
-   if (!noThrow) {
+   if (noThrow) {
       checkSigs_NoThrow();
    } else {
       checkSigs();
@@ -154,7 +154,7 @@ TxEvalState TransactionVerifier::evaluateState(
    Strict checks verify spend value as well but require the full supporting
    utxo map. On by default.
    */
-   verify(false, strict);
+   verify(true, strict);
    return txEvalState_;
 }
 

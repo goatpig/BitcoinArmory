@@ -16,7 +16,9 @@ import binascii
 from armoryengine.BinaryPacker import BinaryPacker, UINT8, BINARY_CHUNK
 from armoryengine.ArmoryUtils import DATATYPE, ADDRBYTE, P2SHBYTE, \
    binary_to_hex, prettyHex, hash256, hash160, SCRADDR_BYTE_LIST, \
-   ADDRBYTE, P2SHBYTE, PRIVKEYBYTE, computeChecksum, LOGERROR
+   ADDRBYTE, P2SHBYTE, PRIVKEYBYTE, computeChecksum, LOGERROR, \
+   BASE16CHARS, ChecksumError, InvalidHashError, P2SHNotSupportedError, \
+   checkAddrStrValid
 
 
 ################################################################################
@@ -174,7 +176,7 @@ def addrStr_is_p2sh(b58Str):
    if not hash256(binStr[:21])[:4] == binStr[-4:]:
       return False
 
-   return (binStr[0] == P2SHBYTE)
+   return (binStr[0:1] == P2SHBYTE)
 
 ################################################################################
 # As of version 0.90.1, this returns the prefix byte with the hash160.  This is

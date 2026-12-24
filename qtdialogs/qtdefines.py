@@ -9,6 +9,7 @@
 #  See LICENSE-MIT or https://opensource.org/licenses/MIT                    #
 #                                                                            #
 ##############################################################################
+import math
 import os
 import traceback
 
@@ -780,6 +781,9 @@ def createInstantToolTip(tiptext, iconSz=2):
    return widget
 
 #############################################################################
+#KDF_MAX_MEMORY_B in cppForSwig/Wallets/KDF.h, the bridge takes whole MB
+KDF_MAX_MEMORY_MB = 256
+
 class AdvancedOptionsFrame(ArmoryFrame):
    def __init__(self, parent, main, initLabel=''):
       super(AdvancedOptionsFrame, self).__init__(parent, main)
@@ -801,23 +805,29 @@ class AdvancedOptionsFrame(ArmoryFrame):
       self.editComputeTime = QtWidgets.QLineEdit()
       self.editComputeTime.setText('250 ms')
       self.editComputeTime.setMaxLength(12)
-      lblComputeTime = QtWidgets.QLabel(self.tr('Target compute &time (s, ms):'))
+      self.rdoKdfTime = QtWidgets.QRadioButton(
+         self.tr('Target compute &time (s, ms):'))
       memDescriptionTip = createToolTipWidget(self.tr(
-         'This is the <b>maximum</b> memory that will be '
-         'used as part of the encryption process.  The actual value used '
-         'may be lower, depending on your system\'s speed.  If a '
-         'low value is chosen, Armory will compensate by chaining '
-         'together more calculations to meet the target time.  High '
-         'memory target will make GPU-acceleration useless for '
-         'guessing your passphrase.'))
-      lblComputeTime.setBuddy(self.editComputeTime)
+         'This is the memory that will be used as part of the '
+         'encryption process, in a single pass.  Pick the compute '
+         'time instead to let Armory choose the memory and the number '
+         'of passes for your system.  High memory target will make '
+         'GPU-acceleration useless for guessing your passphrase.'))
 
       # Set maximum memory usage
       self.editComputeMem = QtWidgets.QLineEdit()
       self.editComputeMem.setText('32.0 MB')
       self.editComputeMem.setMaxLength(12)
-      lblComputeMem  = QtWidgets.QLabel(self.tr('Max &memory usage (kB, MB):'))
-      lblComputeMem.setBuddy(self.editComputeMem)
+      self.rdoKdfMem = QtWidgets.QRadioButton(
+         self.tr('&Memory usage (MB):'))
+
+      # the KDF targets one or the other: only the picked one is editable
+      self.kdfTargetGroup = QtWidgets.QButtonGroup(self)
+      self.kdfTargetGroup.addButton(self.rdoKdfTime)
+      self.kdfTargetGroup.addButton(self.rdoKdfMem)
+      self.rdoKdfTime.toggled.connect(self.updateKdfInputs)
+      self.rdoKdfMem.setChecked(True)
+      self.updateKdfInputs()
 
       self.editComputeTime.setMaximumWidth( tightSizeNChar(self, 20)[0] )
       self.editComputeMem.setMaximumWidth( tightSizeNChar(self, 20)[0] )
@@ -825,10 +835,10 @@ class AdvancedOptionsFrame(ArmoryFrame):
       entryFrame = QtWidgets.QFrame()
       entryLayout = QtWidgets.QGridLayout()
       entryLayout.addWidget(timeDescriptionTip,        0, 0,  1, 1)
-      entryLayout.addWidget(lblComputeTime,      0, 1,  1, 1)
+      entryLayout.addWidget(self.rdoKdfTime,     0, 1,  1, 1)
       entryLayout.addWidget(self.editComputeTime, 0, 2,  1, 1)
       entryLayout.addWidget(memDescriptionTip,         1, 0,  1, 1)
-      entryLayout.addWidget(lblComputeMem,       1, 1,  1, 1)
+      entryLayout.addWidget(self.rdoKdfMem,      1, 1,  1, 1)
       entryLayout.addWidget(self.editComputeMem,  1, 2,  1, 1)
       entryFrame.setLayout(entryLayout)
       layout = QtWidgets.QVBoxLayout()
@@ -836,6 +846,41 @@ class AdvancedOptionsFrame(ArmoryFrame):
       layout.addWidget(entryFrame)
       layout.addStretch()
       self.setLayout(layout)
+
+   def updateKdfInputs(self):
+      self.editComputeTime.setEnabled(self.rdoKdfTime.isChecked())
+      self.editComputeMem.setEnabled(self.rdoKdfMem.isChecked())
+
+   def useKdfMemory(self):
+      return self.rdoKdfMem.isChecked()
+
+   def getKdfTargetMB(self):
+      # whole MB, from 1 to KDF_MAX_MEMORY_MB, -1 otherwise
+      try:
+         kdfM, kdfUnit = str(self.editComputeMem.text()).strip().split(' ')
+         kdfMB = float(kdfM)
+      except Exception:
+         return -1
+      if kdfUnit.lower() != 'mb' or not kdfMB.is_integer() or \
+         not 1 <= kdfMB <= KDF_MAX_MEMORY_MB:
+         return -1
+      return int(kdfMB)
+
+   def getKdfError(self):
+      # None if the picked KDF target is valid, (title, text) otherwise
+      if self.useKdfMemory():
+         if self.getKdfTargetMB() == -1:
+            return (self.tr('Invalid Memory Usage'), self.tr(
+               'Enter a whole number of MB from 1 to {}, such as "32 MB".'
+               ).format(KDF_MAX_MEMORY_MB))
+      else:
+         kdfMs = self.getKdfSec() * 1000
+         #the bridge takes the time as a UInt32 of ms
+         if not math.isfinite(kdfMs) or not 1 <= kdfMs <= 0xFFFFFFFF:
+            return (self.tr('Invalid Target Compute Time'), self.tr(
+               'You entered Target Compute Time incorrectly.\n\n'
+               'Enter: <Number> (ms, s)'))
+      return None
 
    def getKdfSec(self):
       # return -1 if the input is invalid

@@ -116,7 +116,14 @@ void Armory::Config::printHelp()
 --public                   BIP150 auth will allow for anonymous requesters.
                            While only clients can be anon (servers/responders are
                            always auth'ed), both sides need to enable public
-                           channels for the handshake to succeed)
+                           channels for the handshake to succeed. The DB then
+                           listens on all interfaces instead of 127.0.0.1.
+--public-withauth          Server only. The DB listens on all interfaces instead
+                           of 127.0.0.1 and only accepts clients from its
+                           authorized peers (2-way auth).
+                           --public, --public-withauth and --ephemeral can't be
+                           combined. With none of them, the DB listens on
+                           127.0.0.1 with 1-way auth.
 --offline                  Do not seek to connect with the ArmoryDB blockchain
                            service)"sv;
 
@@ -695,7 +702,7 @@ Network::port_t NetworkSettings::rpcPort_ = UINT16_MAX;
 std::string NetworkSettings::dbIP_;
 
 bool NetworkSettings::ephemeralPeers_;
-bool NetworkSettings::oneWayAuth_ = false;
+ServerMode NetworkSettings::serverMode_ = ServerMode::Undefined;
 bool NetworkSettings::offline_ = false;
 
 BinaryData NetworkSettings::uiPublicKey_;
@@ -766,10 +773,27 @@ void NetworkSettings::processArgs(
       }
    }
 
-   //public
+   //server mode: --public, --public-withauth and --ephemeral each set one,
+   //and they can't be combined
+   auto setServerMode = [](ServerMode mode)
+   {
+      if (serverMode_ != ServerMode::Undefined && serverMode_ != mode) {
+         throw DbErrorMsg("--public, --public-withauth and --ephemeral "
+            "are mutually exclusive");
+      }
+      serverMode_ = mode;
+   };
+
+   //public: 1-way auth
    iter = args.find("public");
    if (iter != args.end()) {
-      oneWayAuth_ = true;
+      setServerMode(ServerMode::OneWayPublic);
+   }
+
+   //public with 2-way auth
+   iter = args.find("public-withauth");
+   if (iter != args.end()) {
+      setServerMode(ServerMode::TwoWayPublic);
    }
 
    //offline
@@ -788,6 +812,12 @@ void NetworkSettings::processArgs(
    iter = args.find("ephemeral");
    if (iter != args.end()) {
       ephemeralPeers_ = true;
+      setServerMode(ServerMode::TwoWayLocal);
+   }
+
+   //no mode set: local, 1-way auth
+   if (serverMode_ == ServerMode::Undefined) {
+      serverMode_ = ServerMode::OneWayLocal;
    }
 
    if (offline_) {
@@ -948,7 +978,7 @@ void NetworkSettings::reset()
    dbIP_.clear();
 
    ephemeralPeers_ = false;
-   oneWayAuth_ = false;
+   serverMode_ = ServerMode::Undefined;
    offline_ = false;
 }
 

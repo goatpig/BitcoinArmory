@@ -398,17 +398,14 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
             packet.success = True
             passPacket.passphrase = self.newPassphrase
 
-            kdfSec = self.advancedOptionsTab.getKdfSec()
-            if kdfSec <= 0:
-               kdfSec = 2.0
-            kdfMB = int(
-               self.advancedOptionsTab.getKdfBytes()
-               / (1024**2))
-            if kdfMB > 0:
-               passPacket.kdfTargetMB = kdfMB
+            #the KDF targets either the compute time or the memory,
+            #nextFromSetPassphrase checked the picked one
+            if self.advancedOptionsTab.useKdfMemory():
+               passPacket.kdfTargetMB = \
+                  self.advancedOptionsTab.getKdfTargetMB()
             else:
                passPacket.kdfTargetMs = \
-                  int(kdfSec * 1000)
+                  int(self.advancedOptionsTab.getKdfSec() * 1000)
 
             self.newPassphrase = None
          else:
@@ -548,6 +545,14 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
          self.promptId, wrapperFunc)
 
    ####
+   def accept(self):
+      """Done button: only a migration that worked is Accepted."""
+      if self.migrationFailed:
+         super().reject()
+      else:
+         super().accept()
+
+   ####
    def reject(self):
       """Handle dialog rejection (cancel button or close)."""
       if self.migrationComplete:
@@ -592,6 +597,11 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
    ####
    def nextFromSetPassphrase(self):
       """Called when setPassphrasePage is complete."""
+      kdfError = self.advancedOptionsTab.getKdfError()
+      if kdfError is not None:
+         QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+            QtWidgets.QMessageBox.Ok)
+         return
       self.newPassphrase = self.setPassphrasePage.pageFrame.getPassphrase()
       self.verifyPassphrasePage.pageFrame.edtPasswd3.clear()
       self.stack.setCurrentWidget(self.verifyPassphrasePage)

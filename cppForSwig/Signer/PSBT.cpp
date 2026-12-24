@@ -18,6 +18,30 @@ PSBT::DeserError::DeserError(const std::string& err) :
 {}
 
 ////////////////////////////////////////////////////////////////////////////////
+// deser
+std::map<BinaryDataRef, BinaryDataRef> PSBT::getPSBTDataPairs(
+   BinaryRefReader& brr)
+{
+   std::map<BinaryDataRef, BinaryDataRef> result;
+   while (true) {
+      auto keylen = brr.get_var_int();
+      if (keylen == 0) {
+         break;
+      }
+      auto key = brr.get_BinaryDataRef(keylen);
+
+      auto vallen = brr.get_var_int();
+      auto val = brr.get_BinaryDataRef(vallen);
+
+      //BIP174: keys are unique within a map
+      if (!result.emplace(key, val).second) {
+         throw DeserError("duplicate PSBT key");
+      }
+   }
+   return result;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // PSBT
 void PSBT::init(BinaryWriter& bw)
 {

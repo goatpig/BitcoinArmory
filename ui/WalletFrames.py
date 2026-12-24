@@ -458,6 +458,15 @@ class NewWalletFrame(ArmoryFrame):
    def getKdfBytes(self):
       return self.advancedOptionsTab.getKdfBytes()
 
+   def useKdfMemory(self):
+      return self.advancedOptionsTab.useKdfMemory()
+
+   def getKdfTargetMB(self):
+      return self.advancedOptionsTab.getKdfTargetMB()
+
+   def getKdfError(self):
+      return self.advancedOptionsTab.getKdfError()
+
    def getManualEntropy(self):
       return self.useManualEntropy.isChecked()
 
@@ -1088,7 +1097,7 @@ class WalletBackupFrame(ArmoryFrame):
 
       #wipe the passphrase after 20sec
       def cleanPassphrase():
-         self.passhrase = None
+         self.passphrase = None
       TheSignalExecution.callLater(20, cleanPassphrase)
 
    def clickedDoIt(self):

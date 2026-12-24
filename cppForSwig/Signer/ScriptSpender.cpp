@@ -1777,7 +1777,7 @@ std::shared_ptr<ScriptSpender> ScriptSpender::fromPSBT(
 
    uint32_t sigHash = (uint32_t)SIGHASH_ALL;
 
-   auto inputDataPairs = BtcUtils::getPSBTDataPairs(brr);
+   auto inputDataPairs = PSBT::getPSBTDataPairs(brr);
    for (const auto& dataPair : inputDataPairs) {
       const auto& key = dataPair.first;
       const auto& val = dataPair.second;
@@ -1907,6 +1907,8 @@ std::shared_ptr<ScriptSpender> ScriptSpender::fromPSBT(
          outpoint.getTxHash(), outpoint.getTxOutIndex());
    }
 
+   //the sighash commits to the sequence, keep the unsigned tx's
+   spender->setSequence(txin.getSequence());
    spender->setTxMap(txMap);
    auto feed = std::make_shared<ResolverFeed_SpenderResolutionChecks>();
 

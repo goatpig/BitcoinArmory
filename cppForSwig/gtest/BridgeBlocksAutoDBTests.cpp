@@ -504,6 +504,74 @@ TEST_F(BridgeBlocksAutoDBTests, Connect_PortsInUse)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+#ifndef _WIN32
+TEST(AutomationCleanupTests, NodeShutdownAfterDbFailure)
+{
+   //a db that prints its key and dies, and a node that runs until told to
+   //stop, without an RPC: the cleanup can't reach the db but has to get to the
+   //node's turn, and to report the db's error
+   auto tmpDir = std::filesystem::absolute("./automatecleanuptest");
+   FileUtils::removeDirectory(tmpDir);
+   std::filesystem::create_directories(tmpDir / "bin");
+   std::filesystem::create_directories(tmpDir / "home");
+   auto stopPath = tmpDir / "stop";
+
+   NetworkPeers::ClientStore store;
+   NetworkPeers::PeerKey dbKey{
+      store.getOwnPublicKey(), NetworkPeers::PeerType::ServerTwoWay };
+   auto writeScript = [](const std::filesystem::path& path,
+      const std::string& body)
+   {
+      std::ofstream script(path);
+      script << "#!/bin/sh\n" << body;
+      script.close();
+      std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+   };
+   auto fakeNode = tmpDir / "bin" / "bitcoind";
+   writeScript(fakeNode, "while [ ! -e \"" + stopPath.string() +
+      "\" ]; do /bin/sleep 0.1; done\n");
+   writeScript(tmpDir / "bin" / "ArmoryDB",
+      "echo '" + dbKey.toHumanReadable() + "'\n");
+
+   auto own = (tmpDir / "bin" / "test").string();
+   auto datadirArg = "--datadir=" + (tmpDir / "home").string();
+   std::string networkArg{"--regtest"};
+   char* argv[] = { own.data(), datadirArg.data(), networkArg.data() };
+   Config::parseArgs(3, argv, Config::ProcessType::Bridge);
+
+   Bridge::AutomationContext ctx(
+      tmpDir, fakeNode, tmpDir / "db", true, true,
+      BdmInitMode::RESUME, false);
+   EXPECT_TRUE(ctx.run([](Bridge::AutomationStep){}));
+   EXPECT_TRUE(ctx.isSatoshiRunning());
+
+   std::vector<Bridge::AutomationStep> steps;
+   std::string error;
+   try {
+      ctx.cleanup([&steps](Bridge::AutomationStep step) {
+         steps.emplace_back(step);
+      });
+   } catch (const std::exception& e) {
+      error = e.what();
+   }
+   EXPECT_EQ(error, "automatedDb connection failed");
+   const std::vector<Bridge::AutomationStep> expected{
+      Bridge::AutomationStep::ShutdownDb, Bridge::AutomationStep::ShutdownNode };
+   EXPECT_EQ(steps, expected);
+
+   //let the fake node go
+   std::ofstream{stopPath}.close();
+   for (unsigned i=0; i<50 && ctx.isSatoshiRunning(); i++) {
+      std::this_thread::sleep_for(100ms);
+   }
+   EXPECT_FALSE(ctx.isSatoshiRunning());
+
+   Config::reset();
+   FileUtils::removeDirectory(tmpDir);
+}
+#endif
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeBlocksAutoDBTests, DontOverscan)
 {
    /*

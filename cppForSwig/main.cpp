@@ -55,8 +55,9 @@ int main(int argc, char* argv[])
    auto logFilePath = Config::Pathing::logFilePath(LOG_FILE_NAME).string();
    STARTLOGGING(logFilePath, LogLvlInfo);
    if (Config::NetworkSettings::ephemeralPeers()) {
-      if (Config::NetworkSettings::oneWayAuth()) {
-         LOGERR << "--ephemeral and --oneWayAuth are mutually exclusive for db";
+      if (Config::NetworkSettings::serverMode() !=
+         Config::ServerMode::TwoWayLocal) {
+         LOGERR << "--ephemeral only allows for local 2-way server";
          exit(-3);
       }
       //initAuthPeers will setup the ephemeral keys

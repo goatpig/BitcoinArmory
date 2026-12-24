@@ -2211,8 +2211,7 @@ protected:
          "--dbdir=./ldbtestdir",
          "--satoshi-datadir=./blkfiletest",
          "--db-type=DB_BARE",
-         "--thread-count=3",
-         "--public"};
+         "--thread-count=3"};
       args.insert(args.end(), extraArgs_.begin(), extraArgs_.end());
 
       Config::reset();

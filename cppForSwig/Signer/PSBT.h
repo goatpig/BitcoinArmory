@@ -9,9 +9,12 @@
 #pragma once
 
 #include <stdexcept>
+#include <map>
 
 class BinaryData;
+class BinaryDataRef;
 class BinaryWriter;
+class BinaryRefReader;
 
 namespace Armory
 {
@@ -60,6 +63,10 @@ namespace Armory
          public:
             DeserError(const std::string&);
          };
+
+         //deser
+         std::map<BinaryDataRef, BinaryDataRef> getPSBTDataPairs(
+            BinaryRefReader&);
 
          //ser
          void init(BinaryWriter&);

@@ -159,6 +159,11 @@ class DlgUnlockWallet(ArmoryDialog):
       self.btnShift.setParent(None)
       self.btnSpace.setParent(None)
       self.btnDelete.setParent(None)
+
+      #take the old keyboard frame out of the layout, or each reshuffle
+      #leaves one more frame in it
+      self.layoutLower.removeWidget(self.frmKeyboard)
+      self.frmKeyboard.deleteLater()
       del self.btnShift
       del self.btnSpace
       del self.btnDelete

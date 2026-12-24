@@ -223,9 +223,10 @@ void WebSocketServer::initPeerStore(
       };
       LOGINFO << "This is my key: " << myKey.toHumanReadable();
    } else {
-      if (Config::NetworkSettings::oneWayAuth()) {
+      if (Config::NetworkSettings::serverMode() !=
+         Config::ServerMode::TwoWayLocal) {
          throw std::runtime_error(
-            "--public and --ephemeral are mutually exclusive");
+            "--ephemeral only allows for local 2-way server");
       }
 
       //setup server with an ephemeral key store
@@ -405,7 +406,12 @@ void WebSocketServer::webSocketService(int port)
 
    struct lws_context_creation_info info;
    struct lws_vhost *vhost;
-   const char *iface = nullptr;
+   //loopback only, unless the db was started with --public or
+   //--public-withauth
+   const char *iface = "127.0.0.1";
+   if (Config::NetworkSettings::isPublic()) {
+      iface = nullptr;
+   }
    int uid = -1, gid = -1;
    int opts = 0;
 

@@ -160,6 +160,16 @@ namespace Armory
       };
 
       //////////////////////////////////////////////////////////////////////////
+      enum class ServerMode : int
+      {
+         Undefined,
+         OneWayLocal,
+         TwoWayLocal,
+         OneWayPublic,
+         TwoWayPublic
+      };
+
+      ////
       class NetworkSettings
       {
          using RpcPtr = std::shared_ptr<Node::Core::RPC::Iface>;
@@ -182,7 +192,7 @@ namespace Armory
          static std::string dbIP_;
 
          static bool ephemeralPeers_;
-         static bool oneWayAuth_;
+         static ServerMode serverMode_;
 
          static bool offline_;
 
@@ -208,7 +218,20 @@ namespace Armory
          static void setDbPort(uint16_t);
 
          static bool ephemeralPeers(void) { return ephemeralPeers_; }
-         static bool oneWayAuth(void) { return oneWayAuth_; }
+         static ServerMode serverMode(void) { return serverMode_; }
+         static bool oneWayAuth(void)
+         {
+            return serverMode_ == ServerMode::OneWayLocal ||
+               serverMode_ == ServerMode::OneWayPublic;
+         }
+
+         //public modes: the db listens on all interfaces, otherwise on
+         //127.0.0.1
+         static bool isPublic(void)
+         {
+            return serverMode_ == ServerMode::OneWayPublic ||
+               serverMode_ == ServerMode::TwoWayPublic;
+         }
          static bool isOffline(void) { return offline_; }
 
          static BinaryData uiPublicKey(void) { return uiPublicKey_; }
