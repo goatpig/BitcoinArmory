@@ -10165,6 +10165,11 @@ TEST_F(ExtrasTest, Interpreter_IfAndCastToBool)
    EXPECT_FALSE(evaluate(READHEX("0180"), ifElse));
    EXPECT_FALSE(evaluate(READHEX("0180"), READHEX("61")));
    EXPECT_FALSE(evaluate(READHEX("020080"), READHEX("61")));
+
+   //128 isn't: 127 1ADD, and SIZE of a 128 byte push
+   EXPECT_TRUE(evaluate(READHEX("017f"), READHEX("8b")));
+   EXPECT_TRUE(evaluate(
+      READHEX("4c80" + std::string(256, '1')), READHEX("82")));
    EXPECT_TRUE(evaluate(READHEX("020180"), READHEX("61")));
    EXPECT_TRUE(evaluate(READHEX("028000"), READHEX("61")));
 }
