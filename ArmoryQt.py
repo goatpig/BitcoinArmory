@@ -4076,13 +4076,16 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
    #############################################################################
    def getDisplayStringForScript(self, binScript, maxChars=256,
       doBold=0, prefIDOverAddr=False, lblTrunc=12, lastTrunc=12):
-      if binScript not in self.scriptDispStrings:
+      #the same script is shown in different widths, with or without bold
+      key = (binScript, maxChars, doBold,
+         prefIDOverAddr, lblTrunc, lastTrunc)
+      if key not in self.scriptDispStrings:
          dispString = getDisplayStringForScriptImpl(
             binScript, self.wallets,
             self.allLockboxes, maxChars, doBold,
             prefIDOverAddr, lblTrunc, lastTrunc)
-         self.scriptDispStrings[binScript] = dispString
-      return self.scriptDispStrings[binScript]
+         self.scriptDispStrings[key] = dispString
+      return self.scriptDispStrings[key]
 
    #############################################################################
    def updateStatusBarText(self):
