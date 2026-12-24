@@ -768,6 +768,24 @@ def LOGEXCEPT(msg, *a):
       traceback.print_stack()
       raise
 
+def makePrivateFile(path):
+   """
+   Creates the file if needed and leaves it readable by its owner only. Call
+   it before writing. Windows has no such modes: its files get their access
+   from the folder.
+   """
+   if OS_WINDOWS or (os.path.exists(path) and not os.path.isfile(path)):
+      return
+
+   fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+   try:
+      os.fchmod(fd, 0o600)
+   except OSError as e:
+      #not our file, or a file system without modes (USB drives)
+      print(f'Cannot restrict access to {path}: {e}')
+   finally:
+      os.close(fd)
+
 def chopLogFile(filename, size):
    if not os.path.exists(filename):
       print('Log file doesn\'t exist [yet]')
@@ -821,6 +839,7 @@ DateFormat = '%Y-%m-%d %H:%M:%S'
 logging.getLogger('').setLevel(logging.DEBUG)
 fileFormatter  = logging.Formatter('%(asctime)s (%(levelname)s) -- %(message)s', \
                                      datefmt=DateFormat)
+makePrivateFile(ARMORY_LOG_FILE)
 fileHandler = logging.FileHandler(ARMORY_LOG_FILE)
 fileHandler.setLevel(DEFAULT_FILE_LOGTHRESH)
 fileHandler.setFormatter(fileFormatter)

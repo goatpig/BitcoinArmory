@@ -22,7 +22,7 @@ from qtdialogs.qtdefines import (
 )
 from armoryengine.AddressUtils import encodePrivKeyBase58
 from armoryengine.ArmoryUtils import (
-   RightNow, binary_to_hex, getNameForAddrType, hash160,
+   RightNow, binary_to_hex, getNameForAddrType, hash160, makePrivateFile,
    unixTimeToFormatStr, LOGERROR,
 )
 from armoryengine.Settings import TheSettings
@@ -494,6 +494,7 @@ class DlgShowKeyList(ArmoryDialog):
                                  ffilter=[self.tr('Text Files (*.txt)')],
                                  defaultFilename=('keylist_%s_.txt' % wltID))
       if len(fn) > 0:
+         makePrivateFile(fn)
          with open(fn, 'w') as fileobj:
             fileobj.write(str(self.txtBox.toPlainText()))
 

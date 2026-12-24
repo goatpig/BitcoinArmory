@@ -39,7 +39,7 @@ from armoryengine.ArmoryUtils import HMAC256, \
    CLI_OPTIONS, getVersionString, BTCARMORY_VERSION, \
    LOGINFO, LOGWARN, LOGDEBUG, LOGEXCEPT, LOGERROR, INTERNET_STATUS, \
    enum, RightNow, CLI_ARGS, ARMORY_HOME_DIR, DEFAULT, \
-   ARMORY_DB_DIR, coin2str, DEFAULT_DATE_FORMAT, \
+   ARMORY_DB_DIR, coin2str, DEFAULT_DATE_FORMAT, makePrivateFile, \
    unixTimeToFormatStr, binary_to_hex, BTC_HOME_DIR, secondsToHumanTime, \
    LEVELDB_BLKDATA, LEVELDB_HEADERS, LOGPPRINT, hex_to_binary, \
    getRandomHexits_NotSecure, coin2strNZS, bytesToHumanSize, hash256, \
@@ -2905,6 +2905,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
                                   defaultFilename=defaultFN)
 
       if len(str(saveFile)) > 0:
+         makePrivateFile(saveFile)
          fout = open(saveFile, 'wb')
          fout.write(getLastBytesOfFile(ARMORY_LOG_FILE, 256*1024))
          fout.write(getLastBytesOfFile(ARMCPP_LOG_FILE, 256*1024))
