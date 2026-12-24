@@ -1799,13 +1799,13 @@ std::shared_ptr<ZeroConfBatch> ZcActionQueue::initiateZcBatch(
    batch->timeout_ = timeout; //in milliseconds
    batch->errorCallback = cbk;
 
+   //to the matcher first, it's told to clear the batch once that's processed
+   batchQueue_.push_back({batch, true});
+
    ZcActionStruct zac;
    zac.action = ZcAction::NewTx;
    zac.batch = batch;
    newZcQueue_.push_back(std::move(zac));
-
-   auto batchCopy = batch;
-   batchQueue_.push_back(std::move(batchCopy));
    return batch;
 }
 
@@ -1813,37 +1813,19 @@ void ZcActionQueue::processNewZcQueue()
 {
    while (true) {
       ZcActionStruct zcAction;
-      std::map<Types::TxKey, std::shared_ptr<ParsedTx>> zcMap;
       try {
          zcAction = std::move(newZcQueue_.pop_front());
       } catch (const Threading::StopBlockingLoop&) {
          break;
       }
 
-      /*
-      Populate local map with batch's zcMap_ so that we can cleanup the
-      hashes from the request map after parsing.
-      */
-      if (zcAction.batch != nullptr) {
-         /*
-         We can't just grab the hash reference since the object referred to is
-         held by a ParsedTx and that has no guarantee of surviving the parsing
-         function, hence copying the entire map.
-         */
-         zcMap = zcAction.batch->zcMap;
-      }
-
+      auto batch = zcAction.batch;
       newZcFunction_(std::move(zcAction));
-      if (zcMap.empty()) {
-         continue;
-      }
 
-      //cleanup request map
-      std::set<BinaryData> hashSet;
-      for (const auto& zcPair : zcMap) {
-         hashSet.emplace(zcPair.second->getTxHash());
+      //this batch is done, clear its hashes from the matcher map
+      if (batch != nullptr) {
+         batchQueue_.push_back({std::move(batch), false});
       }
-      hashesToClear_.push_back(std::move(hashSet));
    }
 }
 
@@ -1881,15 +1863,26 @@ void ZcActionQueue::getDataToBatchMatcherThread()
          run = false;
       }
 
-      //queue of new batches - non blocking
+      //queue of batches to add and clear, in order - non blocking
       while (true) {
          try {
-            //populate local map with hashes from each batch, do not
-            //overwrite existing entries (older batches should get
-            //precedence over a shared tx hash)
-            auto batch = batchQueue_.pop_front();
-            for (auto& hashPair : batch->hashToKeyMap) {
-               hashToBatchMap.emplace(hashPair.first, batch);
+            auto [batch, isNew] = batchQueue_.pop_front();
+            for (const auto& hashPair : batch->hashToKeyMap) {
+               if (isNew) {
+                  //do not overwrite existing entries (older batches should
+                  //get precedence over a shared tx hash)
+                  auto ins = hashToBatchMap.emplace(hashPair.first, batch);
+                  if (!ins.second && ins.first->second->timeout_ == 0) {
+                     //RPC broadcasts don't wait on the node for the tx
+                     ins.first->second = batch;
+                  }
+                  continue;
+               }
+
+               auto iter = hashToBatchMap.find(hashPair.first);
+               if (iter != hashToBatchMap.end() && iter->second == batch) {
+                  hashToBatchMap.erase(iter);
+               }
             }
          } catch (const Threading::IsEmpty&) {
             break;
@@ -1952,18 +1945,6 @@ void ZcActionQueue::getDataToBatchMatcherThread()
 
             default:
                break;
-         }
-      }
-
-      //queue of hashes to purge from the local map
-      while (true) {
-         try {
-            auto hashSet = hashesToClear_.pop_front();
-            for (const auto& hash : hashSet) {
-               hashToBatchMap.erase(hash);
-            }
-         } catch (const Threading::IsEmpty&) {
-            break;
          }
       }
 
