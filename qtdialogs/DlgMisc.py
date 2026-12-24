@@ -14,7 +14,6 @@ from qtpy import QtCore, QtGui, QtWidgets
 from armoryengine.ArmoryUtils import USE_TESTNET, USE_REGTEST, \
    LOGINFO, LOGEXCEPT, hex_to_binary
 from armoryengine.Transaction import PyTx
-from armoryengine.CppBridge import TheBridge
 
 from qtdialogs.qtdefines import tightSizeStr, STRETCH, GETFONT, \
    STYLE_SUNKEN, makeHorizFrame, QRichLabel, tightSizeNChar, \
@@ -345,8 +344,8 @@ class DlgBroadcastBlindTx(ArmoryDialog):
          '<u>will</u> drop it and it '
          'will never be seen by the Bitcoin network. '
          '</li>'
-         '<li>There will be no feedback as to whether the '
-         'transaction succeeded.  You will have to verify the '
+         '<li>You will be told if your node refuses it, but not whether '
+         'the transaction succeeded.  You will have to verify the '
          'success of this operation via other means. '
          'However, if the transaction sends '
          'funds directly to or from an address in one of your '
@@ -433,10 +432,7 @@ class DlgBroadcastBlindTx(ArmoryDialog):
       if self.pytx is not None:
          self.txList.append(self.pytx)
 
-      rawTxList = []
-      for txObj in self.txList:
-         rawTxList.append(txObj.serialize())
-      TheBridge.service.broadcastTx(rawTxList)
+      self.main.broadcastTransactions(self.txList)
       self.accept()
 
       #TODO: there should be some sort of MsgBox informing of result

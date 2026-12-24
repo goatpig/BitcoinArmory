@@ -2353,21 +2353,25 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          #DlgDispTxInfo(pytx, None, self, self).exec_()
          return
       else:
+         self.broadcastTransactions([pytx])
+
+   #############################################################################
+   def broadcastTransactions(self, pytxList):
+      #through the node's RPC when it is available, P2P otherwise
+      viaRPC = self.nodeStatus is not None and self.nodeStatus.rpc == 'online'
+
+      rawTxList = []
+      for pytx in pytxList:
          rawTxData = pytx.serialize()
          LOGRAWDATA(rawTxData, logging.INFO)
          LOGPPRINT(pytx, logging.INFO)
          newTxHash = binary_to_hex(pytx.getHash())
-         self.broadcasting[newTxHash] = pytx
-
-         #through the node's RPC when it is available, P2P otherwise
-         viaRPC = self.nodeStatus is not None and self.nodeStatus.rpc == 'online'
-         #try:
          LOGINFO('Sending Tx, %s, via %s', newTxHash, 'RPC' if viaRPC else 'P2P')
-         TheBridge.service.broadcastTx([rawTxData], viaRPC=viaRPC)
-         #except:
-         #   QtWidgets.QMessageBox.warning(self, self.tr('Broadcast failed'), self.tr(
-         #         'The broadcast process failed unexpectedly. Report this error to '
-         #         'the development team if this issue occurs repeatedly'), QtWidgets.QMessageBox.Ok)
+
+         #zcBroadcastError looks for the tx here
+         self.broadcasting[newTxHash] = pytx
+         rawTxList.append(rawTxData)
+      TheBridge.service.broadcastTx(rawTxList, viaRPC=viaRPC)
 
    #############################################################################
    def zcBroadcastError(self, txHash, errCode, errMsg):
