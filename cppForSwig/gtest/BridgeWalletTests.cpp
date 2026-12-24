@@ -2458,6 +2458,68 @@ TEST_F(BridgeWalletTests, RequestThatThrows_GetsErrorReply)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, ServiceRequests_NoDb)
+{
+   /*
+   Without a db connection, a broadcast gets a broadcast error that says so,
+   the fee schedule and the node status an error reply.
+   */
+   auto rawTx = READHEX(
+      "01000000011111111111111111111111111111111111111111111111111111111111"
+      "1111110000000000ffffffff01e803000000000000015100000000");
+   auto txHash = BtcUtils::getHash256(rawTx);
+
+   using ServiceRequest = Codec::Bridge::BlockchainServiceRequest::Builder;
+   auto serviceError = [this](
+      const std::function<void(ServiceRequest&)>& setRequest)
+   {
+      uint64_t refId = rand();
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(refId);
+      auto req = toBridge.initService();
+      setRequest(req);
+      EXPECT_NO_THROW(pushRequest(bridge_, serializeCapnp(message)));
+
+      auto resp = waitOnReplyFor(5s);
+      if (resp == nullptr) {
+         ADD_FAILURE() << "no reply";
+         return;
+      }
+      readFromBridge(resp, [refId](
+         Codec::Bridge::FromBridge::Reader fromBridge)
+      {
+         ASSERT_EQ(fromBridge.which(), Codec::Bridge::FromBridge::REPLY);
+         EXPECT_EQ(fromBridge.getReply().getReferenceId(), refId);
+         EXPECT_FALSE(fromBridge.getReply().getSuccess());
+      });
+   };
+   serviceError([](ServiceRequest& req) {
+      req.setGetFeeSchedule("CONSERVATIVE");
+   });
+   serviceError([](ServiceRequest& req) {
+      req.setGetNodeStatus();
+   });
+
+   for (bool viaRpc : {false, true}) {
+      broadcastTx(bridge_, rawTx, viaRpc);
+      auto resp = waitOnReplyFor(5s);
+      ASSERT_NE(resp, nullptr);
+      readFromBridge(resp, [&txHash](
+         Codec::Bridge::FromBridge::Reader fromBridge)
+      {
+         ASSERT_EQ(fromBridge.which(), Codec::Bridge::FromBridge::NOTIFICATION);
+         auto notif = fromBridge.getNotification();
+         ASSERT_EQ(notif.which(), Codec::Bridge::Notification::BROADCAST_ERROR);
+         auto error = notif.getBroadcastError();
+         EXPECT_EQ(error.getCode(), (int)ArmoryErrorCodes::ErrorUnknown);
+         auto hash = error.getTxHash();
+         EXPECT_EQ(BinaryData(hash.begin(), hash.end()), txHash);
+      });
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, GetTxsByHash_OfflinePayload)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from
