@@ -150,6 +150,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.isShuttingDown = False
       self.dropCleanupPending = False
       self.closeAfterDropCleanup = None
+      self.closeCleanupPending = False
       self.ledgerView = None
 
       # SETUP THE WINDOWS DECORATIONS
@@ -4510,6 +4511,23 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             return
          self.closeAfterDropCleanup = completeCloseForReal
 
+      if self.closeCleanupPending:
+         #the cleanup is running already, a second one would reply right away
+         #and have us exit before the first is done. The bridge may never
+         #answer the first though, so let the user out
+         reply = QtWidgets.QMessageBox.question(self,
+            self.tr('Still Shutting Down'), self.tr(
+            'Armory is still shutting down the ArmoryDB and Bitcoin Core '
+            'instances it started. If you quit now, they may keep running.'
+            '<br><br>'
+            'Quit without waiting?'),
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
+         if reply == QtWidgets.QMessageBox.Yes:
+            LOGWARN('closing again, not waiting on the automation cleanup')
+            completeCloseForReal(None)
+         return
+
       self.showShuttingDownMessage()
       try:
          # Save the main window geometry in the settings file
@@ -4533,6 +4551,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             return
 
          automationDlg = DlgAutomations(self, self, False)
+         self.closeCleanupPending = True
          TheBridge.dbSetup.cleanup(
             automationDlg.promptId,
             completeCloseForReal)
