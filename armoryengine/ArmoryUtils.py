@@ -1345,7 +1345,7 @@ def hash160_to_p2pkhash_script(binStr20):
       raise InvalidHashError('Tried to convert non-20-byte str to p2pkh script')
 
    from armoryengine.Script import scriptPushData, getOpCode
-   outScript = ''.join([  getOpCode('OP_DUP'        ), \
+   outScript = b''.join([ getOpCode('OP_DUP'        ), \
                           getOpCode('OP_HASH160'    ), \
                           scriptPushData(binStr20),
                           getOpCode('OP_EQUALVERIFY'), \
@@ -1360,7 +1360,7 @@ def hash160_to_p2sh_script(binStr20):
       raise InvalidHashError('Tried to convert non-20-byte str to p2sh script')
 
    from armoryengine.Script import scriptPushData, getOpCode
-   outScript = ''.join([  getOpCode('OP_HASH160'),
+   outScript = b''.join([ getOpCode('OP_HASH160'),
                           scriptPushData(binStr20),
                           getOpCode('OP_EQUAL')])
    return outScript

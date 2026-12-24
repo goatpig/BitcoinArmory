@@ -1777,8 +1777,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          dispStr = 'Address: %s' % astr
          cid     = 'ADDR:%s' % astr
       else:
-         dispStr = 'Non-standard: P2SH=%s' % astr
-         cid     = 'NS:%s' % astr
+         dispStr = displayInfo['String']
+         cid     = 'NS:%s' % binary_to_hex(binScript)
 
       return dispStr, cid
 
