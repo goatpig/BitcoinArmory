@@ -263,6 +263,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       #processQueuedCppNotifications
       self.queuedCppNotifications = []
       TheBDM.registerCppNotification(cppNotifySignal)
+      TheBridge.bridgeSocket.setBridgeGoneHandler(
+         lambda: TheSignalExecution.executeMethod(self.handleBridgeGone))
       self.progressCallbacks = {}
 
       # We want to determine whether the user just upgraded to a new version
@@ -4580,6 +4582,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             #handleBdvDropped closes once its cleanup is done
             return
 
+         if TheBridge.bridgeSocket.bridgeGone:
+            #nobody to clean up with
+            completeCloseForReal(None)
+            return
+
          automationDlg = DlgAutomations(self, self, False)
          self.closeCleanupPending = True
          TheBridge.dbSetup.cleanup(
@@ -4647,6 +4654,29 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.loadBlockchainIfNecessary()
       self.setDashboardDetails()
       TheBridge.dbSetup.beginDbSession()
+
+   #############################################################################
+   def handleBridgeGone(self):
+      '''
+      The bridge process ended or its socket failed. It holds the wallets and
+      the db connection, there's nothing left to do without it but restart.
+      '''
+      if self.isShuttingDown or self.closeCleanupPending:
+         return
+
+      TheBDM.bdmState = BDM_OFFLINE
+      self.switchNetworkMode(NETWORKMODE.Disconnected)
+      self.setDashboardDetails()
+      QtWidgets.QMessageBox.critical(self,
+         self.tr('Armory Has to Restart'), self.tr(
+         'CppBridge, the part of Armory that handles your wallets, has '
+         'stopped. Whatever was in progress may not be done: check your '
+         'last transaction or change once Armory is back.'
+         '<br><br>'
+         'Please close Armory and start it again. If this keeps happening, '
+         'the end of this file says more:<br>{path}').format(
+            path=html.escape(ARMCPP_LOG_FILE)),
+         QtWidgets.QMessageBox.Ok)
 
    #############################################################################
    def handleBdvDropped(self):

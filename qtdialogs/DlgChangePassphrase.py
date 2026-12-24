@@ -160,6 +160,10 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
          self.newPassphrase = str(self.edtPasswd1.text())
 
       def callback(packet):
+         if self.bridgeSocket.bridgeGone:
+            #the main window says so
+            self.reject()
+            return
          if packet.success == False and disableCrypt:
             QtWidgets.QMessageBox.critical(self, self.tr('Still Encrypted'),
                self.tr('The encryption was not removed, the wallet keeps '
