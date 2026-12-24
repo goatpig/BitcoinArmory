@@ -29,6 +29,7 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
       BridgePrompt.__init__(self)
       self.wallet = wallet
       self.passphrase = None
+      self.newPassphrase = None
 
       layout = QtWidgets.QGridLayout()
 
@@ -152,7 +153,12 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
       if self.wallet.useEncryption:
          self.passphrase = str(self.edtPasswdOrig.text())
 
+      #what was confirmed, the boxes can change while the bridge works
       disableCrypt = self.chkDisableCrypt.isChecked()
+      self.newPassphrase = None
+      if not disableCrypt:
+         self.newPassphrase = str(self.edtPasswd1.text())
+
       def callback(packet):
          if packet.success == False and disableCrypt:
             QtWidgets.QMessageBox.critical(self, self.tr('Still Encrypted'),
@@ -203,13 +209,14 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
 
       elif payload.which() == 'setPassphrase':
          packet = self.getNewPacket()
-         if self.chkDisableCrypt.isChecked():
+         if self.newPassphrase is None:
             packet.success = False
          else:
             self.updateProgress("encrypting wallet")
             packet.success = True
             setPassReply = packet.init('setPassphrase')
-            setPassReply.passphrase = str(self.edtPasswd1.text())
+            setPassReply.passphrase = self.newPassphrase
+            self.newPassphrase = None
 
             if not self.wallet.useEncryption:
                setPassReply.kdfTargetMs = 2000
