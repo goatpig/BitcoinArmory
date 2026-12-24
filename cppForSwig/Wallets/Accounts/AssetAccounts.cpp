@@ -629,7 +629,7 @@ void AssetAccount::setHighestUsedIndex(
    if (entryIter == data_->assets_.end()) {
       throw AccountException("requested index has not been computed");
    }
-   if (data_->lastUsedIndex_ > assetId) {
+   if (data_->lastUsedIndex_ >= assetId) {
       return;
    }
    data_->lastUsedIndex_ = assetId;

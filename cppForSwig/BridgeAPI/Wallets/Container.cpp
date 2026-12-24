@@ -22,6 +22,13 @@
 using namespace Armory;
 using namespace Armory::Bridge;
 
+namespace {
+   //addresses to have past the last one used on chain, for a wallet that is
+   //behind its own history, and how many to add at least when there are less
+   constexpr int MIN_UNUSED_ADDRESSES = 100;
+   constexpr int EXTEND_LOOKUP = 500;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 ////
 //// WalletContainer
@@ -206,22 +213,40 @@ Wallets::AssetKeyType WalletContainer::getHighestUsedIndex() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void WalletContainer::synchronizeAddressChainState()
+bool WalletContainer::synchronizeAddressChainState()
 {
    /***
       This code compares wallet asset chain length and address types vs
       on-chain data and reconciliates them. Crucial when restoring wallets.
+
+      Returns true if addresses were added to a chain that was used close to
+      its end, there can be more past it. They have to be registered.
    ***/
+
+   std::set<Types::ScrAddr> usedAddresses;
+   {
+      //registering this wallet from another thread resets its chain data, the
+      //refresh for that brings us back here
+      ReentrantLock lock(cache_.get());
+      if (chainDataMain_ == nullptr || chainDataZC_ == nullptr) {
+         return false;
+      }
+      for (const auto& amountPair : chainDataMain_->valueMap) {
+         usedAddresses.emplace(amountPair.first);
+      }
+      for (const auto& amountPair : chainDataZC_->valueMap) {
+         usedAddresses.emplace(amountPair.first);
+      }
+   }
 
    std::map<Wallets::AssetAccountId, Wallets::AssetKeyType> topIndexMap;
    std::map<Wallets::AssetId, AddressEntryType> addressesToUpdate;
    auto account = wallet_->getAccountForID(accountId_);
 
    auto parseChainData = [&topIndexMap, &addressesToUpdate, accPtr=account]
-   (const std::map<Types::ScrAddr, Values>& amountMap)
+   (const std::set<Types::ScrAddr>& scrAddrs)
    {
-      for (const auto& amountPair : amountMap) {
-         const auto& scrAddr = amountPair.first;
+      for (const auto& scrAddr : scrAddrs) {
          try {
             const auto& assetPair = accPtr->getAssetIDPairForAddr(scrAddr);
             auto topIdIter = topIndexMap.find(
@@ -250,11 +275,10 @@ void WalletContainer::synchronizeAddressChainState()
       }
    };
 
-   parseChainData(chainDataMain_->valueMap);
-   parseChainData(chainDataZC_->valueMap);
+   parseChainData(usedAddresses);
 
    //compare effective top index with known top index
-   std::shared_ptr<Wallets::IO::WalletIfaceTransaction> dbtx;
+   bool wasExtended = false;
    for (const auto& indexPair : topIndexMap) {
       auto iter = highestUsedIndex_.find(indexPair.first);
       if (iter == highestUsedIndex_.end()) {
@@ -263,9 +287,19 @@ void WalletContainer::synchronizeAddressChainState()
          continue;
       }
       if (indexPair.second > iter->second) {
-         if (dbtx == nullptr) {
-            dbtx = wallet_->beginSubDBTransaction(wallet_->getID(), true);
+         //the wallet didn't know about this address, look further if it's
+         //one of the last
+         auto assetAccPtr = account->getAccountForID(indexPair.first);
+         auto lastIndex = assetAccPtr->getLastComputedIndex();
+         if (indexPair.second > assetAccPtr->getHighestUsedIndex() &&
+            lastIndex - indexPair.second < MIN_UNUSED_ADDRESSES) {
+            account->extendPublicChain(wallet_->getIface(), indexPair.first,
+               std::max(EXTEND_LOOKUP, lastIndex), [](int){});
+            if (assetAccPtr->getLastComputedIndex() > lastIndex) {
+               wasExtended = true;
+            }
          }
+
          Wallets::AssetId assetId{indexPair.first, indexPair.second};
          account->markAssetAsHighestUsed(wallet_->getIface(), assetId);
       }
@@ -275,6 +309,7 @@ void WalletContainer::synchronizeAddressChainState()
    for (const auto& assetPair : addressesToUpdate) {
       wallet_->updateAddressEntryType(assetPair.first, assetPair.second);
    }
+   return wasExtended;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

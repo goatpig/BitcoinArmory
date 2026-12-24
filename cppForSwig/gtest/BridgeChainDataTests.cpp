@@ -7134,6 +7134,114 @@ TEST_F(BridgeChainDataTests, RestoreSynchronize)
    }
 }
 
+TEST_F(BridgeChainDataTests, RestoreSynchronize_Online)
+{
+   /*
+   A wallet restored while online, with a use chain longer than what the
+   restore computes: all of its addresses are found, and the ones that were
+   used aren't handed out again.
+   */
+   auto wltId = createAWallet(bridge_, 50ms, 1000, false);
+   ASSERT_FALSE(wltId.empty());
+   auto backup = getWalletBackup(bridge_, wltId, "pass1",
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A);
+   ASSERT_FALSE(backup.empty());
+   auto accIds = getWalletAccountIds(bridge_, wltId);
+   ASSERT_EQ(accIds.size(), 1);
+   auto accId = *accIds.begin();
+
+   auto waitOn = [](const std::function<bool(
+      Codec::Bridge::FromBridge::Reader)>& check)->void
+   {
+      while (true) {
+         auto result = waitOnReply();
+         kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(result->data.getPtr()),
+            result->data.getSize() / sizeof(capnp::word));
+         capnp::FlatArrayMessageReader reader(words);
+         if (check(reader.getRoot<Codec::Bridge::FromBridge>())) {
+            return;
+         }
+      }
+   };
+
+   //one address close to the end of the restore lookup, one past it, and one
+   //past the first extension
+   std::map<int, std::string> addrs;
+   std::string nextAddr;
+   for (int i = 1; i <= 951; i++) {
+      auto addr = getAddress(bridge_, wltId, accId).addrStr;
+      if (i == 450 || i == 700 || i == 950) {
+         addrs.emplace(i, addr);
+      }
+      nextAddr = addr;
+   }
+   auto wltPath = getWalletData(bridge_, wltId, accId).path;
+
+   loadWallets({walletId_BCDE_});
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+   ASSERT_NO_FATAL_FAILURE(goOnlineAt(5));
+
+   auto signedTx = createAndSignTx(bridge_, walletId_BCDE_, accountId_BCDE_,
+      {}, {
+         { addrs[450], 1 * COIN },
+         { addrs[700], 2 * COIN },
+         { addrs[950], 3 * COIN }
+      }, TestChain::scrAddrC, 2, true, "privPass1");
+   broadcastZc(signedTx, false);
+   DBTestUtils::mineNewBlock(theBDMt_, TestChain::addrA, 1);
+   ASSERT_EQ(waitOnNewBlock(), 6);
+
+   //lose the wallet, restore it
+   {
+      uint64_t refId = rand();
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(refId);
+      toBridge.initWalletManager().setDeleteWallet(wltId);
+      auto rawReq = serializeCapnp(message);
+      pushRequest(bridge_, rawReq);
+      waitOn([refId](Codec::Bridge::FromBridge::Reader fromBridge)->bool
+      {
+         return fromBridge.which() == Codec::Bridge::FromBridge::REPLY &&
+            fromBridge.getReply().getReferenceId() == refId;
+      });
+      //the db is done unregistering it
+      waitOn([](Codec::Bridge::FromBridge::Reader fromBridge)->bool
+      {
+         return fromBridge.which() ==
+            Codec::Bridge::FromBridge::NOTIFICATION;
+      });
+   }
+   ASSERT_FALSE(FileUtils::pathExists(wltPath, 0));
+   restoreWallet(bridge_, backup, wltId,
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+      "pass2", 50ms, 0, false, 500);
+   auto dbId = getWalletData(bridge_, wltId, accId).dbId;
+   ASSERT_TRUE(registerWallet(bridge_, wltId, accId, dbId));
+
+   //the chain is extended twice, with a refresh for each
+   for (unsigned i = 0; i < 2; i++) {
+      waitOn([&dbId](Codec::Bridge::FromBridge::Reader fromBridge)->bool
+      {
+         if (fromBridge.which() !=
+            Codec::Bridge::FromBridge::NOTIFICATION) {
+            return false;
+         }
+         auto notif = fromBridge.getNotification();
+         return notif.which() == Codec::Bridge::Notification::REFRESH &&
+            notif.getRefresh().size() == 1 &&
+            std::string(notif.getRefresh()[0]) == dbId;
+      });
+   }
+
+   auto wltBal = getWalletBalance(bridge_, wltId, accId);
+   ASSERT_EQ(wltBal.size(), 4);
+   EXPECT_EQ(wltBal[0], 6 * COIN);
+   EXPECT_EQ(wltBal[3], 1);
+   EXPECT_EQ(getAddress(bridge_, wltId, accId).addrStr, nextAddr);
+}
+
 TEST_F(BridgeChainDataTests, ZeroConf_SpendNew)
 {
    loadWallets({walletId_BCDE_});

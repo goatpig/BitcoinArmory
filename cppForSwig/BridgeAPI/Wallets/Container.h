@@ -109,7 +109,7 @@ namespace Armory
          const Wallets::WalletId& getWalletId(void) const;
          const Wallets::AddressAccountId& getAccountId(void) const;
 
-         void synchronizeAddressChainState(void);
+         bool synchronizeAddressChainState(void);
          void extendAddressChain(unsigned, const std::function<void(int)>&);
          void extendAddressChainToIndex(unsigned);
          bool hasScrAddr(const Types::ScrAddr&) const;
