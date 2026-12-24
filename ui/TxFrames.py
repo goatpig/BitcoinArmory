@@ -33,7 +33,7 @@ from armoryengine.ArmoryUtils import MAX_COMMENT_LENGTH, getAddrByte, \
    str2coin, CPP_TXOUT_STDSINGLESIG, CPP_TXOUT_P2SH, coin2str, \
    coin2str_approx, coin2strNZS, getNameForAddrType, binary_to_hex, \
    CPP_TXOUT_HAS_ADDRSTR, CPP_TXOUT_MULTISIG, script_to_p2sh_script, \
-   checkAddrStrValid, MIN_FEE_BYTE, HIGH_FEE_NODE_RATIO, HIGH_FEE_FLOOR, \
+   MIN_FEE_BYTE, HIGH_FEE_NODE_RATIO, HIGH_FEE_FLOOR, \
    HIGH_FEE_BYTE, HIGH_FEE_AMOUNT_RATIO
 from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import hash160_to_addrStr, addrTypeInSet, \
@@ -458,6 +458,10 @@ class SendBitcoinsFrame(ArmoryFrame):
       if not TheBDM.getState() == BDM_BLOCKCHAIN_READY:
          self.lblSummaryBal.setText('(available when online)', color='DisableFG')
       if self.main.usermode == USERMODE.Expert:
+         # don't carry the change address over from the previous wallet
+         self.edtChangeAddr.setText('')
+         self.chkRememberChng.setChecked(False)
+
          # Pre-set values based on settings
          chngBehave = wlt.getSetting('ChangeBehavior')
          chngAddr = wlt.getSetting('ChangeAddr')
@@ -473,14 +477,13 @@ class SendBitcoinsFrame(ArmoryFrame):
             self.radioSpecify.setChecked(True)
             self.toggleChngAddr(True)
             try:
-               validChngAddr = checkAddrStrValid(chngAddr)
-            except Exception:
-               # not a base58 address (bech32), or the helper failed
-               validChngAddr = False
-            if validChngAddr:
+               # raises on an invalid address
+               TheBridge.scriptUtils.getScrAddrForAddrStr(chngAddr)
                self.edtChangeAddr.setText(chngAddr)
                self.edtChangeAddr.setCursorPosition(0)
                self.chkRememberChng.setChecked(True)
+            except Exception:
+               LOGERROR(f'invalid change address in the settings: {chngAddr}')
          else:
             # Other option is "NewAddr" but in case there's an error, should run
             # this branch by default
