@@ -64,12 +64,6 @@ namespace {
       using std::runtime_error::runtime_error;
    };
 
-   class OutOfOrderPayload : public std::runtime_error
-   {
-   public:
-      using std::runtime_error::runtime_error;
-   };
-
    struct DecodedRequest
    {
       std::unique_ptr<capnp::MessageReader> reader;
@@ -732,14 +726,13 @@ namespace {
 // BDV_Payload
 BDV_Payload::BDV_Payload(BinaryData packet, BdvPtr bdv,
    Types::BdvId id, const BinaryDataRef& key) :
-   messageId_{readMessageId(packet)}, isFlag_{false},
-   packetData_(std::move(packet)),
+   messageId_{readMessageId(packet)}, packetData_(std::move(packet)),
    bdvPtr_(bdv), bdvID_(id), pubkey_(key)
 {}
 
 BDV_Payload::BDV_Payload(uint32_t msgId, BdvPtr bdv,
    Types::BdvId id, const BinaryDataRef& key) :
-   messageId_{msgId}, isFlag_{true}, bdvPtr_(bdv), bdvID_(id), pubkey_(key)
+   messageId_{msgId}, bdvPtr_(bdv), bdvID_(id), pubkey_(key)
 {}
 
 uint32_t BDV_Payload::getMessageID() const
@@ -750,11 +743,6 @@ uint32_t BDV_Payload::getMessageID() const
 uint64_t BDV_Payload::getBdvID() const
 {
    return bdvID_;
-}
-
-bool BDV_Payload::isFlag() const
-{
-   return isFlag_;
 }
 
 ////
@@ -1316,14 +1304,11 @@ Network::WebSocketMessagePartial BdvClient::preparePayload(
    //ensure we process messages in order
    auto msgIter = messageMap_.begin();
    if (msgIter == messageMap_.end() || msgIter->first != msgId) {
-      if (payload->isFlag()) {
-         //a payload with only a msgId is a flag payload, meant toto wake up
-         //the process queue. The msgId SHOULD match the payload id of the
-         //first entry in the map, otherwise it's an infraction.
-         throw OutOfOrderPayload(std::format(
-            "expected payload {} to be ready, got {} instead",
-            msgId, msgIter == messageMap_.end() ? UINT32_MAX : msgIter->first));
-      }
+      //A payload with only a msgId is a flag, meant to wake up the process
+      //queue. It can be stale: another packet processed ahead of it queues a
+      //second flag for the same message, or puts an earlier message in the
+      //map. The parser thread looks for the next ready message after every
+      //payload, there's nothing to do for this one.
       return {};
    }
 
@@ -1798,12 +1783,6 @@ void Clients::messageParserThread()
          LOGWARN << std::format(
             "dropping client {:x}, request does not decode: {}",
             payloadPtr->getBdvID(), e.what());
-         dropClient = true;
-      } catch (const OutOfOrderPayload& e) {
-         LOGWARN << std::format(
-            "payload ordering snafu ({}), client {:x} will be dropped",
-            e.what(), payloadPtr->getBdvID()
-         );
          dropClient = true;
       } catch (const std::exception& e) {
          //a malformed request should fail on its own, not end this thread
