@@ -152,8 +152,13 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
       if self.wallet.useEncryption:
          self.passphrase = str(self.edtPasswdOrig.text())
 
+      disableCrypt = self.chkDisableCrypt.isChecked()
       def callback(packet):
-         if packet.success == False:
+         if packet.success == False and disableCrypt:
+            QtWidgets.QMessageBox.critical(self, self.tr('Still Encrypted'),
+               self.tr('The encryption was not removed, the wallet keeps '
+               'its passphrase.'), QtWidgets.QMessageBox.Ok)
+         elif packet.success == False:
             QtWidgets.QMessageBox.critical(self, self.tr('Invalid Passphrase'),
                self.tr('Previous passphrase is not correct!  Could not unlock wallet.'),
                QtWidgets.QMessageBox.Ok
