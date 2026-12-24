@@ -18,11 +18,16 @@
 #include <Utils/ArmoryConfig.h>
 #include <Utils/BIP150_151.h>
 #include <Utils/Cryptography.h>
+#include <Utils/FileUtils.h>
 #include "BridgeSocket.h"
 #include "ProtoCommandParser.h"
 #include "AsyncClient.h"
 
 using namespace Armory;
+using namespace std::chrono_literals;
+
+//the GUI tells this one apart, see BRIDGE_EXIT_DIR_IN_USE in CppBridge.py
+#define EXIT_DIR_IN_USE 17
 
 ////////////////////////////////////////////////////////////////////////////////
 int main(int argc, char* argv[])
@@ -81,6 +86,17 @@ int main(int argc, char* argv[])
       "\n - auth mode: " << Config::NetworkSettings::oneWayAuth() <<
       "\n - db port: " << Config::NetworkSettings::dbPort() <<
       "\n - bridge port: " << bridgePort;
+
+   //Two bridges on the same folder can leave a wallet file empty: compacting
+   //replaces the file, the other one still has the old one mapped. The wait
+   //is for the bridge of an Armory that was just closed. This has to come
+   //before any wallet or peers file is opened, and go last.
+   FileUtils::DirLock dirLock{Config::getDataDir(), 5s};
+   if (dirLock.isTaken()) {
+      LOGERR << "another CppBridge is running with this datadir, " <<
+         "shutting down";
+      return EXIT_DIR_IN_USE;
+   }
 
    //setup the bridge & socket
    auto sockPtr = std::make_shared<Bridge::CppBridgeSocket>(

@@ -50,7 +50,7 @@ from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import base58_to_binary, Hash160ToScrAddr, \
    hash160_to_addrStr, addrStr_to_hash160, scrAddr_to_script, LOGRAWDATA
 
-from armoryengine.CppBridge import TheBridge
+from armoryengine.CppBridge import TheBridge, BridgeDirInUseError
 from armoryengine.UserAddressUtils import getScriptForUserStringImpl, \
    getDisplayStringForScriptImpl
 from armoryengine.BDM import TheBDM, \
@@ -4903,7 +4903,31 @@ if True:
 
    # Build bridge args - basic startup only, DB connection via bridge API later
    bridgeArgs = getBridgeArgList()
-   TheBDM.startBridge(bridgeArgs, bridgeReadyHandler)
+   try:
+      TheBDM.startBridge(bridgeArgs, bridgeReadyHandler)
+   except Exception as e:
+      LOGEXCEPT(f'Could not start the bridge: {str(e)}')
+      SPLASH.close()
+      if isinstance(e, BridgeDirInUseError):
+         title = dlg.tr('Armory Is Already Running')
+         errMsg = dlg.tr('Armory is already running with this folder:'
+            '<br><br>%s<br><br>'
+            'Please use the Armory that is open, its window may be minimized '
+            'to the system tray. This one will now close.<br><br>'
+            'If there is no other Armory, the CppBridge process of the last '
+            'one is still running. Wait a moment and try again. If that '
+            'doesn\'t help, end that process or restart your computer.'
+            ) % html.escape(ARMORY_HOME_DIR)
+         if CLI_ARGS:
+            errMsg += dlg.tr(
+               '<br><br>The "bitcoin:" link was not opened.')
+      else:
+         title = dlg.tr('Armory Cannot Start')
+         errMsg = dlg.tr('Armory could not start its CppBridge process:'
+            '<br><br>%s<br><br>See bridgeLog.txt in %s for details.'
+            ) % (html.escape(str(e)), html.escape(ARMORY_HOME_DIR))
+      QtWidgets.QMessageBox.critical(None, title, errMsg)
+      os._exit(1)
 
    # Show setup manager (wallet list will populate when bridge ready)
    if dlg.exec_() != QtWidgets.QDialog.Accepted:
