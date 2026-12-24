@@ -2372,10 +2372,10 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
    #############################################################################
    def zcBroadcastError(self, txHash, errCode, errMsg):
       #ArmoryDB error codes for a broadcast (ArmoryErrors.h)
+      ALREADY_IN_CHAIN = -27
       ALREADY_IN_MEMPOOL = 30001
       TIMED_OUT = 30000
       reasons = {
-         -27: self.tr('already in the chain'),
          -26: self.tr('rejected by the node (failed verification)'),
          -25: self.tr('rejected by the node'),
          18: self.tr('conflicts with a transaction in the mempool'),
@@ -2394,6 +2394,15 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          LOGINFO('Tx %s is already in the mempool' % txHashHex)
          return
 
+      if errCode == ALREADY_IN_CHAIN:
+         LOGINFO('Tx %s is already in the chain' % txHashHex)
+         QtWidgets.QMessageBox.information(self,
+            self.tr('Transaction Already Confirmed'),
+            self.tr('This transaction is already in the chain. There is '
+            'nothing left to do, do not send it again.'),
+            QtWidgets.QMessageBox.Ok)
+         return
+
       errorMsg = errMsg or reasons.get(errCode, self.tr('error code %d') % errCode)
       LOGERROR('Transaction was not accepted by the Satoshi client')
       LOGERROR('Raw transaction:')
@@ -2408,6 +2417,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       blkexplURL_short = BLOCKEXPLORE_URL_TX % searchstr[:20]
 
       if errCode != TIMED_OUT:
+         feeHint = ''
+         if errCode in (-26, 66):
+            feeHint = self.tr('If the transaction did fail, it is likely '
+               'because the fee is too low. Try again with a higher fee. ')
+
          QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
             'The transaction that you just executed failed with '
             'the following error message: <br><br> '
@@ -2424,12 +2438,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             'If it <i>does</i> show up, then you do not need to do anything '
             'else -- it will show up in Armory as soon as it receives one '
             'confirmation. '
-            '<br><br>If the transaction did fail, it is likely because the fee '
-            'is too low. Try again with a higher fee. '
+            '<br><br>%s'
             'If the problem persists, go to "<i>File</i>" -> '
             '"<i>Export Log File</i>" and then attach it to a support '
             'ticket at <a href="%s">%s</a>' % (html.escape(errorMsg), BLOCKEXPLORE_NAME, blkexplURL, \
-            blkexplURL_short, supportURL, supportURL)), QtWidgets.QMessageBox.Ok)
+            blkexplURL_short, feeHint, supportURL, supportURL)), QtWidgets.QMessageBox.Ok)
       else:
          #only P2P broadcasts time out: Armory uses the node's RPC whenever it
          #is available
