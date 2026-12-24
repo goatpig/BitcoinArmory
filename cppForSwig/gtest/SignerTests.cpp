@@ -192,6 +192,55 @@ TEST_F(CoinSelectionTest, SmallUtxos_EstimatedFeeTooLow)
    EXPECT_LE(selection.utxoVec_.size(), 20U);
 }
 
+TEST_F(CoinSelectionTest, FleshOut_UtxoBelowItsCost)
+{
+   //utxos are added to match the number of outputs, only if they pay for
+   //themselves and the result has change
+   const unsigned topHeight = 1000;
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+   auto hash = READHEX("00112233445566778899aabbccddeeff00112233");
+
+   auto select = [&](uint64_t small, uint64_t spend,
+      unsigned recCount, bool sw)
+   {
+      std::vector<UTXO> utxos;
+      for (uint64_t amount : {uint64_t(100000), small}) {
+         UTXO utxo(amount, topHeight - 10, 0, utxos.size(), txHash,
+            sw ? BtcUtils::getP2WPKHOutputScript(hash) :
+            BtcUtils::getP2PKHScript(hash));
+         utxo.txinRedeemSizeBytes = sw ? 41 : 500;
+         utxo.witnessDataSizeBytes = sw ? 108 : 0;
+         utxo.isInputSW = sw;
+         utxos.push_back(utxo);
+      }
+
+      std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recs;
+      for (unsigned i = 0; i < recCount; i++) {
+         recs[i].push_back(std::make_shared<Recipient_P2PKH>(
+            READHEX("1111111111111111111111111111111111111111"),
+            spend / recCount));
+      }
+      CoinSelection::PaymentStruct payStruct(recs, 0, 20.0f, 0);
+      CoinSelection::Selector selector(
+         [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+         {}, 100000 + small, topHeight);
+      return selector.getUtxoSelectionForRecipients(payStruct, utxos);
+   };
+
+   //the change could pay for the small utxo, it's still a loss
+   EXPECT_EQ(select(600, 50000, 1, false).utxoVec_.size(), 1U);
+
+   //no change either way, the second utxo would go to the fee
+   EXPECT_EQ(select(15000, 86000, 2, false).utxoVec_.size(), 1U);
+
+   //worth 1 satoshi over its cost, less than the bytes that aren't counted:
+   //the first utxo pays for all of these on its own
+   for (uint64_t spend = 96400; spend <= 97020; spend += 2) {
+      ASSERT_NO_THROW(select(1361, spend, 2, true)) << spend;
+   }
+}
+
 TEST_F(CoinSelectionTest, PreferConfirmedUtxos)
 {
    const unsigned topHeight = 1000;

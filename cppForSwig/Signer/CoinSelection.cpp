@@ -522,15 +522,30 @@ void Selector::fleshOutSelection(
 
    //do not let fee climb by more than 20%, but with at least 1 added input
    uint64_t extra_fee = 0;
+   auto fleshed = utxoSelect;
    for (const auto& feeValScore : feeValSet) {
+      if (feeValScore.utxo_->getAmount() <= feeValScore.fee_) {
+         //costs more than it's worth
+         continue;
+      }
+
       auto diffPct = float(extra_fee) / float(utxoSelect.fee_);
       if (diffPct >= 0.20f) {
          break;
       }
-      utxoSelect.utxoVec_.push_back(*feeValScore.utxo_);
+      fleshed.utxoVec_.push_back(*feeValScore.utxo_);
       extra_fee += utxoSelect.fee_;
    }
-   utxoSelect.computeSizeAndFee(payStruct);
+
+   //without change, what the added utxos are worth would go to the fee
+   try {
+      fleshed.computeSizeAndFee(payStruct);
+   } catch (const CoinSelectionException&) {
+      return;
+   }
+   if (fleshed.value_ > payStruct.spendVal() + fleshed.fee_) {
+      utxoSelect = std::move(fleshed);
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
