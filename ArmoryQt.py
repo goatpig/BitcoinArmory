@@ -4903,7 +4903,17 @@ if True:
 
    # Build bridge args - basic startup only, DB connection via bridge API later
    bridgeArgs = getBridgeArgList()
-   TheBDM.startBridge(bridgeArgs, bridgeReadyHandler)
+   try:
+      TheBDM.startBridge(bridgeArgs, bridgeReadyHandler)
+   except Exception as e:
+      LOGEXCEPT(f'Could not start the bridge: {str(e)}')
+      SPLASH.close()
+      title = dlg.tr('Armory Cannot Start')
+      errMsg = dlg.tr('Armory could not start its CppBridge process:'
+         '<br><br>%s<br><br>See bridgeLog.txt in %s for details.'
+         ) % (html.escape(str(e)), html.escape(ARMORY_HOME_DIR))
+      QtWidgets.QMessageBox.critical(None, title, errMsg)
+      os._exit(1)
 
    # Show setup manager (wallet list will populate when bridge ready)
    if dlg.exec_() != QtWidgets.QDialog.Accepted:

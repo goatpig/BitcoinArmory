@@ -19,7 +19,8 @@ import threading
 import base64
 import subprocess
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, \
+   wait as waitOnFutures
 
 from armoryengine.ArmoryUtils import PassphraseError
 from armoryengine.BIP15x import \
@@ -154,6 +155,7 @@ class BridgeSocket(object):
       self.run = True
       self.rwLock = threading.Lock()
 
+      self.setupListenSocket()
       self.executor = ThreadPoolExecutor(max_workers=2)
       listenFut = self.executor.submit(self.listenOnBridge)
 
@@ -162,7 +164,18 @@ class BridgeSocket(object):
       os.environ['BRIDGE_PORT'] = str(self.port)
       self.processFut = self.executor.submit(self.spawnBridge, stringArgs)
 
-      #block until listen socket receives bridge connection
+      #block until listen socket receives bridge connection, or the bridge
+      #exits without making one
+      waitOnFutures([listenFut, self.processFut], return_when=FIRST_COMPLETED)
+      if not listenFut.done():
+         self.run = False
+         #nobody will connect anymore, do it ourselves to end the listen thread
+         socket.create_connection(("127.0.0.1", self.port)).close()
+         listenFut.result().close()
+         self.listenSocket.close()
+
+         exitCode = self.processFut.result()
+         raise BridgeError(f"CppBridge exited at startup, code: {exitCode}")
       self.clientSocket = listenFut.result()
 
       #start socket read thread
@@ -184,18 +197,20 @@ class BridgeSocket(object):
 
    #############################################################################
    ## bridge management
-   def listenOnBridge(self):
+   def setupListenSocket(self):
       self.listenSocket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
       self.listenSocket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR, 1)
       self.listenSocket.bind(("127.0.0.1", self.port))
       self.listenSocket.listen()
 
+   ####
+   def listenOnBridge(self):
       clientSocket, clientIP = self.listenSocket.accept()
       return clientSocket
 
    ####
    def spawnBridge(self, args: list):
-      subprocess.run([findCppBridgeBinary(), *args])
+      return subprocess.run([findCppBridgeBinary(), *args]).returncode
 
    #############################################################################
    ## socket write
