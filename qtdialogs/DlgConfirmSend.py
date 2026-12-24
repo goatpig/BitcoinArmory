@@ -80,8 +80,8 @@ class DlgConfirmSend(ArmoryDialog):
       # not presume to know which pair is change. It's a weird corner case so
       # it's best to leave it alone.
       # 0 return is an exact change tx, no need to deal with it so this
-      # chunk of code that removes change only cares about 1 and 2 return pairs.
-      # if 1 remove it, if 2 remove the one with a higher index.
+      # chunk of code that removes change only cares about 1 return pair. With
+      # 2 and no send pairs, nothing tells the payment from the change.
       # Exception: IF no send pairs, it's a tx for max to a single internal address
 
       if len(sendPairs)==1 and len(returnPairs)==0:
@@ -103,11 +103,6 @@ class DlgConfirmSend(ArmoryDialog):
          doExcludeChange = True
          doShowAllMsg    = False
          doShowLeaveWlt  = False
-      elif len(sendPairs)==0 and len(returnPairs)==2:
-         # Send-to-self within wallet, with change, no external recips
-         doExcludeChange = True
-         doShowAllMsg    = False
-         doShowLeaveWlt  = True
       else:
          # Everything else just show everything
          doExcludeChange = False
@@ -115,8 +110,11 @@ class DlgConfirmSend(ArmoryDialog):
          doShowLeaveWlt  = True
 
 
+      changePairs = []
       if doExcludeChange:
+         allReturnPairs = returnPairs
          returnPairs = excludeChange(returnPairs, wlt)
+         changePairs = [x for x in allReturnPairs if x not in returnPairs]
 
 
       # returnPairs now includes only the outputs to be displayed
@@ -194,6 +192,17 @@ class DlgConfirmSend(ArmoryDialog):
 
       recipLbls[-1].setFont(GETFONT('Fixed'))
 
+      # What the list above leaves out: the change and where it goes
+      for script,val in changePairs:
+         recipLbls.append(QtWidgets.QLabel(
+            self.tr(' Back to this wallet: ').ljust(addrColWidth) +
+            coin2str(val, rJust=True, maxZeros=4)))
+         recipLbls[-1].setFont(GETFONT('Fixed'))
+         addrStr = self.main.getDisplayStringForScript(script)['AddrStr']
+         if addrStr:
+            recipLbls.append(QtWidgets.QLabel('   ' + addrStr))
+            recipLbls[-1].setFont(GETFONT('Fixed'))
+
       if sendNow:
          self.btnAccept = QtWidgets.QPushButton(self.tr('Send'))
          lblLastConfirm = QtWidgets.QLabel(self.tr('Are you sure you want to execute this transaction?'))
@@ -207,6 +216,12 @@ class DlgConfirmSend(ArmoryDialog):
       buttonBox = QtWidgets.QDialogButtonBox()
       buttonBox.addButton(self.btnAccept, QtWidgets.QDialogButtonBox.AcceptRole)
       buttonBox.addButton(self.btnCancel, QtWidgets.QDialogButtonBox.RejectRole)
+
+      if sendNow:
+         # Enter shouldn't send. The focus moves as well, once the dialog has
+         # its layout: a button that has it takes over as the default.
+         self.btnAccept.setAutoDefault(False)
+         self.btnCancel.setDefault(True)
 
       isSigned = pytxOrUstx.verifySigsAllInputs()
       frmBtnSelect = buttonBox
@@ -226,5 +241,7 @@ class DlgConfirmSend(ArmoryDialog):
       layout.addWidget(frmAll)
 
       self.setLayout(layout)
+      if sendNow:
+         self.btnCancel.setFocus()
       self.setMinimumWidth(350)
       self.setWindowTitle(self.tr('Confirm Transaction'))
