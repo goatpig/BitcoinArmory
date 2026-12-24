@@ -920,8 +920,12 @@ class SendBitcoinsFrame(ArmoryFrame):
       self.changeScript = ''
       self.selectedBehavior = ''
       if totalChange > 0:
-         script,behavior = self.determineChangeScript(
+         changeInfo = self.determineChangeScript(
             utxoSelect, scriptValPairs, peek)
+         if changeInfo is None:
+            # the user has been told already
+            return False
+         script,behavior = changeInfo
          self.changeScript = script
          self.selectedBehavior = behavior
          scriptValPairs.append([self.changeScript, totalChange])
