@@ -288,7 +288,8 @@ def getDisplayStringForScriptImpl(binScript, wltMap, lboxList, maxChars=256,
       if len(binScript) > 77:
          msgPos = 3
       msgStr = binScript[msgPos:]
-      dispStr = 'Msg (%d bytes): %s' % (len(binScript) - msgPos, msgStr)
+      dispStr = truncateStr(
+         'Msg (%d bytes): %s' % (len(binScript) - msgPos, msgStr), maxChars)
    else:
       addrStr = script_to_addrStr(script_to_p2sh_script(binScript))
       dispStr = 'Non-Standard: %s' % addrStr

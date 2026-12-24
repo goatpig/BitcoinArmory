@@ -168,8 +168,12 @@ class DlgConfirmSend(ArmoryDialog):
          if [script,val] in returnPairs:
             dispStr = '*'+dispStr[1:]
 
-         recipLbls.append(QtWidgets.QLabel(dispStr + coinStr))
-         recipLbls[-1].setFont(ffixBold)
+         # plain text: the message of an OP_RETURN output can be anything
+         lblRecip = QtWidgets.QLabel()
+         lblRecip.setTextFormat(QtCore.Qt.PlainText)
+         lblRecip.setText(dispStr + coinStr)
+         lblRecip.setFont(ffixBold)
+         recipLbls.append(lblRecip)
 
 
       if fee > 0:
