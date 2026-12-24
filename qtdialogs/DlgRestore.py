@@ -376,8 +376,11 @@ class DlgRestoreSingle(ArmoryDialog, BridgePrompt):
          self.reject()
 
       elif which == "decryptError":
-         #TODO: notify of invalid SP pass
          LOGWARN("backup restore decrypt error")
+         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Data'), self.tr(
+            'The SecurePrint code isn\'t valid. '
+            'Please check it and try again.'),
+            QtWidgets.QMessageBox.Ok)
          self.reject()
 
       elif which == "typeError":
