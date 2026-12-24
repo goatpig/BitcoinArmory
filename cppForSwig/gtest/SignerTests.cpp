@@ -241,6 +241,56 @@ TEST_F(CoinSelectionTest, FleshOut_UtxoBelowItsCost)
    }
 }
 
+TEST_F(CoinSelectionTest, NoDustChange)
+{
+   //nodes refuse a tx with change under 546, it goes to the fee instead
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+   UTXO utxo(100000, topHeight - 10, 0, 0, txHash, script);
+   utxo.txinRedeemSizeBytes = 148;
+   std::vector<UTXO> utxos{utxo};
+
+   for (unsigned flags : {0, ADJUST_FEE}) {
+      //flat fee, then rates
+      for (float rate : {0.0f, 1.0f, 1.5f, 2.0f, 5.0f, 20.0f}) {
+         uint64_t flatFee = rate == 0.0f ? 1000 : 0;
+         unsigned withChange = 0, without = 0;
+         for (uint64_t left = 0; left < 12000; left += 2) {
+            uint64_t spend = 100000 - left;
+            std::map<unsigned, std::vector<
+               std::shared_ptr<ScriptRecipient>>> recs;
+            recs[0].push_back(std::make_shared<Recipient_P2PKH>(
+               READHEX("1111111111111111111111111111111111111111"), spend));
+            CoinSelection::PaymentStruct payStruct(recs, flatFee, rate, flags);
+            auto utxosCopy = utxos;
+            CoinSelection::UtxoSelection selection(utxosCopy);
+            try {
+               selection.computeSizeAndFee(payStruct);
+            } catch (const CoinSelection::CoinSelectionException&) {
+               continue;
+            }
+
+            ASSERT_GE(selection.value_, spend + selection.fee_);
+            auto change = selection.value_ - spend - selection.fee_;
+            if (change != 0) {
+               ++withChange;
+               ASSERT_GE(change, 546U) << rate << " " << left;
+            } else {
+               ++without;
+            }
+            if (flatFee != 0) {
+               ASSERT_LT(selection.fee_, flatFee + 546);
+            }
+         }
+         EXPECT_GT(withChange, 0U) << rate;
+         EXPECT_GT(without, 0U) << rate;
+      }
+   }
+}
+
 TEST_F(CoinSelectionTest, PreferConfirmedUtxos)
 {
    const unsigned topHeight = 1000;

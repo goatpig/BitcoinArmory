@@ -1082,10 +1082,14 @@ void UtxoSelection::computeSizeAndFee(const PaymentStruct& payStruct)
    uint64_t targetVal = payStruct.spendVal() + fee_;
 
    uint64_t changeVal = value_ - targetVal;
-   if (changeVal < fee_ && !forcedFee) {
+
+   //the change output has a cost too, unless the fee is set
+   uint64_t changeCost = forcedFee ? 0 : uint64_t(35 * fee_byte_);
+   bool dustChange = changeVal < MIN_CHANGE_VALUE + changeCost;
+   if (dustChange || (changeVal < fee_ && !forcedFee)) {
       //figure out the fee cost of spending this tiny changeVal
       auto spendChangeValTxFee = uint64_t(fee_byte_ * 225.0f);
-      if (changeVal < spendChangeValTxFee * 2) {
+      if (dustChange || changeVal < spendChangeValTxFee * 2) {
          compiled_fee += changeVal;
          changeVal = 0;
 
@@ -1135,7 +1139,8 @@ void UtxoSelection::computeSizeAndFee(const PaymentStruct& payStruct)
 
          unsigned stripped_val = changeVal - value_off;
          auto bumpPct = float(stripped_val) / float(compiled_fee);
-         if (bumpPct > 0.10f) {
+         bool roundsToDust = value_off != 0 && value_off < MIN_CHANGE_VALUE;
+         if (bumpPct > 0.10f || roundsToDust) {
             continue;
          }
          bumpPct_ = bumpPct;
