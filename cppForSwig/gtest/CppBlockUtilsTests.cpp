@@ -423,7 +423,7 @@ TEST_F(BlockDir, HeadersFirstReorg)
    auto blockchain = BDMt->bdm()->blockchain();
    auto top = blockchain->top();
    ASSERT_EQ(top->getBlockHeight(), 1);
-   ASSERT_EQ(top->getThisHash(), TestChain::blkHash1);
+   ASSERT_EQ(top->thisHash, TestChain::blkHash1);
 
    //3 and 4A should be invalid
    {
@@ -432,11 +432,11 @@ TEST_F(BlockDir, HeadersFirstReorg)
       auto blockIdIter = invalidBlockIds.begin();
 
       auto header4A = blockchain->getHeaderById(*blockIdIter++);
-      EXPECT_EQ(header4A->getThisHash(), TestChain::blkHash4A);
+      EXPECT_EQ(header4A->thisHash, TestChain::blkHash4A);
       EXPECT_FALSE(header4A->isMainBranch());
 
       auto header3 = blockchain->getHeaderById(*blockIdIter);
-      EXPECT_EQ(header3->getThisHash(), TestChain::blkHash3);
+      EXPECT_EQ(header3->thisHash, TestChain::blkHash3);
       EXPECT_FALSE(header3->isMainBranch());
    }
 
@@ -446,7 +446,7 @@ TEST_F(BlockDir, HeadersFirstReorg)
    DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
    top = blockchain->top();
    ASSERT_EQ(top->getBlockHeight(), 4);
-   ASSERT_EQ(top->getThisHash(), TestChain::blkHash4A);
+   ASSERT_EQ(top->thisHash, TestChain::blkHash4A);
 
    //5 should be invalid
    {
@@ -455,7 +455,7 @@ TEST_F(BlockDir, HeadersFirstReorg)
       auto blockIdIter = invalidBlockIds.begin();
 
       auto header5 = blockchain->getHeaderById(*blockIdIter);
-      EXPECT_EQ(header5->getThisHash(), TestChain::blkHash5);
+      EXPECT_EQ(header5->thisHash, TestChain::blkHash5);
       EXPECT_FALSE(header5->isMainBranch());
    }
 
@@ -464,7 +464,7 @@ TEST_F(BlockDir, HeadersFirstReorg)
    DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
    top = blockchain->top();
    ASSERT_EQ(top->getBlockHeight(), 5);
-   ASSERT_EQ(top->getThisHash(), TestChain::blkHash5);
+   ASSERT_EQ(top->thisHash, TestChain::blkHash5);
 
    //4A should be invalid
    {
@@ -473,7 +473,7 @@ TEST_F(BlockDir, HeadersFirstReorg)
       auto blockIdIter = invalidBlockIds.begin();
 
       auto header4A = blockchain->getHeaderById(*blockIdIter);
-      EXPECT_EQ(header4A->getThisHash(), TestChain::blkHash4A);
+      EXPECT_EQ(header4A->thisHash, TestChain::blkHash4A);
       EXPECT_FALSE(header4A->isMainBranch());
    }
 
@@ -487,7 +487,7 @@ TEST_F(BlockDir, HeadersFirstReorg)
    DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
    top = blockchain->top();
    ASSERT_EQ(top->getBlockHeight(), 5);
-   ASSERT_EQ(top->getThisHash(), TestChain::blkHash5A);
+   ASSERT_EQ(top->thisHash, TestChain::blkHash5A);
 
    //4 and 5 should be invalid
    {
@@ -496,11 +496,11 @@ TEST_F(BlockDir, HeadersFirstReorg)
       auto blockIdIter = invalidBlockIds.begin();
 
       auto header5 = blockchain->getHeaderById(*blockIdIter++);
-      EXPECT_EQ(header5->getThisHash(), TestChain::blkHash5);
+      EXPECT_EQ(header5->thisHash, TestChain::blkHash5);
       EXPECT_FALSE(header5->isMainBranch());
 
       auto header4 = blockchain->getHeaderById(*blockIdIter);
-      EXPECT_EQ(header4->getThisHash(), TestChain::blkHash4);
+      EXPECT_EQ(header4->thisHash, TestChain::blkHash4);
       EXPECT_FALSE(header4->isMainBranch());
    }
 
@@ -514,8 +514,8 @@ TEST_F(BlockDir, HeadersFirstReorg)
    DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
    top = blockchain->top();
    ASSERT_EQ(top->getBlockHeight(), 6);
-   ASSERT_EQ(top->getPrevHash(), TestChain::blkHash5A);
-   auto blkHash6A = top->getThisHash();
+   ASSERT_EQ(top->prevHash, TestChain::blkHash5A);
+   auto blkHash6A = top->thisHash;
 
    //4 and 5 should still be invalid
    {
@@ -524,11 +524,11 @@ TEST_F(BlockDir, HeadersFirstReorg)
       auto blockIdIter = invalidBlockIds.begin();
 
       auto header5 = blockchain->getHeaderById(*blockIdIter++);
-      EXPECT_EQ(header5->getThisHash(), TestChain::blkHash5);
+      EXPECT_EQ(header5->thisHash, TestChain::blkHash5);
       EXPECT_FALSE(header5->isMainBranch());
 
       auto header4 = blockchain->getHeaderById(*blockIdIter);
-      EXPECT_EQ(header4->getThisHash(), TestChain::blkHash4);
+      EXPECT_EQ(header4->thisHash, TestChain::blkHash4);
       EXPECT_FALSE(header4->isMainBranch());
    }
 
@@ -544,8 +544,8 @@ TEST_F(BlockDir, HeadersFirstReorg)
    DBTestUtils::waitOnNewBlockSignal(clients, bdvID);
    top = blockchain->top();
    ASSERT_EQ(top->getBlockHeight(), 6);
-   ASSERT_NE(top->getThisHash(), blkHash6A);
-   ASSERT_EQ(top->getPrevHash(), TestChain::blkHash5);
+   ASSERT_NE(top->thisHash, blkHash6A);
+   ASSERT_EQ(top->prevHash, TestChain::blkHash5);
 
    //4A, 5A and 6A should be invalid
    {
@@ -554,15 +554,15 @@ TEST_F(BlockDir, HeadersFirstReorg)
       auto blockIdIter = invalidBlockIds.begin();
 
       auto header4A = blockchain->getHeaderById(*blockIdIter++);
-      EXPECT_EQ(header4A->getThisHash(), TestChain::blkHash4A);
+      EXPECT_EQ(header4A->thisHash, TestChain::blkHash4A);
       EXPECT_FALSE(header4A->isMainBranch());
 
       auto header5A = blockchain->getHeaderById(*blockIdIter++);
-      EXPECT_EQ(header5A->getThisHash(), TestChain::blkHash5A);
+      EXPECT_EQ(header5A->thisHash, TestChain::blkHash5A);
       EXPECT_FALSE(header5A->isMainBranch());
 
       auto header6A = blockchain->getHeaderById(*blockIdIter);
-      EXPECT_EQ(header6A->getThisHash(), blkHash6A);
+      EXPECT_EQ(header6A->thisHash, blkHash6A);
       EXPECT_FALSE(header6A->isMainBranch());
    }
 
@@ -1579,7 +1579,7 @@ TEST_F(BlockUtilsBare, Load5Blocks_RescanOps)
 
    auto checkBalance = [](std::shared_ptr<BlockDataManager> bdm)
    {
-      EXPECT_EQ(bdm->blockchain()->top()->getThisHash(), TestChain::blkHash5);
+      EXPECT_EQ(bdm->blockchain()->top()->thisHash, TestChain::blkHash5);
 
       auto getBal = [bdm](const BinaryData& scrAddr)->uint64_t
       { return DBTestUtils::getScrAddrBalance(scrAddr, bdm); };
@@ -1689,7 +1689,7 @@ TEST_F(BlockUtilsBare, Load5Blocks_RescanEmptyDB)
 
    auto checkBalance = [](std::shared_ptr<BlockDataManager> bdm)
    {
-      EXPECT_EQ(bdm->blockchain()->top()->getThisHash(), TestChain::blkHash5);
+      EXPECT_EQ(bdm->blockchain()->top()->thisHash, TestChain::blkHash5);
 
       auto getBal = [bdm](const BinaryData& scrAddr)->uint64_t
       { return DBTestUtils::getScrAddrBalance(scrAddr, bdm); };
@@ -1756,7 +1756,7 @@ TEST_F(BlockUtilsBare, Load5Blocks_RebuildEmptyDB)
 
    auto checkBalance = [](std::shared_ptr<BlockDataManager> bdm)
    {
-      EXPECT_EQ(bdm->blockchain()->top()->getThisHash(), TestChain::blkHash5);
+      EXPECT_EQ(bdm->blockchain()->top()->thisHash, TestChain::blkHash5);
 
       auto getBal = [bdm](const BinaryData& scrAddr)->uint64_t
       { return DBTestUtils::getScrAddrBalance(scrAddr, bdm); };
@@ -2108,8 +2108,7 @@ TEST_F(BlockUtilsBare, DISABLED_PPrintTestChain)
       { TestChain::lb1ScrAddr, "lb1" },
       { TestChain::lb1ScrAddrP2SH, "lb1P2SH" },
       { TestChain::lb2ScrAddr, "lb2" },
-      { TestChain::lb2ScrAddrP2SH, "lb2P2SH" },
-
+      { TestChain::lb2ScrAddrP2SH, "lb2P2SH" }
    };
 
    struct IdAndAmounts
@@ -2120,20 +2119,21 @@ TEST_F(BlockUtilsBare, DISABLED_PPrintTestChain)
    std::map<Types::TxHash, IdAndAmounts> knownTxHashes;
    for (const auto& blockId : blockIds) {
       auto headerPtr = blockchain->getHeaderByHeight(blockId.first);
-      StoredHeader block;
-      ASSERT_TRUE(bd->getStoredHeader(block, headerPtr, true));
+      auto block = bd->getStoredHeader(headerPtr, true);
+      ASSERT_TRUE(block.isValid());
+      block.pprintFullBlock(3);
 
+      /*
       //header
-      auto header = block.getBlockHeaderCopy();
       std::string hgtx = std::to_string(blockId.first) + "|" + std::to_string(blockId.second);
-      std::cout << "Block #" << hgtx << ", " << header.getThisHash().toHexStr() << std::endl;
-      std::cout << "   Prev: " << header.getPrevHash().toHexStr() << std::endl;
-      std::cout << "   Txs: " << header.getNumTx() << std::endl;
-      std::cout << "   Timestamp: " << header.getTimestamp() << std::endl << std::endl;
+      std::cout << "Block #" << hgtx << ", " << headerPtr->thisHash.toHexStr() << std::endl;
+      std::cout << "   Prev: " << headerPtr->prevHash.toHexStr() << std::endl;
+      std::cout << "   Txs: " << headerPtr->getNumTx() << std::endl;
+      std::cout << "   Timestamp: " << headerPtr->timestamp << std::endl << std::endl;
 
       //transactions
       for (unsigned y = 0; y < block.getNumTx(); y++) {
-         auto tx = block.getTxCopy(y);
+         const auto& tx = block.getTx(y);
          std::string txId = hgtx + ":" + std::to_string(y);
          std::cout << "   * Tx [" << txId << "], " <<
             tx.getThisHash().toHexStr() << std::endl;
@@ -2192,6 +2192,7 @@ TEST_F(BlockUtilsBare, DISABLED_PPrintTestChain)
          knownTxHashes.emplace(tx.getThisHash(),
             IdAndAmounts{txId, txAmounts});
       }
+      */
 
       std::cout << std::endl;
    }
@@ -2360,9 +2361,7 @@ TEST_F(BlockUtilsBareWithZC, ReloadMempool_ChainedZcIdAbove255)
    */
    auto persistZc = [this](const BinaryData& rawTx, Types::ZcId id)
    {
-      StoredTx stx;
-      stx.createFromTx(Tx{rawTx}, true, true);
-      iface_->putStoredZC(stx, Types::constructZCKey(id));
+      iface_->storeZeroConfTx(Types::constructZCKey(id), Tx{rawTx});
    };
    persistZc(rawParent, 255);
    persistZc(rawChild, 256);
@@ -2631,9 +2630,7 @@ TEST_F(BlockUtilsBareWithZC, ReloadMempool_ZcIdAbove255)
    */
    auto persistZc = [this](const BinaryData& rawTx, Types::ZcId id)
    {
-      StoredTx stx;
-      stx.createFromTx(Tx{rawTx}, true, true);
-      iface_->putStoredZC(stx, Types::constructZCKey(id));
+      iface_->storeZeroConfTx(Types::constructZCKey(id), Tx{rawTx});
    };
    persistZc(rawZc1, 255);
    persistZc(rawZc2, 256);
@@ -2685,9 +2682,12 @@ TEST_F(BlockUtilsBareWithZC, ReloadMempool_ZcIdAbove255)
       auto key3 = bdm->zeroConfCont()->getSnapshot()->getKeyForHash(hash3);
       bool inDb = false;
       for (unsigned i = 0; i < 500 && !inDb; i++) {
-         StoredTx stx;
-         inDb = iface_->getStoredZC(stx, key3) &&
-            stx.getSerializedTx() == rawZc3;
+         try {
+            auto dbzc = iface_->getZeroConfTx(key3);
+            inDb = dbzc.serialize() == rawZc3;
+         } catch (const std::out_of_range&) {
+            //zc isn't in db yet
+         }
          if (!inDb) {
             std::this_thread::sleep_for(10ms);
          }
@@ -4498,7 +4498,7 @@ TEST_F(BlockUtilsFull, DoubleReorg_SpendTxMinedOnBothBranches)
       auto solution = bdm->blockchainData()->resolveTxHintCollision(collision);
       auto header = bdm->blockchain()->getHeaderById(
          Types::getBlockIDFromTxKey(solution.txKey));
-      EXPECT_EQ(header->getThisHash(), TestChain::blkHash5A);
+      EXPECT_EQ(header->thisHash, TestChain::blkHash5A);
    }
 }
 
@@ -4717,7 +4717,7 @@ TEST_F(BlockUtilsFull, Load5Blocks_RescanOps)
 
    auto checkBalance = [](std::shared_ptr<BlockDataManager> bdm)
    {
-      EXPECT_EQ(bdm->blockchain()->top()->getThisHash(), TestChain::blkHash5);
+      EXPECT_EQ(bdm->blockchain()->top()->thisHash, TestChain::blkHash5);
 
       auto getBal = [bdm](const BinaryData& scrAddr)->uint64_t
       { return DBTestUtils::getScrAddrBalance(scrAddr, bdm); };

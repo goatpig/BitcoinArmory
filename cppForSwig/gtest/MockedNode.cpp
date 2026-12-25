@@ -191,8 +191,8 @@ std::map<unsigned, BinaryData> NodeUnitTest::mineNewBlock(
    auto diffBits = BtcUtils::convertDoubleToDiffBits(diff);
    if (header_.prevHash_.empty()) {
       auto top = bdm_->blockchain()->top();
-      header_.prevHash_ = top->getThisHash().toBinaryData();
-      header_.timestamp_ = top->getTimestamp();
+      header_.prevHash_ = top->thisHash.toBinaryData();
+      header_.timestamp_ = top->timestamp;
       header_.diffBits_  = diffBits;
       header_.blockHeight_ = top->getBlockHeight() + 1;
    }
@@ -418,9 +418,9 @@ void NodeUnitTest::setReorgBranchPoint(std::shared_ptr<BlockHeader> header)
       throw std::runtime_error("null header");
    }
 
-   header_.prevHash_ = header->getThisHash().toBinaryData();
+   header_.prevHash_ = header->thisHash.toBinaryData();
    header_.blockHeight_ = header->getBlockHeight();
-   header_.timestamp_ = header->getTimestamp();
+   header_.timestamp_ = header->timestamp;
 
    //purge mempool
    mempool_.clear();
