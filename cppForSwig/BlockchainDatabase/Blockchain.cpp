@@ -58,17 +58,16 @@ void Blockchain::clear()
    /*
       This is a place holder for the genesis block.
       We force its block id to 1 to bootstrap the id counter.
-      We also set its merkle state to invalid.
       This will allow the stageNewBlocks to replace it with the true genesis
       block (read from from disk), which carries the proper fileID, offset,
       blockSize and numTx, while carrying the id over.
-      Meanwhile, the invalid merkle flag will prevent the chain organizer from
-      treating the place holder as a valid header.
+      The invalid merkle flag will prevent the chain organizer from
+      treating the place holder as a valid header. This is because the
+      placeholder has no block size set.
    */
    auto placeHolderGenesis = std::make_shared<BlockHeader>(
       rawGenesisHeader_.getPtr(), rawGenesisHeader_.getSize());
    placeHolderGenesis->setUniqueID(1);
-   placeHolderGenesis->checkState_ = BlockHeader::MerkleState::Invalid;
    headerSet_.emplace(placeHolderGenesis);
 
    //block ids start at 1, genesis block is always assigned id 1

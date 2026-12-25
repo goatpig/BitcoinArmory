@@ -2529,6 +2529,9 @@ TEST_F(BlockObjTest, HeaderProperties)
    BinaryDataRef bdrPrev(rawHead.getPtr()+4, 32);
    EXPECT_EQ(bh.thisHash.getRef(), bdrThis);
    EXPECT_EQ(bh.prevHash.getRef(), bdrPrev);
+
+   EXPECT_EQ(bh.getBlockSize(), UINT32_MAX);
+   EXPECT_FALSE(bh.isMerkleValid());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2966,6 +2969,9 @@ TEST_F(StoredBlockObjTest, BlockHeader)
    Types::BlockId blockId = 1000;
 
    BlockHeader bh0{rawHead.getPtr(), rawHead.getSize()};
+   EXPECT_EQ(bh0.getBlockSize(), UINT32_MAX);
+   EXPECT_FALSE(bh0.isMerkleValid());
+
    bh0.setUniqueID(blockId);
    bh0.setBlockSize(2000);
    bh0.setBlockFileOffset(0x10FF000001000000);
@@ -3022,6 +3028,23 @@ TEST_F(StoredBlockObjTest, BlockHeader)
    } catch (const std::exception& e) {
       ASSERT_TRUE(false) << e.what();
    }
+
+   BlockHeader bh1{rawHead.getPtr(), rawHead.getSize()};
+   EXPECT_EQ(bh1.getBlockSize(), UINT32_MAX);
+   EXPECT_FALSE(bh1.parsedBlockData());
+   EXPECT_FALSE(bh1.isMerkleValid());
+
+   bh1.setBlockSize(3000);
+   EXPECT_FALSE(bh1.parsedBlockData());
+   EXPECT_TRUE(bh1.isMerkleValid());
+
+   bh1.checkMerkleRoot(rawHead.getSliceCopy(36, 32));
+   EXPECT_TRUE(bh1.parsedBlockData());
+   EXPECT_TRUE(bh1.isMerkleValid());
+
+   bh1.setBlockSize(UINT32_MAX);
+   EXPECT_TRUE(bh1.parsedBlockData());
+   EXPECT_FALSE(bh1.isMerkleValid());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

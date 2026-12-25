@@ -172,7 +172,7 @@ namespace Armory
       uint32_t          blockHeight_ = UINT32_MAX;
       Types::BlockId    uniqueID_ = Types::INVALID_BLOCK_ID;
       uint32_t          numTx_ = UINT32_MAX;
-      uint32_t          numBlockBytes_; // includes header + nTx + sum(Tx)
+      uint32_t          numBlockBytes_ = UINT32_MAX; // includes header + nTx + sum(Tx)
       Types::FileId     blkFileId_ = Types::INVALID_FILE_ID;
       MerkleState       checkState_ = MerkleState::Unchecked;
 

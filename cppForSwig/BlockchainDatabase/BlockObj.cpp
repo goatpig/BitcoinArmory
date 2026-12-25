@@ -396,11 +396,29 @@ bool BlockHeader::parsedBlockData() const
 
 bool BlockHeader::isMerkleValid() const
 {
+   if (numBlockBytes_ == UINT32_MAX) {
+      /***
+      A header that doesn't know its blocksize is treated as invalid.
+
+      We use the merkle check is to tell valid blocks apart from strips of
+      on-disk chain data that presents the same header but are incomplete
+      or invalid.
+
+      We treat unchecked merkle as valid by default, but that's only an
+      expectation that blocks which fit the longest chain and have
+      no hash duplicates on-disk are presumably valid. A header which deosnt
+      know its blocksize cannot possibly have seen enough data to be assumed
+      valid.
+      ***/
+      return false;
+   }
+
    switch (checkState_) {
       case MerkleState::Invalid:
          return false;
 
-      case MerkleState::Unchecked: //treat unchecked merkle as valid
+      //treat unchecked blocks as valid be default
+      case MerkleState::Unchecked:
       case MerkleState::Valid:
          return true;
 
