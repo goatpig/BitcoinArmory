@@ -298,8 +298,7 @@ class BridgeSocket(object):
                LOGDEBUG('No data available from socket.')
                continue
             else:
-               LOGERROR("Socket error: %s" % str(e))
-               break
+               raise BridgeError(f"socket error mid packet: {e}")
       return payload
 
    ####
@@ -334,8 +333,7 @@ class BridgeSocket(object):
          #wait for data on the socket
          try:
             response = self.clientSocket.recv(self.recvLen)
-
-            if len(response) < self.recvLen:
+            if not response:
                break
          except socket.error as e:
             err = e.args[0]
@@ -346,6 +344,9 @@ class BridgeSocket(object):
                LOGERROR("Socket error: %s" % str(e))
                self.run = False
                break
+
+         #a read can return less than what was asked for
+         response += self.pollRecv(self.recvLen - len(response))
 
          #if channel is established, incoming data is encrypted
          if self.bip15xConnection.encrypted():
