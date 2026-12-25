@@ -208,7 +208,11 @@ namespace {
    std::vector<std::string_view> satoshiBinCandidates{
       "/usr/bin"sv,
       "/usr/local/bin"sv,
-      "/opt/bin"sv
+      "/opt/bin"sv,
+#ifdef __APPLE__
+      //Homebrew on Apple Silicon, it uses /usr/local on Intel
+      "/opt/homebrew/bin"sv,
+#endif
    };
 
    std::pair<ProcessInstance, std::string> spawnProcess(
