@@ -12496,6 +12496,51 @@ TEST_F(BackupTests, BIP39_EntropyLength)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BackupTests, BIP39_SeveralThreads)
+{
+   using namespace Seeds;
+   auto run = [](const SecureBinaryData& entropy)->std::string
+   {
+      auto dict = ClearTextSeed_BIP39::Dictionnary::English_Trezor;
+      auto seed = std::make_unique<ClearTextSeed_BIP39>(entropy, dict);
+      std::string result{seed->getRootNode()->getBase58().toHexStr()};
+
+      auto backup = Helpers::getBIP39BackupString(std::move(seed));
+      auto bip39 = dynamic_cast<Backup_BIP39*>(backup.get());
+      result += bip39->getMnemonicString();
+      return result;
+   };
+
+   std::vector<SecureBinaryData> entropies;
+   std::vector<std::string> expected;
+   for (unsigned i=0; i<4; i++) {
+      entropies.emplace_back(Cryptography::PRNG::generateRandomStrong(32));
+      expected.emplace_back(run(entropies.back()));
+   }
+
+   std::atomic<unsigned> bad{0};
+   std::vector<std::thread> threads;
+   for (unsigned i=0; i<4; i++) {
+      threads.emplace_back([&, i]()
+      {
+         for (unsigned y=0; y<50; y++) {
+            try {
+               if (run(entropies[i]) != expected[i]) {
+                  ++bad;
+               }
+            } catch (const std::exception&) {
+               ++bad;
+            }
+         }
+      });
+   }
+   for (auto& thr : threads) {
+      thr.join();
+   }
+   EXPECT_EQ(bad, 0U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BackupTests, BackupStrings_BIP39)
 {
    //create a legacy wallet

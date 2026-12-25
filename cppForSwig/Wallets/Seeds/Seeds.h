@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "../AssetEncryption.h"
 #include "../WalletIdTypes.h"
 
@@ -42,6 +44,10 @@ namespace Armory
 
    namespace Seeds
    {
+      //libbtc's bip39 code keeps the mnemonic and the pbkdf2 state in static
+      //memory, hold this from mnemonic_from_data until the result is copied
+      extern std::mutex bip39Mutex;
+
       //////////////////////////////////////////////////////////////////////////
       enum class SeedType : int
       {
