@@ -698,6 +698,14 @@ Types::TxKey LMDBBlockDatabase::getDBKeyForHash(
          Types::TxKey txKey;
          std::memcpy(&txKey, val.data, val.len);
          return txKey;
+      } else if (dbType == ARMORY_DB_TYPE::Bare &&
+         val.len != 0 && val.len % sizeof(Types::TxKey) == 0) {
+         //mined on several branches, the caller has to tell which is valid
+         //(fullnode has a tx hint for each of them, see below)
+         std::vector<Types::TxKey> txKeys(val.len / sizeof(Types::TxKey));
+         std::memcpy(txKeys.data(), val.data, val.len);
+         std::set<Types::TxKey> candidates(txKeys.begin(), txKeys.end());
+         throw TxHintCollision(txHash, candidates);
       }
 
       //no known hash, in barenode we're done

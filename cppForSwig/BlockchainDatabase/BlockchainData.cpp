@@ -18,6 +18,7 @@
 
 #include "Blockchain.h"
 #include "BlockDataMap.h"
+#include "lmdb_wrapper.h"
 #include "StoredBlockObj.h"
 
 using namespace Armory;
@@ -128,7 +129,7 @@ Hash32 BlockchainData::getTxHashForTxKey(const Types::TxKey& txKey) const
 }
 
 TxHintSolution BlockchainData::resolveTxHintCollision(
-   const TxHintCollision& collision)
+   const TxHintCollision& collision) const
 {
    for (const auto& txKey : collision.getCandidates()) {
       if (!isTxKeyOnMainBranch(txKey)) {
@@ -148,6 +149,29 @@ TxHintSolution BlockchainData::resolveTxHintCollision(
       }
    }
    throw NoSolutionException{};
+}
+
+std::optional<TxHintSolution> BlockchainData::getMinedTx(
+   const LMDBBlockDatabase* db, const Types::TxHash& txHash) const
+{
+   /*
+   A reorg leaves the db's keys in place, so a lone key has to be checked
+   just like several of them.
+   */
+   try {
+      try {
+         auto txKey = db->getDBKeyForHash(txHash);
+         if (!Types::isTxKeyValid(txKey)) {
+            return std::nullopt;
+         }
+         std::set<Types::TxKey> candidates{txKey};
+         return resolveTxHintCollision(TxHintCollision{txHash, candidates});
+      } catch (const TxHintCollision& collision) {
+         return resolveTxHintCollision(collision);
+      }
+   } catch (const NoSolutionException&) {
+      return std::nullopt;
+   }
 }
 
 bool BlockchainData::isTxKeyOnMainBranch(const Types::TxKey& txKey) const
