@@ -232,6 +232,12 @@ class WalletMap(object):
             result.append((wallet.walletId, wallet.accountId))
       return result
 
+   ## wallet data ##
+   def syncWalletData(self, dbId: str):
+      # Not every refresh id belongs to a wallet
+      if dbId in self._walletMap:
+         self._walletMap[dbId].syncData()
+
    ## balances ##
    def updateBalanceAndCount(self):
       for _, wlt in self._walletMap.items():

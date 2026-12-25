@@ -12,7 +12,9 @@
 
 from qtpy import QtCore, QtWidgets
 
-from armoryengine.ArmoryUtils import BIGENDIAN, LITTLEENDIAN, binary_to_hex
+from armorycolors import htmlColor
+from armoryengine.ArmoryUtils import BIGENDIAN, LITTLEENDIAN, \
+   binary_to_hex, coin2str
 from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import encodePrivKeyBase58
 

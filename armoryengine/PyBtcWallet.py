@@ -822,6 +822,13 @@ class PyBtcWallet(object):
       return count
 
    ####
+   def getHistory(self):
+      # All the ledger entries of this wallet, newest first
+      delegateId = self.bridgeWalletObj.getLedgerDelegateId()
+      pages = TheBridge.service.getHistoryPageForDelegate(delegateId, 0)
+      return [le for page in pages for le in page.ledgers]
+
+   ####
    def getLedgerDelegateIdForScrAddr(self, scrAddr):
       return self.bridgeWalletObj.getLedgerDelegateIdForScrAddr(scrAddr)
 
