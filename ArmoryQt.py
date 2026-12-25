@@ -4231,23 +4231,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          #something went wrong on the C++ side, create a message box to report
          #it to the user
          bdmError = notifProto.error
-         if 'rescan' in bdmError.lower() or 'rebuild' in bdmError.lower():
-            result = MsgBoxWithDNAA(self, self, MSGBOX.Critical,
-               self.tr('BDM error!'), bdmError,
-               self.tr("Rebuild and rescan on next start"), dnaaStartChk=False)
-            if result[1] == True:
-               touchFile( os.path.join(ARMORY_HOME_DIR, 'rebuild.flag') )
-
-         elif 'factory reset' in bdmError.lower():
-            result = MsgBoxWithDNAA(self, self, MSGBOX.Critical,
-               self.tr('BDM error!'), bdmError,
-               self.tr("Factory reset on next start"), dnaaStartChk=False)
-            if result[1] == True:
-               DlgFactoryReset(self, self).exec_()
-
-         else:
-            QtWidgets.QMessageBox.critical(self, self.tr('BlockDataManager Warning'),
-               bdmError, QtWidgets.QMessageBox.Ok)
+         QtWidgets.QMessageBox.critical(self, self.tr('BlockDataManager Warning'),
+            bdmError, QtWidgets.QMessageBox.Ok)
 
          #this is a critical error reporting channel, should kill the app right
          #after
