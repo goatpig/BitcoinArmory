@@ -86,9 +86,8 @@ class DlgRestoreSingle(ArmoryDialog, BridgePrompt):
             '<br><br>'
             'Use this window to restore a single-sheet paper backup. '
             'If your backup includes extra pages with '
-            'imported keys, please restore the base wallet first, then '
-            'double-click the restored wallet and select "Import Private '
-            'Keys" from the right-hand menu.'))
+            'imported keys, only the base wallet is restored: importing '
+            'private keys is not available yet in 0.97. Keep those pages.'))
 
       lblType = QRichLabel(self.tr('<b>Backup Type:</b>'), doWrap=False)
       self.version135Button = QtWidgets.QRadioButton(

@@ -927,28 +927,15 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
    ####################################################
    def menuSelectImportKey(self):
-      QtWidgets.QMessageBox.information(self, self.tr('Select Wallet'), self.tr(
-         'You must import an address into a specific wallet.  If '
-         'you do not want to import the key into any available wallet, '
-         'it is recommended you make a new wallet for this purpose.'
-         '<br><br>'
-         'Double-click on the desired wallet from the main window, then '
-         'click on "Import/Sweep Private Keys" on the bottom-right '
-         'of the properties window.'
-         '<br><br>'
-         'Keys cannot be imported into watching-only wallets, only full '
-         'wallets.'), QtWidgets.QMessageBox.Ok)
+      QtWidgets.QMessageBox.information(self, self.tr('Not Available'),
+         self.tr('Importing private keys is not available yet in 0.97.'),
+         QtWidgets.QMessageBox.Ok)
 
    ####################################################
    def menuSelectSweepKey(self):
-      QtWidgets.QMessageBox.information(self, self.tr('Select Wallet'), self.tr(
-         'You must select a wallet into which funds will be swept. '
-         'Double-click on the desired wallet from the main window, then '
-         'click on "Import/Sweep Private Keys" on the bottom-right '
-         'of the properties window to sweep to that wallet.'
-         '<br><br>'
-         'Keys cannot be swept into watching-only wallets, only full '
-         'wallets.'), QtWidgets.QMessageBox.Ok)
+      QtWidgets.QMessageBox.information(self, self.tr('Not Available'),
+         self.tr('Sweeping private keys is not available yet in 0.97.'),
+         QtWidgets.QMessageBox.Ok)
 
    ####################################################
    def changeNumShow(self):
@@ -3343,7 +3330,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          '<li>Create, import or recover wallets</li>'
          '<li>Generate new receiving addresses for your wallets</li>'
          '<li>Create backups of your wallets (printed or digital)</li>'
-         '<li>Import private keys to wallets</li>'
          '<li>Change wallet encryption settings</li>'
          '<li>Sign messages</li>'
          '<li><b>Sign transactions created from an online system</b></li>'
@@ -3362,7 +3348,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          '<li>Create one-time backups of your wallets (in printed or digital form)</li>'
          '<li>Click on "bitcoin:" links in your web browser '
             '(not supported on all operating systems)</li>'
-         '<li>Import private keys to wallets</li>'
          '<li>Monitor payments to watching-only wallets and create '
             'unsigned transactions</li>'
          '<li>Sign messages</li>'
@@ -3577,8 +3562,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             '<br><br> '
             'While you wait, you can manage your wallets.  Make new wallets, '
             'make digital or paper backups, create Bitcoin addresses to receive '
-            'payments, '
-            'sign messages, and/or import private keys.  You will always '
+            'payments, and/or sign messages.  You will always '
             'receive Bitcoin payments regardless of whether you are online, '
             'but you will have to verify that payment through another service '
             'until Armory is finished this initialization.')

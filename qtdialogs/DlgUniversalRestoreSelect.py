@@ -27,9 +27,7 @@ class DlgUniversalRestoreSelect(ArmoryDialog):
 
       lblDescrTitle = QRichLabel(self.tr('<b><u>Restore Wallet from Backup</u></b>'))
       lblDescr = QRichLabel(self.tr('You can restore any kind of backup ever created by Armory using '
-         'one of the options below.  If you have a list of private keys '
-         'you should open the target wallet and select "Import/Sweep '
-         'Private Keys."'))
+         'one of the options below.'))
 
       self.rdoSingle = QtWidgets.QRadioButton(self.tr('Single-Sheet Backup (printed)'))
       self.rdoFragged = QtWidgets.QRadioButton(self.tr('Fragmented Backup (incl. mix of paper and files)'))
