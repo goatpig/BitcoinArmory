@@ -79,18 +79,15 @@ class DlgSimpleBackup(ArmoryDialog):
 
       # ## Digital
       lblDigital = QRichLabel(self.tr(
-         'Create an unencrypted copy of your wallet file, including imported '
-         'addresses.'))
+         'Create a copy of your wallet file, including imported addresses. '
+         'If your wallet has a passphrase, so does the copy.'))
       btnDigital = QtWidgets.QPushButton(self.tr('Make Digital Backup'))
-      btnDigital.setEnabled(False)
-      btnDigital.setToolTip(self.tr('Not available yet in 0.97'))
 
       # ## Other
       btnOther = QtWidgets.QPushButton(self.tr('See Other Backup Options'))
 
       def backupDigital():
-         if self.main.digitalBackupWarning():
-            self.main.makeWalletCopy(self, self.wlt, 'Decrypt', 'decrypt')
+         if self.main.makeWalletCopy(self, self.wlt):
             self.accept()
 
       def backupPaper():

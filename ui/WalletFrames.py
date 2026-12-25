@@ -765,14 +765,13 @@ class WalletBackupFrame(ArmoryFrame):
       self.optDigitalBackupTop.setFont(GETFONT('Var', bold=True))
       self.optIndivKeyListTop.setFont(GETFONT('Var', bold=True))
 
-      # Fragmented and digital backups don't work in 0.97 yet, so they
-      # stay visible but disabled. Unencrypted and Encrypted only get the
-      # tooltip here; optionClicked sets their enabled state.
+      # Fragmented backups don't work in 0.97 yet, so they stay visible but
+      # disabled.
       self.optPaperBackupFrag.setEnabled(False)
-      self.optDigitalBackupTop.setEnabled(False)
-      for opt in [self.optPaperBackupFrag, self.optDigitalBackupTop,
-            self.optDigitalBackupPlain, self.optDigitalBackupCrypt]:
-         opt.setToolTip(self.tr('Not available yet in 0.97'))
+      self.optPaperBackupFrag.setToolTip(self.tr('Not available yet in 0.97'))
+      for opt in [self.optDigitalBackupPlain, self.optDigitalBackupCrypt]:
+         opt.setToolTip(self.tr('The backup is a copy of the wallet file: '
+            'it is encrypted if your wallet is'))
 
       # I need to be able to unset the sub-options when they become disabled
       self.optPaperBackupNONE = QtWidgets.QRadioButton('')
@@ -1074,8 +1073,15 @@ class WalletBackupFrame(ArmoryFrame):
          self.optDigitalBackupNONE.setChecked(True)
          self.btnDoIt.setText(self.tr('Create Paper Backup'))
       elif self.optDigitalBackupTop.isChecked():
-         self.optDigitalBackupPlain.setEnabled(True)
-         self.optDigitalBackupCrypt.setEnabled(True)
+         try:
+            isCrypt = self.wlt.bridgeWalletObj.getData().usesEncryption
+         except Exception:
+            #makeWalletCopy runs into it too, and says so
+            isCrypt = self.wlt.useEncryption
+         self.optDigitalBackupPlain.setEnabled(not isCrypt)
+         self.optDigitalBackupCrypt.setEnabled(isCrypt)
+         self.optDigitalBackupPlain.setChecked(not isCrypt)
+         self.optDigitalBackupCrypt.setChecked(isCrypt)
          self.optPaperBackupOne.setEnabled(False)
          self.optPaperBackupFrag.setEnabled(False)
          self.optPaperBackupOne.setChecked(False)
@@ -1115,13 +1121,8 @@ class WalletBackupFrame(ArmoryFrame):
       elif self.optPaperBackupFrag.isChecked():
          isBackupCreated = OpenPaperBackupDialog('Frag',
             self.parent(), self.main, self.wlt, passphrase=passphrase)
-      elif self.optDigitalBackupPlain.isChecked():
-         if self.main.digitalBackupWarning():
-            isBackupCreated = self.main.makeWalletCopy(
-               self, self.wlt, 'Decrypt', 'decrypt')
-      elif self.optDigitalBackupCrypt.isChecked():
-         isBackupCreated = self.main.makeWalletCopy(
-            self, self.wlt, 'Encrypt', 'encrypt')
+      elif self.optDigitalBackupTop.isChecked():
+         isBackupCreated = self.main.makeWalletCopy(self, self.wlt)
       elif self.optIndivKeyListTop.isChecked():
          # DlgShowKeyList drives the unlock itself through the CppBridge
          # callback flow, so there is no need to unlock the wallet here.

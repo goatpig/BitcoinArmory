@@ -73,7 +73,7 @@ from armoryengine.BDM import TheBDM, \
 from armoryengine.PyBtcWallet import PyBtcWallet
 from armoryengine.Transaction import getTxsByHash
 from armoryengine.WalletUtils import WalletTypes, WalletFilter, \
-   determineWalletType, loadWalletsForMainApp
+   determineWalletType, loadWalletsForMainApp, copyWalletFile
 
 from qtdialogs.qtdefines import GETFONT, NETWORKMODE, \
    QRichLabel_AutoToolTip, tightSizeNChar, USERMODE, initialColResize, \
@@ -95,7 +95,6 @@ from qtdialogs.DlgWalletSelect import DlgWalletSelect
 from qtdialogs.DlgNewAddress import \
    DlgNewAddressDisp, ShowRecvCoinsWarningIfNecessary
 from qtdialogs.DlgOfflineTx import DlgOfflineSelect, DlgSignBroadcastOfflineTx
-from qtdialogs.DlgUnlockWallet import DlgUnlockWallet
 from qtdialogs.DlgDispTxInfo import DlgDispTxInfo
 from qtdialogs.DlgSetComment import DlgSetComment
 from qtdialogs.DlgSettings import DlgSettings
@@ -1445,63 +1444,44 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             self.execImportWallet()
 
    #############################################################################
-   def makeWalletCopy(self, parent, wlt, copyType='Same', suffix='', changePass=False):
+   def makeWalletCopy(self, parent, wlt):
       '''Create a digital backup of your wallet.'''
-      if changePass:
-         LOGERROR('Changing password is not implemented yet!')
-         raise NotImplementedError
+      try:
+         #wlt.useEncryption is from when the wallet was loaded
+         wltData = wlt.bridgeWalletObj.getData()
+         if not wltData.usesEncryption and not self.digitalBackupWarning():
+            return False
 
-      # Set the file name.
-      export_rootpubkey = False
-      if copyType.lower()=='pkcc':
-         fn = 'armory_%s.%s' % (wlt.uniqueIDB58, suffix)
-         export_rootpubkey = True
-      else:
-         fn = 'armory_%s_%s.wallet' % (wlt.uniqueIDB58, suffix)
-
-      if wlt.watchingOnly and copyType.lower() != 'pkcc':
-         fn = 'armory_%s_%s_WatchOnly.wallet' % (wlt.uniqueIDB58, suffix)
-
-      if export_rootpubkey is True:
-         savePath = str(self.getFileSave(defaultFilename=fn,
-                ffilter=['Root Pubkey Text Files (*.rootpubkey)']))
-      else:
-         savePath = str(self.getFileSave(defaultFilename=fn))
-
-      if not len(savePath) > 0:
+         savePath = self.getFileSave(self.tr('Save Digital Backup'),
+            ['Wallet files (*.lmdb)'], os.path.join(os.path.expanduser('~'),
+            f'armory_{wlt.walletId}_backup.lmdb'))
+         if not savePath:
+            return False
+         copyWalletFile(wlt.walletId, wltData.path, savePath)
+      except Exception as e:
+         LOGERROR(f'failed to make a digital backup: {e}')
+         QtWidgets.QMessageBox.critical(parent, self.tr('Backup Failed'),
+            self.tr(f'The backup was not saved:\n\n{e}'),
+            QtWidgets.QMessageBox.Ok)
          return False
 
-      # Create the file based on the type you want.
-      if copyType.lower()=='same':
-         wlt.writeFreshWalletFile(savePath)
-      elif copyType.lower()=='decrypt':
-         if wlt.useEncryption:
-            dlg = DlgUnlockWallet(wlt, parent, self, 'Unlock Private Keys')
-            if not dlg.exec_():
-               return False
-         # Wallet should now be unlocked
-         wlt.makeUnencryptedWalletCopy(savePath)
-      elif copyType.lower()=='encrypt':
-         newPassphrase=None
-         if not wlt.useEncryption:
-            dlgCrypt = DlgChangePassphrase(parent, self, not wlt.useEncryption)
-            if not dlgCrypt.exec_():
-               QtWidgets.QMessageBox.information(parent, self.tr('Aborted'), self.tr(
-                  'No passphrase was selected for the encrypted backup. '
-                  'No backup was created.'), QtWidgets.QMessageBox.Ok)
-            newPassphrase = SecureBinaryData(str(dlgCrypt.edtPasswd1.text()))
-
-         wlt.makeEncryptedWalletCopy(savePath, newPassphrase)
-      elif copyType.lower() == 'pkcc':
-         wlt.writePKCCFile(savePath)
-      else:
-         LOGERROR('Invalid "copyType" supplied to makeWalletCopy: %s', copyType)
-         return False
-
-      QtWidgets.QMessageBox.information(parent, self.tr('Backup Complete'), self.tr(
-         'Your wallet was successfully backed up to the following '
-         'location:<br><br>%s' % savePath), QtWidgets.QMessageBox.Ok)
+      passphrase = self.tr('You need the current passphrase of the wallet to '
+         'use it. ') if wltData.usesEncryption else ''
+      QtWidgets.QMessageBox.information(parent, self.tr('Backup Complete'),
+         self.tr('Your wallet was successfully backed up to the following '
+         f'location:\n\n{savePath}\n\n') + passphrase + self.tr(
+         'Make a new backup after you import keys or change the passphrase.'
+         '\n\n') + self.getRestoreText(os.path.basename(wltData.path)),
+         QtWidgets.QMessageBox.Ok)
       return True
+
+   #############################################################################
+   def getRestoreText(self, wltFile):
+      #with both files there, only one gets loaded
+      return self.tr('To restore this backup, quit Armory first. Then move '
+         f'{wltFile} out of this folder, if it is there, put the backup in '
+         'the folder, with a name that ends in .lmdb, and start Armory again:'
+         f'\n\n{ARMORY_HOME_DIR}')
 
    #############################################################################
    def createAction(self, txt, slot, isCheckable=False,
