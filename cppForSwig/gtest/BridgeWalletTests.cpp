@@ -2575,6 +2575,14 @@ TEST_F(BridgeWalletTests, ForkWO_Content)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, ForkWO_UnknownWallet)
+{
+   auto [success, error] = forkWatchingOnly("notAWallet", {});
+   EXPECT_FALSE(success);
+   EXPECT_EQ(error, "no wallet for id notAWallet");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, Signer_FromTxSigCollect_Malformed)
 {
    //a valid USTX: one p2pkh input, one output

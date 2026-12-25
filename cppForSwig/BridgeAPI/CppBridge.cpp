@@ -988,8 +988,8 @@ void CppBridge::forkWatchingOnly(const Wallets::WalletId& wltId,
       auto reply = fromBridge.initReply();
       reply.setReferenceId(refId);
 
-      auto wltCont = wltManager_->getContainer(wltId);
       try {
+         auto wltCont = wltManager_->getContainer(wltId);
          auto ctrlPassFunc = getSetPassFunc(this, promptId, false);
          auto woPath = wltCont->forkWatchingOnly(
             Passphrase::SetNew{ctrlPassFunc});
