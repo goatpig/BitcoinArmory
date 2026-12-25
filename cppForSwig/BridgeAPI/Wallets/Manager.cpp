@@ -463,6 +463,14 @@ void WalletManager::deleteWallet(const Wallets::WalletId& wltId)
    wltCont.reset();
 }
 
+////
+void WalletManager::forgetFile(const std::filesystem::path& path)
+{
+   //this is a new file, parse it even if one with that name was loaded before
+   ReentrantLock lock(this);
+   walletFiles_.erase(path.filename().string());
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 void WalletManager::loadWallet(const Wallets::IO::ReadOnlyFileParams& params)
 {

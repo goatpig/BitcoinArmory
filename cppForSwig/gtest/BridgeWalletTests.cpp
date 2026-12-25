@@ -2650,6 +2650,39 @@ TEST_F(BridgeWalletTests, ForkWO_ControlPassphrase)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, ForkWO_SameNameTwice)
+{
+   //the copy is loaded even if there was one with that name before
+   auto wlt = createUsedWallet(
+      std::make_unique<Seeds::ClearTextSeed_Armory>(), "privPass");
+   const std::string walletId = wlt->getID();
+   wlt.reset();
+   loadWallets(bridge_);
+   auto lookup = getAccounts(walletId).begin()->second.first;
+   auto lines = getWalletBackup(bridge_, walletId, "privPass",
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A);
+
+   auto [success, woPath] = forkWatchingOnly(walletId, {});
+   ASSERT_TRUE(success) << woPath;
+   ASSERT_TRUE(deleteWallet(walletId));
+   ASSERT_TRUE(loadWallets(bridge_).at(walletId).watchingOnly);
+
+   //back to the full wallet, over the copy
+   restoreWallet(bridge_, lines, walletId,
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+      "privPass", 1ms, 0, true, lookup - 1);
+   std::filesystem::remove(woPath);
+   ASSERT_FALSE(getWalletData(bridge_, walletId, {}).watchingOnly);
+
+   auto [again, error] = forkWatchingOnly(walletId, {});
+   ASSERT_TRUE(again) << error;
+   ASSERT_TRUE(deleteWallet(walletId));
+   auto wallets = loadWallets(bridge_);
+   ASSERT_EQ(wallets.size(), 1U);
+   EXPECT_TRUE(wallets.at(walletId).watchingOnly);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, Signer_FromTxSigCollect_Malformed)
 {
    //a valid USTX: one p2pkh input, one output
