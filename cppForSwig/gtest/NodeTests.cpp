@@ -188,6 +188,27 @@ TEST(P2PPayloadTests, Spill_SplitMessage)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(P2PPayloadTests, Spill_RejectedMessage)
+{
+   //a message that doesn't parse isn't spill when it ends a read: the ping
+   //that comes next, cut in two, was appended to it and lost
+   std::vector<uint8_t> nonce{1, 2, 3, 4, 5, 6, 7, 8};
+   auto ping = p2pMessage("ping", nonce);
+
+   std::shared_ptr<P2PPayload::DeserializedPayloads> prev;
+   EXPECT_EQ(p2pDeserialize(p2pMessage("tx", {}), &prev), 0U);
+   EXPECT_EQ(prev, nullptr);
+
+   std::vector<uint8_t> start(ping.begin(), ping.begin() + 30);
+   std::vector<uint8_t> rest(ping.begin() + 30, ping.end());
+   EXPECT_EQ(p2pDeserialize(start, &prev), 0U);
+   ASSERT_NE(prev, nullptr);
+   auto result = p2pParse(rest, &prev);
+   ASSERT_EQ(result->payloads_.size(), 1U);
+   EXPECT_EQ(result->payloads_[0]->type(), P2PPayloadType::Ping);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST(P2PPayloadTests, Reject)
 {
    //type "tx", code 0x10, reason "dust", 32 bytes of extra data

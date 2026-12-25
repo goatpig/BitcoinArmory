@@ -2231,29 +2231,34 @@ namespace BridgeTestUtils {
 
    int waitOnNewBlock()
    {
-      auto reply = waitOnReply();
-      kj::ArrayPtr<const capnp::word> words(
-         reinterpret_cast<const capnp::word*>(reply->data.getPtr()),
-         reply->data.getSize() / sizeof(capnp::word));
-      capnp::FlatArrayMessageReader reader(words);
+      while (true) {
+         auto reply = waitOnReply();
+         kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(reply->data.getPtr()),
+            reply->data.getSize() / sizeof(capnp::word));
+         capnp::FlatArrayMessageReader reader(words);
 
-      auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
-      if (fromBridge.which() != Codec::Bridge::FromBridge::NOTIFICATION) {
-         return -2;
-      }
-
-      auto notif = fromBridge.getNotification();
-      switch (notif.which()) {
-         case Codec::Bridge::Notification::NEW_BLOCK:
-         {
-            return notif.getNewBlock();
+         auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
+         if (fromBridge.which() != Codec::Bridge::FromBridge::NOTIFICATION) {
+            return -2;
          }
 
-         default:
-            std::cout << "unexpected db notif: " << notif.which() << std::endl;
-            return -3;
+         auto notif = fromBridge.getNotification();
+         switch (notif.which()) {
+            case Codec::Bridge::Notification::NEW_BLOCK:
+               return notif.getNewBlock();
+
+            //these can show up at any time
+            case Codec::Bridge::Notification::SCAN_PROGRESS:
+            case Codec::Bridge::Notification::NODE_STATUS:
+               break;
+
+            default:
+               std::cout << "unexpected db notif: " << notif.which() <<
+                  std::endl;
+               return -3;
+         }
       }
-      return -1;
    }
 
    /////////////////////////////////////////////////////////////////////////////
@@ -3410,6 +3415,17 @@ namespace BridgeTestUtils {
                auto reply = fromBridge.getReply();
                success = reply.getSuccess();
                hasReply = true;
+               break;
+            }
+
+            case Codec::Bridge::FromBridge::NOTIFICATION:
+            {
+               //these can show up at any time
+               auto notif = fromBridge.getNotification();
+               EXPECT_TRUE(
+                  notif.which() == Codec::Bridge::Notification::SCAN_PROGRESS ||
+                  notif.which() == Codec::Bridge::Notification::NODE_STATUS) <<
+                  notif.which();
                break;
             }
 

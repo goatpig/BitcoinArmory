@@ -614,11 +614,15 @@ void AssetAccount::updateHighestUsedIndex(
 unsigned AssetAccount::getAndBumpHighestUsedIndex(
    std::shared_ptr<Wallets::IO::WalletDBInterface> iface)
 {
-   ReentrantLock lock(this);
+   if (iface == nullptr) {
+      throw AccountException("getAndBumpHighestUsedIndex: null iface");
+   }
 
-   ++data_->lastUsedIndex_;
+   //wait on the db first: the count can move until it's our turn
+   auto tx = iface->beginWriteTransaction(data_->dbName_);
+   auto index = ++data_->lastUsedIndex_;
    updateHighestUsedIndex(iface);
-   return data_->lastUsedIndex_;
+   return index;
 }
 
 void AssetAccount::setHighestUsedIndex(
@@ -629,7 +633,13 @@ void AssetAccount::setHighestUsedIndex(
    if (entryIter == data_->assets_.end()) {
       throw AccountException("requested index has not been computed");
    }
-   if (data_->lastUsedIndex_ > assetId) {
+   if (iface == nullptr) {
+      throw AccountException("setHighestUsedIndex: null iface");
+   }
+
+   //same as above
+   auto tx = iface->beginWriteTransaction(data_->dbName_);
+   if (data_->lastUsedIndex_ >= assetId) {
       return;
    }
    data_->lastUsedIndex_ = assetId;

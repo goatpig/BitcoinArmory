@@ -140,6 +140,157 @@ TEST_F(CoinSelectionTest, ManyUtxo_DoubleSpendVal_StopsAtBestTally)
    EXPECT_EQ(selection.size(), 2U);
 }
 
+TEST_F(CoinSelectionTest, SmallUtxos_EstimatedFeeTooLow)
+{
+   //the fee that sorts out the selections is an estimate, there has to be
+   //one that pays the actual fee when the wallet can afford it
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+
+   std::vector<UTXO> utxos;
+   for (uint64_t amount : {2741, 5000, 5000, 5000}) {
+      UTXO utxo(amount, topHeight - 10, 0, utxos.size(), txHash, script);
+      utxo.txinRedeemSizeBytes = 148;
+      utxos.push_back(utxo);
+   }
+
+   for (uint64_t spend = 600; spend <= 5100; spend += 100) {
+      std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recs;
+      recs[0].push_back(std::make_shared<Recipient_P2PKH>(
+         READHEX("1111111111111111111111111111111111111111"), spend));
+      CoinSelection::PaymentStruct payStruct(recs, 0, 20.0f, 0);
+      CoinSelection::Selector selector(
+         [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+         {}, 17741, topHeight);
+
+      CoinSelection::UtxoSelection selection;
+      ASSERT_NO_THROW(selection =
+         selector.getUtxoSelectionForRecipients(payStruct, utxos)) << spend;
+      EXPECT_GE(selection.value_, spend + selection.fee_) << spend;
+      EXPECT_GE(selection.fee_, 20 * selection.size_) << spend;
+   }
+
+   //no more utxos than it takes: each is worth 340 once its cost is paid,
+   //the outputs and the header cost 880
+   utxos.clear();
+   for (unsigned i = 0; i < 200; i++) {
+      UTXO utxo(3300, topHeight - 10, 0, i, txHash, script);
+      utxo.txinRedeemSizeBytes = 148;
+      utxos.push_back(utxo);
+   }
+   std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recs;
+   recs[0].push_back(std::make_shared<Recipient_P2PKH>(
+      READHEX("1111111111111111111111111111111111111111"), 5000));
+   CoinSelection::PaymentStruct payStruct(recs, 0, 20.0f, 0);
+   CoinSelection::Selector selector(
+      [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+      {}, 200 * 3300, topHeight);
+   auto selection = selector.getUtxoSelectionForRecipients(payStruct, utxos);
+   EXPECT_LE(selection.utxoVec_.size(), 20U);
+}
+
+TEST_F(CoinSelectionTest, FleshOut_UtxoBelowItsCost)
+{
+   //utxos are added to match the number of outputs, only if they pay for
+   //themselves and the result has change
+   const unsigned topHeight = 1000;
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+   auto hash = READHEX("00112233445566778899aabbccddeeff00112233");
+
+   auto select = [&](uint64_t small, uint64_t spend,
+      unsigned recCount, bool sw)
+   {
+      std::vector<UTXO> utxos;
+      for (uint64_t amount : {uint64_t(100000), small}) {
+         UTXO utxo(amount, topHeight - 10, 0, utxos.size(), txHash,
+            sw ? BtcUtils::getP2WPKHOutputScript(hash) :
+            BtcUtils::getP2PKHScript(hash));
+         utxo.txinRedeemSizeBytes = sw ? 41 : 500;
+         utxo.witnessDataSizeBytes = sw ? 108 : 0;
+         utxo.isInputSW = sw;
+         utxos.push_back(utxo);
+      }
+
+      std::map<unsigned, std::vector<std::shared_ptr<ScriptRecipient>>> recs;
+      for (unsigned i = 0; i < recCount; i++) {
+         recs[i].push_back(std::make_shared<Recipient_P2PKH>(
+            READHEX("1111111111111111111111111111111111111111"),
+            spend / recCount));
+      }
+      CoinSelection::PaymentStruct payStruct(recs, 0, 20.0f, 0);
+      CoinSelection::Selector selector(
+         [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
+         {}, 100000 + small, topHeight);
+      return selector.getUtxoSelectionForRecipients(payStruct, utxos);
+   };
+
+   //the change could pay for the small utxo, it's still a loss
+   EXPECT_EQ(select(600, 50000, 1, false).utxoVec_.size(), 1U);
+
+   //no change either way, the second utxo would go to the fee
+   EXPECT_EQ(select(15000, 86000, 2, false).utxoVec_.size(), 1U);
+
+   //worth 1 satoshi over its cost, less than the bytes that aren't counted:
+   //the first utxo pays for all of these on its own
+   for (uint64_t spend = 96400; spend <= 97020; spend += 2) {
+      ASSERT_NO_THROW(select(1361, spend, 2, true)) << spend;
+   }
+}
+
+TEST_F(CoinSelectionTest, NoDustChange)
+{
+   //nodes refuse a tx with change under 546, it goes to the fee instead
+   const unsigned topHeight = 1000;
+   auto script = BtcUtils::getP2PKHScript(
+      READHEX("00112233445566778899aabbccddeeff00112233"));
+   auto txHash = READHEX(
+      "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
+   UTXO utxo(100000, topHeight - 10, 0, 0, txHash, script);
+   utxo.txinRedeemSizeBytes = 148;
+   std::vector<UTXO> utxos{utxo};
+
+   for (unsigned flags : {0, ADJUST_FEE}) {
+      //flat fee, then rates
+      for (float rate : {0.0f, 1.0f, 1.5f, 2.0f, 5.0f, 20.0f}) {
+         uint64_t flatFee = rate == 0.0f ? 1000 : 0;
+         unsigned withChange = 0, without = 0;
+         for (uint64_t left = 0; left < 12000; left += 2) {
+            uint64_t spend = 100000 - left;
+            std::map<unsigned, std::vector<
+               std::shared_ptr<ScriptRecipient>>> recs;
+            recs[0].push_back(std::make_shared<Recipient_P2PKH>(
+               READHEX("1111111111111111111111111111111111111111"), spend));
+            CoinSelection::PaymentStruct payStruct(recs, flatFee, rate, flags);
+            auto utxosCopy = utxos;
+            CoinSelection::UtxoSelection selection(utxosCopy);
+            try {
+               selection.computeSizeAndFee(payStruct);
+            } catch (const CoinSelection::CoinSelectionException&) {
+               continue;
+            }
+
+            ASSERT_GE(selection.value_, spend + selection.fee_);
+            auto change = selection.value_ - spend - selection.fee_;
+            if (change != 0) {
+               ++withChange;
+               ASSERT_GE(change, 546U) << rate << " " << left;
+            } else {
+               ++without;
+            }
+            if (flatFee != 0) {
+               ASSERT_LT(selection.fee_, flatFee + 546);
+            }
+         }
+         EXPECT_GT(withChange, 0U) << rate;
+         EXPECT_GT(without, 0U) << rate;
+      }
+   }
+}
+
 TEST_F(CoinSelectionTest, PreferConfirmedUtxos)
 {
    const unsigned topHeight = 1000;
@@ -9633,6 +9784,98 @@ TEST_F(ExtrasTest, PSBT_Bip32PathMustMatchPubkey)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, PSBT_SingleSigDerivation)
+{
+   /*
+   The input of a single sig script only has the hash of the key, the key
+   itself is in the derivation record or in the one for the partial sig.
+   */
+   auto privKey = SecureBinaryData(READHEX(
+      "0101010101010101010101010101010101010101010101010101010101010101"));
+   auto pubkey = Cryptography::ECDSA::computePublicKey(privKey, true);
+   auto keyHash = BtcUtils::getHash160(pubkey);
+   auto p2wpkhScript = BtcUtils::getP2WPKHOutputScript(keyHash);
+   auto nestedHash = BtcUtils::getHash160(p2wpkhScript);
+
+   for (const auto& script : {BtcUtils::getP2PKHScript(keyHash),
+      p2wpkhScript, BtcUtils::getP2SHScript(nestedHash)}) {
+      auto feed = std::make_shared<ResolverUtils::TestResolverFeed>();
+      feed->addPrivKey(privKey, true);
+      feed->addValPair(nestedHash, p2wpkhScript);
+
+      //supporting tx, one output to the script
+      BinaryWriter bwTx;
+      bwTx.put_uint32_t(1);
+      bwTx.put_var_int(1);
+      bwTx.put_BinaryData(READHEX(std::string(64, '1')));
+      bwTx.put_uint32_t(0);
+      bwTx.put_var_int(0);
+      bwTx.put_uint32_t(UINT32_MAX);
+      bwTx.put_var_int(1);
+      bwTx.put_uint64_t(100000000);
+      bwTx.put_var_int(script.getSize());
+      bwTx.put_BinaryData(script);
+      bwTx.put_uint32_t(0);
+      auto supportingTx = bwTx.getData();
+
+      UTXO utxo(100000000, UINT32_MAX, UINT16_MAX, 0,
+         BtcUtils::getHash256(supportingTx), script);
+      Signer signer;
+      signer.addSpender(std::make_shared<ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Recipient_P2WPKH>(
+         READHEX("d85c2b71d0060b09c9886aeb815e50991dda124d"), 99990000));
+      signer.addSupportingTx(supportingTx.getRef());
+
+      //the PSBT ends with the 0 of the input map and that of the output map
+      signer.setFeed(feed);
+      signer.resolvePublicData();
+      auto psbt = signer.toPSBT();
+      ASSERT_EQ(psbt.getSliceRef(psbt.getSize() - 2, 2), READHEX("0000"));
+
+      auto withRecord = [&psbt, &pubkey](uint8_t type, const BinaryData& val)
+      {
+         BinaryWriter bw;
+         bw.put_BinaryDataRef(psbt.getSliceRef(0, psbt.getSize() - 2));
+         bw.put_var_int(pubkey.getSize() + 1);
+         bw.put_uint8_t(type);
+         bw.put_BinaryData(pubkey);
+         bw.put_var_int(val.getSize());
+         bw.put_BinaryData(val);
+         bw.put_uint8_t(0);
+         bw.put_uint8_t(0);
+         return bw.getData();
+      };
+
+      //PSBT_IN_BIP32_DERIVATION, fingerprint and m/0/5: it loads, its own
+      //PSBT loads too, and it signs
+      auto derivPsbt = withRecord(
+         0x06, READHEX("d90c6a4f0000000005000000"));
+      auto loaded = Signer::fromPSBT(derivPsbt);
+      EXPECT_FALSE(loaded.isSigned());
+      auto reloaded = Signer::fromPSBT(loaded.toPSBT());
+      reloaded.setFeed(feed);
+      reloaded.sign();
+      ASSERT_TRUE(reloaded.isSigned());
+      EXPECT_TRUE(reloaded.verify());
+
+      //PSBT_IN_PARTIAL_SIG
+      auto sig = READHEX("3044022074018ad4180097b873323c0015720b3684cc8123891048e7dbcd9b55ad679c99022073d369b740e3eb53dcefa33823c8070514ca55a7dd9544f157c167913261118c01");
+      auto sigSigner = Signer::fromPSBT(withRecord(0x02, sig));
+      EXPECT_TRUE(sigSigner.isSigned());
+
+      //a derivation for a key that isn't in the script is still refused
+      auto otherKey = SecureBinaryData(READHEX(
+         "0202020202020202020202020202020202020202020202020202020202020202"));
+      auto otherPubkey = Cryptography::ECDSA::computePublicKey(otherKey, true);
+      auto otherPsbt = derivPsbt;
+      auto pos = otherPsbt.find(pubkey, derivPsbt.getSize() - 60);
+      ASSERT_NE(pos, -1);
+      memcpy(otherPsbt.getPtr() + pos, otherPubkey.getPtr(), 33);
+      EXPECT_THROW(Signer::fromPSBT(otherPsbt), PSBT::DeserError);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, SerializeState_SupportingTxs)
 {
    //the 2 txs the inputs of the BIP174 test vector spend from
@@ -9888,6 +10131,39 @@ TEST_F(ExtrasTest, LegacyTxSigCollect_MultisigSigIndex)
    EXPECT_NE(psbtHex.find(partialSigHex(pubkeys[1], sig1)), std::string::npos);
    EXPECT_EQ(psbtHex.find("2202" + pubkeys[0].toHexStr()), std::string::npos);
    EXPECT_EQ(psbtHex.find("2202" + pubkeys[2].toHexStr()), std::string::npos);
+
+   //the 3 keys signed, one more than the script needs. Swap the empty sigs
+   //that follow the keys for actual ones, and update the size of the input,
+   //which comes after the version, magic bytes, 4 empty bytes and txin count
+   std::stringstream ss(ustx);
+   std::string header, line, stateB64;
+   std::getline(ss, header);
+   while (std::getline(ss, line) && line[0] != '=') {
+      stateB64 += line;
+   }
+   auto state = BinaryData::fromString(
+      BtcUtils::base64_decode(stateB64)).toHexStr();
+   for (unsigned i : {0, 2}) {
+      auto keyHex = "21" + pubkeys[i].toHexStr();
+      auto pos = state.rfind(keyHex + "0000");
+      ASSERT_NE(pos, std::string::npos);
+      state.replace(pos + keyHex.size(), 2, "08" + sig1.toHexStr());
+   }
+   auto stateBin = READHEX(state);
+   ASSERT_EQ(stateBin[13], 0xfd);
+   auto sizePtr = stateBin.getPtr() + 14;
+   uint16_t size = READ_UINT16_LE(sizePtr) + 16;
+   memcpy(sizePtr, &size, 2);
+
+   stateB64 = BtcUtils::base64_encode(
+      std::string(stateBin.getCharPtr(), stateBin.getSize()));
+   auto signedUstx = header + "\n";
+   for (size_t i = 0; i < stateB64.size(); i += 64) {
+      signedUstx += stateB64.substr(i, 64) + "\n";
+   }
+   signedUstx += std::string(64, '=') + "\n";
+   auto signer3 = Signer::fromString(signedUstx);
+   EXPECT_TRUE(signer3.isSigned());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -9988,6 +10264,11 @@ TEST_F(ExtrasTest, Interpreter_IfAndCastToBool)
    EXPECT_FALSE(evaluate(READHEX("0180"), ifElse));
    EXPECT_FALSE(evaluate(READHEX("0180"), READHEX("61")));
    EXPECT_FALSE(evaluate(READHEX("020080"), READHEX("61")));
+
+   //128 isn't: 127 1ADD, and SIZE of a 128 byte push
+   EXPECT_TRUE(evaluate(READHEX("017f"), READHEX("8b")));
+   EXPECT_TRUE(evaluate(
+      READHEX("4c80" + std::string(256, '1')), READHEX("82")));
    EXPECT_TRUE(evaluate(READHEX("020180"), READHEX("61")));
    EXPECT_TRUE(evaluate(READHEX("028000"), READHEX("61")));
 }
