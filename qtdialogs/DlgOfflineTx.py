@@ -20,7 +20,7 @@ from qtdialogs.qtdefines import QRichLabel, HORIZONTAL, \
    STYLE_SUNKEN, GETFONT, STYLE_RAISED, VERTICAL, makeLayoutFrame, \
    relaxedSizeNChar, makeHorizFrame, \
    makeVertFrame, STYLE_PLAIN, HLINE, tightSizeNChar, STRETCH, \
-   createToolTipWidget
+   createToolTipWidget, NETWORKMODE
 from qtdialogs.ArmoryDialog import ArmoryDialog
 
 from ui.TxFramesOffline import SignBroadcastOfflineTxFrame, \

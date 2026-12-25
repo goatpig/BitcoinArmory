@@ -773,7 +773,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       # If a specific wallet is selected, just set that and you're done
       if currIdx > 4:
          self.wallets.updateVisibilityFilter(index=currIdx-7)
-      else:
+      elif currIdx < 4:
+         # the custom filter starts with the wallets that are visible already
          self.wallets.updateVisibilityFilter(mode=WalletFilter(currIdx))
 
       self.mainLedgerCurrentPage = 1
@@ -1879,9 +1880,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          self.lblUnconfFunds.setText(('<b><font color="%s">%s</font></b>' % \
             (uncolor, coin2str(unconfFunds))))
 
-         if resetMainLedger == False:
-            self.ledgerModel.reset()
-         else:
+         self.ledgerModel.reset(hard=resetMainLedger)
+         if resetMainLedger:
             self.ledgerView.scrollToTop()
       except AttributeError:
          raise
@@ -2061,10 +2061,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       if not col==WLTVIEWCOLS.Visible:
          return
 
-      wltID = self.walletIDList[row]
-      currEye = self.walletVisibleList[row]
-      self.walletVisibleList[row] = not currEye
-      self.setWltSetting(wltID, 'LedgerShow', not currEye)
+      self.wallets.toggleVisibility(row)
+      self.walletModel.dataChanged.emit(index, index)
 
       if TheBDM.getState()==BDM_BLOCKCHAIN_READY:
          self.changeWltFilter()
@@ -2628,9 +2626,9 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             LOGEXCEPT('Failed to open webbrowser')
             QtWidgets.QMessageBox.critical(self, self.tr('Could not open browser'), self.tr(
                'Armory encountered an error opening your web browser.  To view '
-               'this transaction on blockchain.info, please copy and paste '
+               f'this transaction on {BLOCKEXPLORE_NAME}, please copy and paste '
                'the following URL into your browser: '
-               '<br><br>%s' % (BLOCKEXPLORE_URL_TX % txHash)), QtWidgets.QMessageBox.Ok)
+               f'<br><br>{BLOCKEXPLORE_URL_TX % txHash}'), QtWidgets.QMessageBox.Ok)
       elif action==actCopyTxID:
          clipb = QtWidgets.QApplication.clipboard()
          clipb.clear()
@@ -2638,7 +2636,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       elif action==actComment:
          self.updateTxCommentFromView(self.ledgerView)
       elif action==actOpenWallet:
-         DlgWalletDetails(self.getSelectedWallet(), self.usermode, self, self).exec_()
+         DlgWalletDetails(self.wallets.get(wltID), self.usermode, self, self).exec_()
       elif flagged and action==actBump:
          txHash = hex_switchEndian(txHash)
          self.bumpFee(wltID, txHash)
