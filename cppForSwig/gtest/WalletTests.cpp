@@ -7827,6 +7827,110 @@ TEST_F(WalletsTest, BIP32_ArmoryDefault)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletsTest, NewAddress_WhileUseCountMoves)
+{
+   /*
+   The use count is moved up to what's on chain while 2 threads wait on the db
+   for a new address: they get one each past the one that's used, and the count
+   is still right once the wallet is loaded again.
+   */
+   IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("password")},
+      Passphrase::SetNew{1ms, 0, controlPass_},
+      nullptr, 20
+   };
+   std::unique_ptr<Seeds::ClearTextSeed> seed(
+      new Seeds::ClearTextSeed_Armory());
+   auto assetWlt = AssetWallet_Single::createFromSeed(
+      std::move(seed), params);
+   auto accPtr = assetWlt->getAccountForID(assetWlt->getMainAccountID());
+
+   int indexes[2] = {-1, -1};
+   std::vector<std::thread> threads;
+   {
+      auto tx = assetWlt->beginSubDBTransaction(assetWlt->getDbName(), true);
+      for (auto& index : indexes) {
+         threads.emplace_back([&index, &accPtr, &assetWlt]()
+         {
+            index = accPtr->getNewAddress(
+               assetWlt->getIface())->getID().getAssetKey();
+         });
+      }
+
+      //let them get to the db
+      std::this_thread::sleep_for(200ms);
+      accPtr->markAssetAsHighestUsed(assetWlt->getIface(),
+         AssetId{accPtr->getOuterAccountID(), 10});
+   }
+   for (auto& thr : threads) {
+      thr.join();
+   }
+
+   EXPECT_NE(indexes[0], indexes[1]);
+   for (auto index : indexes) {
+      EXPECT_GT(index, 10);
+   }
+
+   auto path = assetWlt->getDbFilename();
+   auto accId = assetWlt->getMainAccountID();
+   accPtr.reset();
+   assetWlt.reset();
+   auto loadedWlt = AssetWallet::loadMainWalletFromFile(
+      IO::ReadOnlyFileParams{path, controlLbd_});
+   auto loadedAcc = loadedWlt->getAccountForID(accId);
+   auto nextAddr = loadedAcc->getNewAddress(loadedWlt->getIface());
+   EXPECT_EQ(nextAddr->getID().getAssetKey(), 13);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletsTest, NewAddress_WhileSyncWaits)
+{
+   /*
+   The other way around: a new address is given out while the use count waits on
+   the db to be moved up. It isn't given out again once the wallet is loaded.
+   */
+   IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("password")},
+      Passphrase::SetNew{1ms, 0, controlPass_},
+      nullptr, 20
+   };
+   std::unique_ptr<Seeds::ClearTextSeed> seed(
+      new Seeds::ClearTextSeed_Armory());
+   auto assetWlt = AssetWallet_Single::createFromSeed(
+      std::move(seed), params);
+   auto accPtr = assetWlt->getAccountForID(assetWlt->getMainAccountID());
+
+   int index = -1;
+   std::thread thr;
+   {
+      auto tx = assetWlt->beginSubDBTransaction(assetWlt->getDbName(), true);
+      thr = std::thread([&accPtr, &assetWlt]()
+      {
+         accPtr->markAssetAsHighestUsed(assetWlt->getIface(),
+            AssetId{accPtr->getOuterAccountID(), 10});
+      });
+
+      //let it get to the db
+      std::this_thread::sleep_for(200ms);
+      index = accPtr->getNewAddress(
+         assetWlt->getIface())->getID().getAssetKey();
+   }
+   thr.join();
+
+   auto path = assetWlt->getDbFilename();
+   auto accId = assetWlt->getMainAccountID();
+   accPtr.reset();
+   assetWlt.reset();
+   auto loadedWlt = AssetWallet::loadMainWalletFromFile(
+      IO::ReadOnlyFileParams{path, controlLbd_});
+   auto loadedAcc = loadedWlt->getAccountForID(accId);
+   auto nextAddr = loadedAcc->getNewAddress(loadedWlt->getIface());
+   EXPECT_GT(nextAddr->getID().getAssetKey(), std::max(index, 10));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(WalletsTest, BIP32_Chain_AddAccount)
 {
    std::vector<unsigned> derivationPath1 {
