@@ -277,9 +277,8 @@ class BridgeSocket(object):
 
    ####
    def sendToBridgeRaw(self, msg):
-      self.rwLock.acquire(True)
-      self.clientSocket.sendall(msg)
-      self.rwLock.release()
+      with self.rwLock:
+         self.clientSocket.sendall(msg)
 
    #############################################################################
    ## socket read
