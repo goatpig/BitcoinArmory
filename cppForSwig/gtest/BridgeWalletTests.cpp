@@ -2622,6 +2622,34 @@ TEST_F(BridgeWalletTests, ForkWO_FileExists)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, ForkWO_ControlPassphrase)
+{
+   auto wlt = createUsedWallet(
+      std::make_unique<Seeds::ClearTextSeed_Armory>(), "privPass", "ctrlPass");
+   const std::string walletId = wlt->getID();
+   const auto wltName = wlt->getDbFilename().filename().string();
+   wlt.reset();
+   listWallets(bridge_);
+   ASSERT_TRUE(unlockWallet(wltName, "ctrlPass"));
+   ASSERT_EQ(loadWallets(bridge_).size(), 1U);
+
+   //the copy doesn't lose the control passphrase without a word
+   auto [noPass, error] = forkWatchingOnly(walletId, {});
+   EXPECT_FALSE(noPass);
+   EXPECT_NE(error.find("control passphrase"), std::string::npos) << error;
+   EXPECT_EQ(getWalletFileNames(), std::set<std::string>{wltName});
+
+   auto [success, woPath] = forkWatchingOnly(walletId, "woPass");
+   ASSERT_TRUE(success) << woPath;
+   ASSERT_TRUE(deleteWallet(walletId));
+
+   restartBridge();
+   ASSERT_TRUE(loadWallets(bridge_).empty());
+   ASSERT_TRUE(unlockWallet(woPath, "woPass"));
+   EXPECT_TRUE(loadWallets(bridge_).at(walletId).watchingOnly);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, Signer_FromTxSigCollect_Malformed)
 {
    //a valid USTX: one p2pkh input, one output

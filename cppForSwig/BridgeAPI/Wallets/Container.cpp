@@ -11,6 +11,7 @@
 #include <Utils/Cryptography.h>
 
 #include <Wallets/Wallets.h>
+#include <Wallets/WalletFileInterface.h>
 #include <Wallets/Addresses.h>
 #include <Wallets/Accounts/AddressAccounts.h>
 #include <Wallets/Accounts/AccountTypes.h>
@@ -435,6 +436,21 @@ const Wallets::EncryptionKeyId& WalletContainer::getDefaultEncryptionKeyId() con
    return wallet_->getDefaultEncryptionKeyId();
 }
 
+namespace
+{
+   //what a WO copy has to have in common with its wallet
+   auto getPublicData(const Wallets::AssetWallet_Single& wlt)
+   {
+      std::map<Wallets::AssetId, std::string> usedAddresses;
+      for (const auto& addr : wlt.getUsedAddressMap()) {
+         usedAddresses.emplace(addr.first, addr.second->getAddress());
+      }
+      return std::make_tuple(wlt.getID(), wlt.getMainAccountID(),
+         wlt.getLabel(), wlt.getDescription(), wlt.getCommentMap(),
+         wlt.getAddrHashSet(), std::move(usedAddresses));
+   }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 std::filesystem::path WalletContainer::forkWatchingOnly(
    const Passphrase::SetNew& ctrlPass)
@@ -444,7 +460,29 @@ std::filesystem::path WalletContainer::forkWatchingOnly(
       throw std::runtime_error("unexpected wallet type");
    }
    auto wpd = Wallets::AssetWallet_Single::exportPublicData(wltSingle);
-   return Wallets::AssetWallet_Single::forkWatchingOnly(wpd, ctrlPass);
+   auto woPath = Wallets::AssetWallet_Single::forkWatchingOnly(wpd, ctrlPass);
+
+   //the full wallet may be deleted next, read the copy back from disk to make
+   //sure that it can replace it
+   try {
+      auto woWlt = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(
+         Wallets::AssetWallet::loadMainWalletFromFile(
+            Wallets::IO::ReadOnlyFileParams{woPath, ctrlPass.getUnlockFunc()}));
+      if (woWlt == nullptr || !woWlt->isWatchingOnly() ||
+         getPublicData(*woWlt) != getPublicData(*wltSingle)) {
+         throw std::runtime_error("the WO copy doesn't match the wallet");
+      }
+      if (wltSingle->getIface()->isControlEncrypted() &&
+         !woWlt->getIface()->isControlEncrypted()) {
+         throw std::runtime_error(
+            "this wallet has a control passphrase, its WO copy needs one too");
+      }
+   } catch (const std::exception&) {
+      std::error_code ec;
+      std::filesystem::remove(woPath, ec);
+      throw;
+   }
+   return woPath;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
