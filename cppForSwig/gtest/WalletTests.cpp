@@ -9346,6 +9346,13 @@ TEST_F(WalletsTest, ImportScrAddr)
       auto keyLB1_P2SH = wltWO->importScrAddr(TestChain::lb1ScrAddrP2SH);
       keyToAddrMap.emplace(TestChain::lb1ScrAddrP2SH, keyLB1_P2SH);
 
+      //P2WSH
+      auto p2wshScrAddr = BtcUtils::getTxOutScrAddr(
+         BtcUtils::getP2WSHOutputScript(READHEX(
+         "1863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262")));
+      auto keyP2WSH = wltWO->importScrAddr(p2wshScrAddr);
+      keyToAddrMap.emplace(p2wshScrAddr, keyP2WSH);
+
       //LB1
       auto keyLB1 = wltWO->importRawScript(TestChain::lb1ScrAddr);
       keyToAddrMap.emplace(TestChain::lb1ScrAddr, keyLB1);

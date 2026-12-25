@@ -839,7 +839,7 @@ struct UtilsRequest {
 
       generateRandomHex    @1 : UInt32;
       getHash160           @2 : Data;
-      getNameForAddrType   @3 : Int32;
+      getNameForAddrType   @3 : UInt32;
       createWallet         @4 : CreateWalletStruct;
       restoreWallet        @5 : RestoreWalletStruct;
       importWallet         @6 : Text;

@@ -1797,6 +1797,22 @@ TEST_F(BtcUtilsTest, TxOutScriptID_NonStd)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BtcUtilsTest, ScrAddr_P2WSH)
+{
+   //script hash and address from BIP173
+   auto hash = READHEX(
+      "1863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262");
+   auto scrAddr = BtcUtils::getTxOutScrAddr(
+      BtcUtils::getP2WSHOutputScript(hash));
+   ASSERT_EQ(scrAddr.getSize(), 33U);
+
+   EXPECT_EQ(BtcUtils::getScriptTypeForScrAddr(scrAddr),
+      TxOutScriptType::P2WSH);
+   EXPECT_EQ(BtcUtils::getAddressStrFromScrAddr(scrAddr),
+      "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BtcUtilsTest, TxOutScriptID_P2SH)
 {
    // P2SH script from tx: 4ac04b4830d115eb9a08f320ef30159cc107dfb72b29bbc2f370093f962397b4 (TxOut: 1)
