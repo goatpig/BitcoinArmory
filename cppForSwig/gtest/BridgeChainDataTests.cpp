@@ -4786,6 +4786,235 @@ TEST_F(BridgeChainDataTests, ZeroConf_Replace)
    ASSERT_EQ(lastEntry.getBlockNum(), 6);
 }
 
+TEST_F(BridgeChainDataTests, ZeroConf_ReplaceFewerInputs)
+{
+   loadWallets({walletId_BCDE_});
+
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+   WebSocketServer::initPeerStore({
+      homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+   startWSServer();
+
+   ASSERT_TRUE(connectToIp(bridge_, "127.0.0.1", 9001, serverPubkey_));
+   ASSERT_TRUE(registerWallets(bridge_));
+
+   //start db, go online and wait on ready notif
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   ASSERT_EQ(goOnline(bridge_), 5);
+
+   auto getTotal = [this](void)->uint64_t
+   {
+      uint64_t total = 0;
+      for (const auto& balance : getAddrBalances(
+         bridge_, walletId_BCDE_, accountId_BCDE_)) {
+         total += balance.second[0];
+      }
+      return total;
+   };
+   auto spend = [this](const std::vector<UTXO>& utxos,
+      const BinaryData& changeAddr, uint64_t fee)->size_t
+   {
+      auto recipient = BtcUtils::getAddressStrFromScrAddr(TestChain::scrAddrF);
+      Tx tx(createAndSignTx(bridge_, walletId_BCDE_, accountId_BCDE_,
+         utxos, {{ recipient, COIN }},
+         changeAddr, fee, true, "privPass1"));
+      broadcastTx(bridge_, tx.serialize());
+      return tx.getNumTxIn();
+   };
+   //cf ZeroConf_Replace
+   const uint64_t rbfFee = 110000000;
+
+   const auto total = getTotal();
+   auto utxos = getUTXOs(bridge_, walletId_BCDE_, accountId_BCDE_, 0);
+   //the db sends all the zc txios of an address that a zc affects: spend from
+   //other addresses than the change's
+   std::erase_if(utxos, [](const UTXO& utxo)->bool
+      { return utxo.getRecipientScrAddr() == TestChain::scrAddrE; });
+   ASSERT_GE(utxos.size(), 3);
+
+   //a zc that spends 2 mined utxos, then one that only spends the first
+   ASSERT_EQ(spend(
+      {utxos[0], utxos[1]}, TestChain::scrAddrE, 1000), 2);
+   ASSERT_EQ(waitOnZc().size(), 1);
+   EXPECT_EQ(getTotal(), total - COIN - 1000);
+
+   ASSERT_EQ(spend({utxos[0]}, TestChain::scrAddrE, rbfFee), 1);
+   ASSERT_EQ(waitOnZc().size(), 1);
+   ASSERT_EQ(waitOnInvalidatedZCs().size(), 1);
+   EXPECT_EQ(getTotal(), total - COIN - rbfFee);
+
+   //same thing where the utxo left out is the zc's change
+   auto zcUtxos = getUTXOs(bridge_, walletId_BCDE_, accountId_BCDE_, 1);
+   ASSERT_EQ(zcUtxos.size(), 1);
+   ASSERT_EQ(spend(
+      {utxos[2], zcUtxos[0]}, TestChain::scrAddrB, 1000), 2);
+   //the zc it builds on is in the ledgers again
+   ASSERT_EQ(waitOnZc().size(), 2);
+   EXPECT_EQ(getTotal(), total - 2 * COIN - rbfFee - 1000);
+
+   ASSERT_EQ(spend({utxos[2]}, TestChain::scrAddrB, rbfFee), 1);
+   ASSERT_EQ(waitOnZc().size(), 2);
+   ASSERT_EQ(waitOnInvalidatedZCs().size(), 1);
+   EXPECT_EQ(getTotal(), total - 2 * COIN - 2 * rbfFee);
+   zcUtxos = getUTXOs(bridge_, walletId_BCDE_, accountId_BCDE_, 1);
+   EXPECT_EQ(zcUtxos.size(), 2);
+}
+
+TEST_F(BridgeChainDataTests, ZeroConf_ReplaceBeforeFetch)
+{
+   loadWallets({walletId_BCDE_});
+
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+   WebSocketServer::initPeerStore({
+      homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+   startWSServer();
+
+   ASSERT_TRUE(connectToIp(bridge_, "127.0.0.1", 9001, serverPubkey_));
+   ASSERT_TRUE(registerWallets(bridge_));
+
+   //start db, go online and wait on ready notif
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   ASSERT_EQ(goOnline(bridge_), 5);
+
+   auto getTotal = [this](void)->uint64_t
+   {
+      uint64_t total = 0;
+      for (const auto& balance : getAddrBalances(
+         bridge_, walletId_BCDE_, accountId_BCDE_)) {
+         total += balance.second[0];
+      }
+      return total;
+   };
+   //cf ZeroConf_Replace
+   const uint64_t rbfFee = 110000000;
+
+   const auto total = getTotal();
+   auto utxos = getUTXOs(bridge_, walletId_BCDE_, accountId_BCDE_, 0);
+   ASSERT_GE(utxos.size(), 2);
+
+   //the first zc is replaced right away: the db doesn't have it anymore when
+   //the bridge asks for it
+   auto recipient = BtcUtils::getAddressStrFromScrAddr(TestChain::scrAddrF);
+   auto tx = createAndSignTx(bridge_, walletId_BCDE_, accountId_BCDE_,
+      {utxos[0], utxos[1]}, {{ recipient, COIN }},
+      TestChain::scrAddrE, 1000, true, "privPass1");
+   auto txRbf = createAndSignTx(bridge_, walletId_BCDE_, accountId_BCDE_,
+      {utxos[0]}, {{ recipient, COIN }},
+      TestChain::scrAddrE, rbfFee, true, "privPass1");
+   broadcastTx(bridge_, tx);
+   broadcastTx(bridge_, txRbf);
+   while (waitOnReplyFor(1500ms) != nullptr);
+
+   EXPECT_EQ(getTotal(), total - COIN - rbfFee);
+   auto zcUtxos = getUTXOs(bridge_, walletId_BCDE_, accountId_BCDE_, 1);
+   ASSERT_EQ(zcUtxos.size(), 1);
+   EXPECT_EQ(zcUtxos[0].getTxHash(), Tx(txRbf).getThisHash());
+}
+
+TEST_F(BridgeChainDataTests, getUTXOs_SpentByZC)
+{
+   loadWallets({walletId_BCDE_});
+
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+   WebSocketServer::initPeerStore({
+      homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+   startWSServer();
+
+   ASSERT_TRUE(connectToIp(bridge_, "127.0.0.1", 9001, serverPubkey_));
+   ASSERT_TRUE(registerWallets(bridge_));
+
+   //start db, go online and wait on ready notif
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   ASSERT_EQ(goOnline(bridge_), 5);
+
+   auto getOutpoints = [this](int mode)->std::set<BinaryData>
+   {
+      std::set<BinaryData> result;
+      for (const auto& utxo : getUTXOs(
+         bridge_, walletId_BCDE_, accountId_BCDE_, mode)) {
+         result.emplace(utxo.getTxHash() +
+            WRITE_UINT32_LE(utxo.getTxOutIndex()));
+      }
+      return result;
+   };
+   auto getInputs = [](const Tx& tx)->std::set<BinaryData>
+   {
+      std::set<BinaryData> result;
+      for (unsigned i = 0; i < tx.getNumTxIn(); i++) {
+         auto outpoint = tx.getTxInCopy(i).getOutPoint();
+         result.emplace(outpoint.getTxHash() +
+            WRITE_UINT32_LE(outpoint.getTxOutIndex()));
+      }
+      return result;
+   };
+   auto without = [](std::set<BinaryData> outpoints,
+      const std::set<BinaryData>& toRemove)->std::set<BinaryData>
+   {
+      for (const auto& outpoint : toRemove) {
+         outpoints.erase(outpoint);
+      }
+      return outpoints;
+   };
+   //the utxos have to add up to the spendable balance
+   auto checkSpendable = [this](void)
+   {
+      uint64_t spendable = 0;
+      for (const auto& balance : getAddrBalances(
+         bridge_, walletId_BCDE_, accountId_BCDE_)) {
+         spendable += balance.second[1];
+      }
+      uint64_t total = 0;
+      for (const auto& utxo : getUTXOs(
+         bridge_, walletId_BCDE_, accountId_BCDE_, 0)) {
+         total += utxo.getAmount();
+      }
+      EXPECT_EQ(total, spendable);
+   };
+
+   auto before = getOutpoints(0);
+   ASSERT_GE(before.size(), 3);
+   checkSpendable();
+
+   //spend all of the utxos but one
+   std::vector<UTXO> toSpend = getUTXOs(
+      bridge_, walletId_BCDE_, accountId_BCDE_, 0);
+   toSpend.pop_back();
+   uint64_t spentValue = 0;
+   for (const auto& utxo : toSpend) {
+      spentValue += utxo.getAmount();
+   }
+   auto recipient = BtcUtils::getAddressStrFromScrAddr(
+      TestChain::scrAddrF);
+   Tx tx(createAndSignTx(bridge_, walletId_BCDE_, accountId_BCDE_,
+      toSpend, {{ recipient, spentValue - COIN }},
+      TestChain::scrAddrE, 2, true, "privPass1"));
+   auto inputs = getInputs(tx);
+   ASSERT_EQ(inputs.size(), toSpend.size());
+   broadcastTx(bridge_, tx.serialize());
+   ASSERT_EQ(waitOnZc().size(), 1);
+
+   //these are gone, but they can still be bumped
+   EXPECT_EQ(getOutpoints(0), without(before, inputs));
+   EXPECT_EQ(without(inputs, getOutpoints(2)), std::set<BinaryData>{});
+   checkSpendable();
+
+   //replace the zc with one that spends a single of these utxos (cf
+   //ZeroConf_Replace for the fee)
+   Tx txRbf(createAndSignTx(bridge_, walletId_BCDE_, accountId_BCDE_,
+      { toSpend[0] }, {{ recipient, COIN }},
+      TestChain::scrAddrE, 110000000, true, "privPass1"));
+   broadcastTx(bridge_, txRbf.serialize());
+   ASSERT_EQ(waitOnZc().size(), 1);
+   ASSERT_EQ(waitOnInvalidatedZCs().size(), 1);
+
+   //the others are back
+   EXPECT_EQ(getOutpoints(0), without(before, getInputs(txRbf)));
+   checkSpendable();
+}
+
 TEST_F(BridgeChainDataTests, ZeroConf_Chain)
 {
    loadWallets({walletId_BCDE_});

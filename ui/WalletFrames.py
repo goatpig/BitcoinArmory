@@ -24,7 +24,7 @@ from ui.QtExecuteSignal import TheSignalExecution
 from ui.CoinControlUI import CoinControlDlg, RBFDlg
 
 from qtdialogs.DlgShowKeyList import DlgShowKeyList
-from qtdialogs.qtdefines import AdvancedOptionsFrame, ArmoryFrame, \
+from qtdialogs.qtdefines import USERMODE, AdvancedOptionsFrame, ArmoryFrame, \
    VERTICAL, HORIZONTAL, STRETCH, MIN_PASSWD_WIDTH, \
    tightSizeNChar, makeHorizFrame, makeVertFrame, \
    QRichLabel, QPixMapButton, GETFONT, STYLE_SUNKEN, HLINE, \
@@ -213,7 +213,11 @@ class SelectWalletFrame(ArmoryFrame):
       frmLayout.addWidget(self.dispDescr,  2, 2, 1, 1)
       frmLayout.addWidget(self.dispBal,    3, 2, 1, 1)
 
-      if coinControlCallback:
+      #the frame can be given a set of coins in all user modes, picking them by
+      #hand is for experts
+      self.showCoinCtrl = coinControlCallback is not None and \
+         self.main.usermode == USERMODE.Expert
+      if self.showCoinCtrl:
          self.lblCoinCtrl = QRichLabel(self.tr('Source: All addresses'), doWrap=False)
          frmLayout.addWidget(self.lblCoinCtrl, 4, 2, 1, 1)
 
@@ -303,6 +307,9 @@ class SelectWalletFrame(ArmoryFrame):
       self.updateOnRBF()
 
    def updateRBFLabel(self):
+      if not self.showCoinCtrl:
+         return
+
       #reset coin control label to signify RBF and coin control are mutually exclusive
       self.lblCoinCtrl.setText(self.tr('Source: N/A'))
 
@@ -350,9 +357,10 @@ class SelectWalletFrame(ArmoryFrame):
             self.altBalance = None
             self.customUtxoList = None
             self.useAllCCList = False
-            self.btnCoinCtrl.setEnabled(wlt.getBalance('Spendable')>0)
-            self.lblCoinCtrl.setText(self.tr('Source: All addresses') if wlt.getBalance('Spendable')>0 else\
-                                     self.tr('Source: 0 addresses' ))
+            if self.showCoinCtrl:
+               self.btnCoinCtrl.setEnabled(wlt.getBalance('Spendable')>0)
+               self.lblCoinCtrl.setText(self.tr('Source: All addresses') if wlt.getBalance('Spendable')>0 else\
+                                        self.tr('Source: 0 addresses' ))
             self.dlgcc = None
             self.dlgrbf = None
             self.updateOnCoinControl()
