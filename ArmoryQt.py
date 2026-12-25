@@ -2723,11 +2723,35 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
    #############################################################################
    def execGetImportWltName(self):
-      filePath = self.getFileLoad('Import Wallet File')
+      filePath = self.getFileLoad('Import Wallet File',
+         ['Wallet files (*.wallet *.lmdb)'])
       if not os.path.exists(filePath):
          return
 
       try:
+         with open(filePath, 'rb') as f:
+            isLmdb = b'\xde\xc0\xef\xbe' in f.read(24)
+
+         #A wallet file from 0.97, they start with LMDB's magic. importWallet
+         #opens it for writing, keep it away from backups.
+         #TODO: import it: 'locked' (control header is locked, offer to unlock)
+         #and 'ready' (present its content to the user). One whose control
+         #header is encrypted comes back with neither set.
+         if isLmdb:
+            with open(filePath, 'rb') as f:
+               fileData = f.read()
+            wltFile = self.tr('the file of the same wallet')
+            for i in range(self.wallets.count()):
+               wlt = self.wallets.getByIndex(i)
+               if wlt.walletId.encode() in fileData:
+                  wltFile = os.path.basename(
+                     wlt.bridgeWalletObj.getData().path)
+            QtWidgets.QMessageBox.information(self, self.tr('Not Available'),
+               self.tr('Importing this wallet file is not available yet '
+                  'in 0.97.') + '\n\n' + self.getRestoreText(wltFile),
+               QtWidgets.QMessageBox.Ok)
+            return
+
          #try to import the wallet
          wltData = TheBridge.utils.importWallet(filePath)
 
@@ -2744,14 +2768,6 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
                      'Wallet migrated successfully. '
                      'Restart Armory to see it in '
                      'the wallet list.'))
-         else:
-            #TODO: a wallet file from 0.97: 'locked' (control header is
-            #locked, offer to unlock) and 'ready' (present its content to
-            #the user). One whose control header is encrypted comes back
-            #with neither set.
-            QtWidgets.QMessageBox.information(self, self.tr('Not Available'),
-               self.tr('Importing this wallet file is not available yet '
-                  'in 0.97.'), QtWidgets.QMessageBox.Ok)
 
       except Exception as e:
          QtWidgets.QMessageBox.warning(self, self.tr('Import Error!'),
