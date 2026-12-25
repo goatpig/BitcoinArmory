@@ -2391,6 +2391,15 @@ std::filesystem::path AssetWallet_Single::forkWatchingOnly(
          "WO wallet file already exists: " + newPath.string());
    }
 
+   //a commit that fails on a full disk is fatal for the process. The copy is
+   //smaller than the wallet, leave some room for what else is written.
+   std::error_code ec;
+   auto space = std::filesystem::space(newPath.parent_path(), ec);
+   if (!ec && space.available <
+      FileUtils::getFileSize(wpd.path) + 1024 * 1024) {
+      throw WalletException("not enough disk space for the WO wallet");
+   }
+
    //drop the partial file if any of this throws. This has to be set before the
    //iface, so that the file is closed by then.
    struct PartialFile
