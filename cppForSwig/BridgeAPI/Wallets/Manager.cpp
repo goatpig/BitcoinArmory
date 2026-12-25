@@ -699,16 +699,24 @@ void WalletManager::loadWallets()
 {
    ReentrantLock lock(this);
    listWallets();
-   for (auto& entry : walletFiles_) {
-      auto wltFile = std::dynamic_pointer_cast<LMDBWalletInfo>(entry.second);
-      if (wltFile == nullptr) {
-         continue;
-      }
-      try {
-         auto wltPtr = wltFile->moveWltPtr();
-         addAllAccounts(wltPtr);
-      } catch (const std::exception&) {
-         continue;
+
+   //a full wallet and its WO copy have the same id, only one of them can be
+   //loaded: go over the full wallets first
+   for (bool watchingOnly : {false, true}) {
+      for (auto& entry : walletFiles_) {
+         auto wltFile = std::dynamic_pointer_cast<LMDBWalletInfo>(entry.second);
+         if (wltFile == nullptr || wltFile->isWatchingOnly() != watchingOnly) {
+            continue;
+         }
+         try {
+            if (hasWallet(wltFile->walletId())) {
+               continue;
+            }
+            auto wltPtr = wltFile->moveWltPtr();
+            addAllAccounts(wltPtr);
+         } catch (const std::exception&) {
+            continue;
+         }
       }
    }
 }

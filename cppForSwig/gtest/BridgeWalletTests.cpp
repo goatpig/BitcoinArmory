@@ -782,6 +782,63 @@ TEST_F(BridgeWalletTests, ListWO)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, LoadFullWalletAndWO)
+{
+   //a full wallet and its WO copy, both in the datadir
+   std::string walletId;
+   {
+      auto wlt = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_Armory>(),
+         Wallets::IO::CreateWalletParams{
+            homedir,
+            {1ms, 0, SecureBinaryData::fromString("privPass")},
+            {1ms, 0, {}},
+            nullptr, 10
+         });
+      walletId = wlt->getID();
+      wlt->setLabel("a label");
+      std::filesystem::path fullPath = wlt->getDbFilename();
+      wlt.reset();
+      Wallets::AssetWallet::forkWatchingOnly({fullPath, {}}, {1ms, 0, {}});
+   }
+
+   //the full wallet gets loaded
+   auto wallets = loadWallets(bridge_);
+   ASSERT_EQ(wallets.size(), 1U);
+   ASSERT_FALSE(wallets.at(walletId).watchingOnly);
+   auto lines = getWalletBackup(bridge_, walletId, "privPass",
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A);
+
+   //the copy does once the full wallet is gone
+   {
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(rand());
+      toBridge.initWalletManager().setDeleteWallet(walletId);
+      pushRequest(bridge_, serializeCapnp(message));
+      waitOnReply();
+   }
+   wallets = loadWallets(bridge_);
+   ASSERT_EQ(wallets.size(), 1U);
+   ASSERT_TRUE(wallets.at(walletId).watchingOnly);
+
+   //restore the full wallet over the copy, it's still a full one on next start
+   restoreWallet(bridge_, lines, walletId,
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+      "newPass", 1ms, 0, true, 9);
+   bridge_.reset();
+   replyQueue.clear();
+   bridge_ = std::make_shared<Bridge::CppBridge>(
+      std::make_shared<TestBridgeSocket>());
+   wallets = loadWallets(bridge_);
+   ASSERT_EQ(wallets.size(), 1U);
+   EXPECT_FALSE(wallets.at(walletId).watchingOnly);
+   EXPECT_EQ(wallets.at(walletId).label, "a label");
+   EXPECT_EQ(getWalletBackup(bridge_, walletId, "newPass",
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A), lines);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, CreateWallet)
 {
    //create the wallet
