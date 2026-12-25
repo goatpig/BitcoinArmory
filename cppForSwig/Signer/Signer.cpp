@@ -2661,10 +2661,30 @@ BinaryData Signing::signMessage(
 
    auto pubkey = walletFeed->getByVal(
       scrAddr.getSliceRef(1, scrAddr.getSize() - 1));
-   bool compressed = true;
-   if (pubkey.getSize() == 65) {
-      compressed = false;
+
+   if (BtcUtils::getScriptTypeForScrAddr(scrAddr.getRef()) ==
+      TxOutScriptType::P2SH) {
+      //p2sh hashes resolve to the nested script, get the pubkey from it
+      const auto script = std::move(pubkey);
+      switch (BtcUtils::getTxOutScriptType(script.getRef()))
+      {
+         case TxOutScriptType::P2WPKH:
+            pubkey = walletFeed->getByVal(script.getSliceCopy(2, 20));
+            break;
+
+         case TxOutScriptType::STDPUBKEY33:
+            pubkey = script.getSliceCopy(1, 33);
+            break;
+
+         default:
+            throw std::runtime_error("unsupported nested script type");
+      }
    }
+
+   if (pubkey.getSize() != 33 && pubkey.getSize() != 65) {
+      throw std::runtime_error("scrAddr does not resolve to a pubkey");
+   }
+   bool compressed = (pubkey.getSize() == 33);
 
    //get private key for pubkey
    const auto& privkey = walletFeed->getPrivKeyForPubkey(pubkey);

@@ -572,6 +572,12 @@ struct WalletRequest {
       }
    }
 
+   struct SignMessage {
+      scrAddr        @0 : Types.ScrAddr;
+      message        @1 : Data;
+      promptId       @2 : Types.PromptId;
+   }
+
    walletId                         @0 : Types.WalletId;
    accountId                        @1 : Types.AccountId;
    union {
@@ -603,6 +609,7 @@ struct WalletRequest {
       forkWatchingOnly              @20: Types.PromptId;
       hasImports                    @21: Void;
       exportKeys                    @22: ExportKeyRequest;
+      signMessage                   @23: SignMessage;
    }
 }
 
@@ -657,6 +664,7 @@ struct WalletReply {
       hasImports                    @16: Bool;
       # privKey is empty for public-only export.
       exportKeys                    @17: List(ExportedPrivateKey);
+      signMessage                   @18: Data; #65 bytes recoverable sig
    }
 }
 
@@ -834,6 +842,12 @@ struct UtilsRequest {
       promptId          @4 : Text;
    }
 
+   struct VerifyMessage {
+      scrAddr           @0 : Types.ScrAddr;
+      message           @1 : Data;
+      signature         @2 : Data;
+   }
+
    union {
       unset                @0 : Void;
 
@@ -843,6 +857,7 @@ struct UtilsRequest {
       createWallet         @4 : CreateWalletStruct;
       restoreWallet        @5 : RestoreWalletStruct;
       importWallet         @6 : Text;
+      verifyMessage        @7 : VerifyMessage;
    }
 }
 
@@ -855,6 +870,7 @@ struct UtilsReply {
       getNameForAddrType   @3 : Text;
       createWallet         @4 : Types.WalletId;
       importWallet         @5 : WalletImportPreview;
+      verifyMessage        @6 : Bool;
    }
 }
 

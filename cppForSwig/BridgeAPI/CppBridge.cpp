@@ -1915,6 +1915,67 @@ void CppBridge::registerWallet(const Wallets::WalletId& wltId,
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+void CppBridge::signMessage(const Wallets::WalletId& wltId,
+   const BinaryData& scrAddr, const BinaryData& msg,
+   const PromptId& promptId, MessageId msgId)
+{
+   //runs in its own thread, as it may have to wait on the passphrase prompt
+   auto func = [this, wltId, scrAddr, msg, promptId, msgId]()
+   {
+      auto passPromptObj = std::make_shared<BridgePassphrasePrompt>(
+         promptId, [this](BinaryData payload, PromptReplyWrapper wrapper){
+            this->promptClient(std::move(payload), std::move(wrapper));
+         });
+
+      BinaryData sig;
+      std::string error;
+      try {
+         auto wltPtr = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(
+            wltManager_->getContainer(wltId)->getWalletPtr());
+         if (wltPtr == nullptr || wltPtr->getRoot() == nullptr ||
+            !wltPtr->getRoot()->hasPrivateKey()) {
+            throw std::runtime_error("wallet has no private keys");
+         }
+         auto feed = std::make_shared<
+            Signing::ResolverFeed_AssetWalletSingle>(wltPtr);
+
+         auto lock = wltPtr->lockDecryptedContainer(passPromptObj->getLambda());
+         sig = Signing::signMessage(msg, scrAddr, feed);
+      } catch (const std::exception& e) {
+         error = e.what();
+         LOGERR << "failed to sign message with error: " << error;
+      } catch (...) {
+         //some wallet exceptions don't derive from std::exception
+         error = "failed to get the private key";
+         LOGERR << "failed to sign message with error: " << error;
+      }
+      passPromptObj->cleanup();
+
+      capnp::MallocMessageBuilder message;
+      auto fromBridge = message.initRoot<FromBridge>();
+      auto reply = fromBridge.initReply();
+      reply.setReferenceId(msgId);
+
+      if (sig.empty()) {
+         reply.setSuccess(false);
+         reply.setError(error);
+      } else {
+         reply.setSuccess(true);
+         auto walletReply = reply.initWallet();
+         walletReply.setSignMessage(capnp::Data::Reader(
+            sig.getPtr(), sig.getSize()));
+      }
+      auto payload = serializeCapnp(message);
+      writeToClient(payload);
+   };
+
+   std::thread thr(func);
+   if (thr.joinable()) {
+      thr.detach();
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 void CppBridge::createBackupStringForWallet(const Wallets::WalletId& wltId,
    bool isPriv, const PromptId& promptId, MessageId msgId)
 {
@@ -3113,6 +3174,22 @@ BinaryData CppBridge::getHash160(
    utilsReply.setGetHash160(capnp::Data::Builder(
       (uint8_t*)hash.getPtr(), hash.getSize()
    ));
+   return serializeCapnp(message);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+BinaryData CppBridge::verifyMessage(const BinaryData& scrAddr,
+   const BinaryData& msg, const BinaryData& sig, MessageId msgId) const
+{
+   capnp::MallocMessageBuilder message;
+   auto fromBridge = message.initRoot<FromBridge>();
+   auto reply = fromBridge.initReply();
+   reply.setReferenceId(msgId);
+   reply.setSuccess(true);
+
+   auto utilsReply = reply.initUtils();
+   utilsReply.setVerifyMessage(
+      Signing::verifyMessageSignature(msg, scrAddr, sig));
    return serializeCapnp(message);
 }
 

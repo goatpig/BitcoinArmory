@@ -666,6 +666,11 @@ class PyBtcWallet(object):
          callback, unlockHandler)
 
    ####
+   def signMessage(self, scrAddr, message, callback, unlockHandler):
+      return self.bridgeWalletObj.signMessage(
+         scrAddr, message, callback, unlockHandler)
+
+   ####
    def exportKeys(self, callback, publicOnly=False, unlockHandler=None,
       omitAccountId=False):
       return self.bridgeWalletObj.exportKeys(
