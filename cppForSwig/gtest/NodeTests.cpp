@@ -11,7 +11,18 @@
    #include <windows.h>
 #endif
 
+#ifndef _WIN32
+   #include <arpa/inet.h>
+   #include <netinet/in.h>
+   #include <poll.h>
+   #include <sys/socket.h>
+   #include <unistd.h>
+#endif
+
+#include <atomic>
 #include <cstring>
+#include <future>
+#include <thread>
 
 #include "TestUtils.h"
 #include <Node/BitcoinP2P.h>
@@ -223,6 +234,91 @@ TEST(P2PPayloadTests, Reject_ReasonLength)
    //an empty reject
    EXPECT_EQ(p2pDeserialize(p2pMessage("reject", {})), 0U);
 }
+
+////////////////////////////////////////////////////////////////////////////////
+#ifndef _WIN32 //the fake node below uses POSIX sockets
+TEST(PeerTests, NodeClosesBeforeVerack)
+{
+   /*
+   A node with no free slot closes the connection before its verack. The peer
+   has to try again, and shutdown has to return, connected or not.
+   */
+   using namespace std::chrono_literals;
+   auto runPeer = [](unsigned refusals, bool expectConnected)
+   {
+      int listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
+      ASSERT_GE(listenFd, 0);
+      sockaddr_in addr{};
+      addr.sin_family = AF_INET;
+      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      ASSERT_EQ(::bind(listenFd, (sockaddr*)&addr, sizeof(addr)), 0);
+      ASSERT_EQ(::listen(listenFd, 8), 0);
+      socklen_t len = sizeof(addr);
+      ASSERT_EQ(::getsockname(listenFd, (sockaddr*)&addr, &len), 0);
+
+      //refuses the first connections, sends a verack on the next one
+      std::atomic<unsigned> accepted{0};
+      std::atomic<bool> stop{false};
+      std::thread node([&]() {
+         std::vector<int> fds;
+         while (!stop.load()) {
+            pollfd pfd{listenFd, POLLIN, 0};
+            if (::poll(&pfd, 1, 50) <= 0) {
+               continue;
+            }
+            int fd = ::accept(listenFd, nullptr, nullptr);
+            if (fd < 0) {
+               continue;
+            }
+            if (accepted.fetch_add(1) < refusals) {
+               ::close(fd);
+               continue;
+            }
+            auto verack = p2pMessage("verack", {});
+            ::send(fd, verack.data(), verack.size(), 0);
+            fds.push_back(fd);
+         }
+         for (auto fd : fds) {
+            ::close(fd);
+         }
+      });
+
+      auto peer = std::make_shared<::Node::Core::P2P::Peer>(
+         "127.0.0.1", ntohs(addr.sin_port), "test", p2pMagic, false);
+      peer->registerInvTxCallback([](::Node::Core::P2P::InvVector) {});
+      peer->connectToNode(true);
+
+      auto waitFor = [](const std::function<bool()>& isDone) {
+         for (unsigned i = 0; i < 1000 && !isDone(); i++) {
+            std::this_thread::sleep_for(10ms);
+         }
+         return isDone();
+      };
+      EXPECT_TRUE(waitFor([&]{ return accepted.load() >= 2; }));
+      if (expectConnected) {
+         EXPECT_TRUE(waitFor([&]{ return peer->connected(); }));
+      } else {
+         EXPECT_FALSE(peer->connected());
+      }
+
+      //shutdown runs on its own thread so that a hang fails the test
+      auto shutdownDone = std::make_shared<std::promise<void>>();
+      auto shutdownFut = shutdownDone->get_future();
+      std::thread([peer, shutdownDone]() {
+         peer->shutdown();
+         shutdownDone->set_value();
+      }).detach();
+      EXPECT_EQ(shutdownFut.wait_for(10s), std::future_status::ready);
+
+      stop.store(true);
+      node.join();
+      ::close(listenFd);
+   };
+
+   ASSERT_NO_FATAL_FAILURE(runPeer(1, true));
+   ASSERT_NO_FATAL_FAILURE(runPeer(1000, false));
+}
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////

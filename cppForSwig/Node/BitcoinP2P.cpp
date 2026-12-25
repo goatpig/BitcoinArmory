@@ -1382,17 +1382,26 @@ void P2P::Peer::connectLoop(std::promise<void> connectedPromise)
 
    while (run_.load(std::memory_order_relaxed)) {
       //setup fresh connection
-      socket_ = std::make_unique<Socket>(addr_, port_, name_);
-      verackPromise_ = std::make_unique<std::promise<void>>();
-      auto verackFuture = verackPromise_->get_future();
-
-      if (!socket_->openSocket(false)) {
-         //wait some time to reconnect or until the condvar triggers
-         waitBeforeReconnect = std::min(
-            waitBeforeReconnect + RECONNECT_DELAY, 5000ms);
+      std::future<void> verackFuture;
+      {
+         //shutdown() either comes before this, or has a socket to shut down
          std::unique_lock<std::mutex> lock(connectLoopMutex_);
-         connectLoopCV_.wait_for(lock, waitBeforeReconnect);
-         continue;
+         if (!run_.load(std::memory_order_relaxed)) {
+            break;
+         }
+         socket_ = std::make_unique<Socket>(addr_, port_, name_);
+         verackPromise_ = std::make_unique<std::promise<void>>();
+         verackFuture = verackPromise_->get_future();
+         process_except_ = nullptr;
+
+         if (!socket_->openSocket(false)) {
+            //wait some time to reconnect or until the condvar triggers
+            waitBeforeReconnect = std::min(
+               waitBeforeReconnect + RECONNECT_DELAY, 5000ms);
+            connectLoopCV_.wait_for(lock, waitBeforeReconnect);
+            continue;
+         }
+         socket_->connectToRemote();
       }
 
       auto processThread = [this](void)->void
@@ -1402,8 +1411,13 @@ void P2P::Peer::connectLoop(std::promise<void> connectedPromise)
          } catch (...) {
             this->process_except_ = std::current_exception();
          }
+
+         //the connection is gone, the verack isn't coming if it hasn't yet
+         try {
+            verackPromise_->set_exception(std::make_exception_ptr(
+               Network::SocketError("disconnected before verack")));
+         } catch (const std::future_error&) {}
       };
-      socket_->connectToRemote();
       std::thread processThr(processThread);
 
       //send version payload
@@ -1432,7 +1446,6 @@ void P2P::Peer::connectLoop(std::promise<void> connectedPromise)
 
          //wait on verack
          verackFuture.get();
-         verackPromise_.reset();
          LOGINFO << std::format("{} is connected to Bitcoin node", name_);
          updateNodeStatus(true);
 
@@ -1445,8 +1458,11 @@ void P2P::Peer::connectLoop(std::promise<void> connectedPromise)
          //signal new blocks for good measure
          processInvBlock({});
       } catch (...) {
-         waitBeforeReconnect += RECONNECT_DELAY;
-         std::this_thread::sleep_for(waitBeforeReconnect);
+         waitBeforeReconnect = std::min(
+            waitBeforeReconnect + RECONNECT_DELAY, 5000ms);
+         std::unique_lock<std::mutex> lock(connectLoopMutex_);
+         connectLoopCV_.wait_for(lock, waitBeforeReconnect,
+            [this]{ return !run_.load(std::memory_order_relaxed); });
       }
 
       //wait on threads
@@ -1691,13 +1707,16 @@ int64_t P2P::Peer::getTimeStamp() const
 
 void P2P::Peer::shutdown()
 {
-   if (!run_.load(std::memory_order_relaxed)) {
-      return;
-   }
-   run_.store(false, std::memory_order_relaxed);
+   {
+      std::unique_lock<std::mutex> lock(connectLoopMutex_);
+      if (!run_.load(std::memory_order_relaxed)) {
+         return;
+      }
+      run_.store(false, std::memory_order_relaxed);
 
-   if (socket_ != nullptr) {
-      socket_->shutdown();
+      if (socket_ != nullptr) {
+         socket_->shutdown();
+      }
    }
    connectLoopCV_.notify_all();
    try {
