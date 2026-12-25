@@ -7242,6 +7242,109 @@ TEST_F(BridgeChainDataTests, RestoreSynchronize_Online)
    EXPECT_EQ(getAddress(bridge_, wltId, accId).addrStr, nextAddr);
 }
 
+TEST_F(BridgeChainDataTests, Synchronize_TwoAddressTypes)
+{
+   /*
+   An asset that's used on chain with 2 address types keeps the type it has
+   when that's one of them. With a type that isn't used, it goes to one that
+   is and stays there.
+   */
+   auto wltId = createAWallet(bridge_, 50ms, 10, false);
+   ASSERT_FALSE(wltId.empty());
+   auto accIds = getWalletAccountIds(bridge_, wltId);
+   ASSERT_EQ(accIds.size(), 1);
+   auto accId = *accIds.begin();
+   loadWallets({walletId_BCDE_});
+
+   auto setType = [this, &wltId, &accId](
+      const Wallets::AssetId& assetId, uint32_t type)->AddressData
+   {
+      uint64_t refId = rand();
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(refId);
+      auto request = toBridge.initWallet();
+      request.setWalletId(wltId);
+      request.setAccountId(accId);
+      auto typeReq = request.initSetAddressTypeFor();
+      auto serId = assetId.getSerializedKey(PROTO_ASSETID_PREFIX);
+      typeReq.setAssetId(capnp::Data::Builder(
+         (uint8_t*)serId.getPtr(), serId.getSize()));
+      typeReq.setAddressType(type);
+      auto rawReq = serializeCapnp(message);
+      pushRequest(bridge_, rawReq);
+
+      while (true) {
+         auto result = waitOnReply();
+         kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(result->data.getPtr()),
+            result->data.getSize() / sizeof(capnp::word));
+         capnp::FlatArrayMessageReader reader(words);
+         auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
+         if (fromBridge.which() == Codec::Bridge::FromBridge::REPLY) {
+            auto reply = fromBridge.getReply();
+            EXPECT_EQ(reply.getReferenceId(), refId);
+            EXPECT_TRUE(reply.getSuccess());
+            return capnToAddressData(
+               reply.getWallet().getSetAddressTypeFor());
+         }
+      }
+   };
+
+   const uint32_t typeP2PKH =
+      AddressEntryType::P2PKH | AddressEntryType::Uncompressed;
+   const uint32_t typeP2PK = AddressEntryType::P2PK | AddressEntryType::P2SH;
+   const uint32_t typeP2WPKH =
+      AddressEntryType::P2WPKH | AddressEntryType::P2SH;
+
+   auto addr = getAddress(bridge_, wltId, accId);
+   ASSERT_EQ(addr.type, typeP2PKH);
+   Wallets::AssetId assetId{Wallets::AddressAccountId::fromHex(accId),
+      ARMORY_LEGACY_ASSET_ACCOUNTID, addr.index};
+   auto addrP2SH = setType(assetId, typeP2PK);
+   ASSERT_EQ(addrP2SH.index, addr.index);
+   ASSERT_EQ(addrP2SH.type, typeP2PK);
+   ASSERT_NE(addrP2SH.addrStr, addr.addrStr);
+
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+   ASSERT_NO_FATAL_FAILURE(goOnlineAt(5));
+   auto signedTx = createAndSignTx(bridge_, walletId_BCDE_, accountId_BCDE_,
+      {}, {
+         { addr.addrStr, 1 * COIN },
+         { addrP2SH.addrStr, 2 * COIN }
+      }, TestChain::scrAddrC, 2, true, "privPass1");
+   broadcastZc(signedTx, false);
+
+   //the refresh for a registration synchronizes the wallet
+   auto dbId = getWalletData(bridge_, wltId, accId).dbId;
+   auto typeAfterSync = [this, &wltId, &accId, &dbId, &addr]()->uint32_t
+   {
+      EXPECT_TRUE(registerWallet(bridge_, wltId, accId, dbId));
+      EXPECT_EQ(getWalletBalance(bridge_, wltId, accId)[0], 3 * COIN);
+      auto wltData = getWalletData(bridge_, wltId, accId);
+      for (const auto& addrData : wltData.addresses) {
+         if (addrData.index == addr.index) {
+            return addrData.type;
+         }
+      }
+      return UINT32_MAX;
+   };
+
+   for (auto type : {typeP2PKH, typeP2PK}) {
+      setType(assetId, type);
+      for (unsigned i = 0; i < 3; i++) {
+         EXPECT_EQ(typeAfterSync(), type);
+      }
+   }
+
+   setType(assetId, typeP2WPKH);
+   auto type = typeAfterSync();
+   EXPECT_TRUE(type == typeP2PKH || type == typeP2PK) << type;
+   for (unsigned i = 0; i < 3; i++) {
+      EXPECT_EQ(typeAfterSync(), type);
+   }
+}
+
 TEST_F(BridgeChainDataTests, ZeroConf_SpendNew)
 {
    loadWallets({walletId_BCDE_});

@@ -241,9 +241,11 @@ bool WalletContainer::synchronizeAddressChainState()
 
    std::map<Wallets::AssetAccountId, Wallets::AssetKeyType> topIndexMap;
    std::map<Wallets::AssetId, AddressEntryType> addressesToUpdate;
+   std::set<Wallets::AssetId> matchingTypes;
    auto account = wallet_->getAccountForID(accountId_);
 
-   auto parseChainData = [&topIndexMap, &addressesToUpdate, accPtr=account]
+   auto parseChainData = [
+      &topIndexMap, &addressesToUpdate, &matchingTypes, accPtr=account]
    (const std::set<Types::ScrAddr>& scrAddrs)
    {
       for (const auto& scrAddr : scrAddrs) {
@@ -260,6 +262,8 @@ bool WalletContainer::synchronizeAddressChainState()
             auto addrPtr = accPtr->getAddressEntryForID(assetPair.first);
             if (addrPtr->getType() != assetPair.second) {
                addressesToUpdate.emplace(assetPair);
+            } else {
+               matchingTypes.emplace(assetPair.first);
             }
 
             //track top used index
@@ -307,6 +311,10 @@ bool WalletContainer::synchronizeAddressChainState()
 
    //with chain length established, we can force address types
    for (const auto& assetPair : addressesToUpdate) {
+      if (matchingTypes.find(assetPair.first) != matchingTypes.end()) {
+         //used with several types, the current one is fine
+         continue;
+      }
       wallet_->updateAddressEntryType(assetPair.first, assetPair.second);
    }
    return wasExtended;
