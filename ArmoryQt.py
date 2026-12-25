@@ -2142,9 +2142,12 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
    #############################################################################
    def addWalletToApplication(self, newWallet, walletIsNew=False):
       LOGINFO('addWalletToApplication')
-      self.wallets.add(newWallet)
+      accounts = [newWallet] + newWallet.loadOtherAccounts()
+      for account in accounts:
+         self.wallets.add(account)
       self.walletListChanged()
-      newWallet.register(walletIsNew)
+      for account in accounts:
+         account.register(walletIsNew)
 
    #############################################################################
    def removeWalletFromApplication(self, wltID):

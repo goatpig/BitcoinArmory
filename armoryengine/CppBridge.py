@@ -1145,6 +1145,15 @@ class BridgeWalletWrapper(ProtoWrapper):
       return reply.wallet.getAddress
 
    ####
+   def getAccountIds(self):
+      packet = self._getPacket(omitAccountId=True)
+      packet.wallet.getAccountIds = None
+
+      fut = self.send(packet)
+      reply = fut.getVal()
+      return list(reply.wallet.getAccountIds)
+
+   ####
    def getData(self):
       packet = self._getPacket()
 

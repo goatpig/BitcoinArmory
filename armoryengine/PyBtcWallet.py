@@ -148,11 +148,19 @@ class PyBtcWallet(object):
    #############################################################################
    ## setup routines
    @staticmethod
-   def loadFromBridge(walletId):
-      wallet = PyBtcWallet(wltId=walletId)
+   def loadFromBridge(walletId, accountId=None):
+      wallet = PyBtcWallet(wltId=walletId, accId=accountId)
       walletProto = wallet.bridgeWalletObj.getData()
       wallet.loadFromProto(walletProto)
       return wallet
+
+   def loadOtherAccounts(self):
+      '''
+      A PyBtcWallet is one account, the wallet it belongs to can have more
+      '''
+      return [PyBtcWallet.loadFromBridge(self.walletId, accId)
+         for accId in self.bridgeWalletObj.getAccountIds()
+         if accId != self.accountId]
 
    def loadFromProto(self, payload):
       self._walletId       = payload.walletId
