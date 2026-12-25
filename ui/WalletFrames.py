@@ -840,8 +840,8 @@ class WalletBackupFrame(ArmoryFrame):
       self.featuresTips[F.ProtImport] = createToolTipWidget(self.tr(
          '<i>This wallet <u>does not</u> currently have any imported '
          'addresses, so you can safely ignore this feature!</i> '
-         'When imported addresses are present, backups only protects those '
-         'imported before the backup was made.  You must replace that '
+         'When imported addresses are present, only digital backups protect '
+         'those imported before the backup was made.  You must replace that '
          'backup if you import more addresses! '))
 
       self.featuresTips[F.LostPass] = createToolTipWidget(self.tr(
@@ -937,8 +937,8 @@ class WalletBackupFrame(ArmoryFrame):
 
       if self.hasImportedAddr:
          self.featuresTips[self.FEATURES.ProtImport].setText(self.tr(
-            'When imported addresses are present, backups only protects those '
-            'imported before the backup was made!  You must replace that '
+            'When imported addresses are present, only digital backups protect '
+            'those imported before the backup was made!  You must replace that '
             'backup if you import more addresses! '
             '<i>Your wallet <u>does</u> contain imported addresses</i>.'))
 
@@ -997,7 +997,7 @@ class WalletBackupFrame(ArmoryFrame):
          if index == self.OPTIONS.Paper1:
             self.lblSelFeat.setText(self.tr('Single-Sheet Paper Backup'), bold=True)
             self.featuresImgs[self.FEATURES.ProtGen   ].setPixmap(chk())
-            self.featuresImgs[self.FEATURES.ProtImport].setPixmap(chk())
+            self.featuresImgs[self.FEATURES.ProtImport].setPixmap(_X_())
             self.featuresImgs[self.FEATURES.LostPass  ].setPixmap(chk())
             self.featuresImgs[self.FEATURES.Durable   ].setPixmap(chk())
             self.featuresImgs[self.FEATURES.Visual    ].setPixmap(chk())

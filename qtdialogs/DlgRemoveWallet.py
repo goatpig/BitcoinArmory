@@ -135,6 +135,10 @@ class DlgRemoveWallet(ArmoryDialog):
 
       self.chkPrintBackup = QtWidgets.QCheckBox(self.tr(
          'Print a paper backup of this wallet before deleting'))
+      if wlt.hasAnyImported():
+         self.chkPrintBackup.setText(self.tr(
+            'Print a paper backup of this wallet before deleting '
+            '(without the imported keys)'))
 
       if wlt.watchingOnly:
          ttipDelete = createToolTipWidget(self.tr(
