@@ -195,21 +195,21 @@ class PyBtcWallet(object):
       self.lastComputedChainIndex = dataProto.lookupCount
       self._highestUsedChainIndex = dataProto.useCount
 
+      #go by the list: findPooledAddresses only adds to the map
+      listed = set(self.linearAddr160List)
       for addr in dataProto.addressData:
          addrObj = PyBtcAddress(self)
          addrObj.loadFromProto(addr)
-         self.addAddress(addrObj, updateOnly=True)
+         if addrObj.getPrefixedAddr() not in listed:
+            self.addAddress(addrObj)
 
    def updateBalancesAndCount(self):
       result = self.bridgeWalletObj.getBalanceAndCount()
       self.balance = Balances.fromProto(result)
 
    ####
-   def addAddress(self, addrObj, updateOnly: bool=False):
+   def addAddress(self, addrObj):
       prefixedHash = addrObj.getPrefixedAddr()
-      if prefixedHash in self.addrMap and updateOnly:
-         return
-
       if addrObj.parentWallet == None:
          addrObj.parentWallet = self
       self.addrMap[prefixedHash] = addrObj
