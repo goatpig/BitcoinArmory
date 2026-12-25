@@ -207,7 +207,7 @@ void StoredHeader::unserializeHeader(BinaryRefReader brr,
       Cryptography::Hash::getHash256(rawHeader_, (uint8_t*)&thisHash_.data);
 
       numTx_ = brr.get_var_int();
-      if (numTx_ > 0x3FFF) {
+      if (numTx_ > Types::TX_KEY_MAX) {
          throw std::runtime_error(std::format("numTx > 16383"));
       }
       for (size_t i = 0; i < numTx_; i++) {
@@ -248,7 +248,7 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
    std::vector<Types::TxHash> allTxHashes;
    try {
       numTx_ = brr.get_var_int();
-      if (numTx_ > 0x3FFF) {
+      if (numTx_ > Types::TX_KEY_MAX) {
          throw std::runtime_error(std::format("numTx > 16383"));
       }
       allTxHashes.reserve(numTx_);
