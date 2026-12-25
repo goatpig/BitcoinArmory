@@ -449,7 +449,9 @@ class DlgShowKeyList(ArmoryDialog):
          if self.chkList['PubKeyHash'].isChecked() and pubKey:
             L.append('   Hash160   : ' + fmtBin(hash160(pubKey)))
          if self.chkList['PrivB58'].isChecked() and privKey:
-            pB58 = encodePrivKeyBase58(privKey)
+            # 33 byte public key: compressed, flagged by a trailing 01
+            comprByte = b'\x01' if len(pubKey) == 33 else b''
+            pB58 = encodePrivKeyBase58(privKey + comprByte)
             pB58Stretch = whitespace.join(
                [pB58[i:i + 6] for i in range(0, len(pB58), 6)])
             L.append('   PrivBase58: ' + pB58Stretch)
