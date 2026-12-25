@@ -62,30 +62,15 @@ namespace Armory
 
    namespace Network
    {
-      class WebSocketMessagePartial;
       class CapnpReader;
    }
 };
 
 class BlockDataManagerThread;
 
-template<class T, typename ...Args>
-static BinaryData serializeDBValue(const T &o, const Args &...a)
-{
-   BinaryWriter wr;
-   o.serializeDBValue(wr, a...);
-   return wr.getData();
-}
-
 namespace TestUtils
 {
    const std::filesystem::path dataDir("../reorgTest");
-
-   // This function assumes src to be a zero terminated sanitized string with
-   // an even number of [0-9a-f] characters, and target to be sufficiently large
-   void hex2bin(const char* src, unsigned char* target);
-
-   int char2int(char input);
 
    bool searchFile(const std::filesystem::path&, BinaryData&);
    uint32_t getTopBlockHeightInDB(BlockDataManager*, DB_SELECT);

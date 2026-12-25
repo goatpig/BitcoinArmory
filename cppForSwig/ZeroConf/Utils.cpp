@@ -9,6 +9,7 @@
 
 #include "Utils.h"
 #include <Utils/BtcUtils.h>
+#include <Utils/varint.h>
 #include <Utils/ArmoryConfig.h>
 #include <BlockchainDatabase/ScrAddrFilter.h>
 #include <BlockchainDatabase/lmdb_wrapper.h>
@@ -592,6 +593,7 @@ ParsedTx::ParsedTx(const Types::TxKey& key) :
    zcKey_{key}
 {}
 
+////////
 void ParsedTx::setTx(BinaryDataRef data, uint32_t txTime)
 {
    if (tx_ != nullptr) {
@@ -599,9 +601,40 @@ void ParsedTx::setTx(BinaryDataRef data, uint32_t txTime)
    }
    tx_ = std::make_shared<Tx>(data);
    tx_->setTxTime(txTime);
-   //tx_->setTxIndex(txIndex_);
+   tx_->setTxKey(getKey());
 }
 
+void ParsedTx::setFromRawDbValue(BinaryDataRef data)
+{
+   if (tx_ != nullptr) {
+      throw std::runtime_error("tx is already set");
+   }
+   if (data.getSize() < 41) {
+      throw BtcUtils::BlockDeserializingException(
+         "zeroconf tx record is too short");
+   }
+
+   BinaryRefReader dataReader{data};
+   auto txSize = dataReader.get_uint32_t();
+   auto timestamp = dataReader.get_uint32_t();
+   auto txHash = dataReader.get_BinaryData(32);
+   if (txSize != dataReader.getSizeRemaining()) {
+      throw BtcUtils::BlockDeserializingException(std::format(
+         "zeroconf tx announced size mismatch: {} vs {}",
+         txSize, dataReader.getSizeRemaining()
+      ));
+   }
+
+   tx_ = std::make_shared<Tx>(dataReader);
+   if (txHash != getTxHash()) {
+      throw BtcUtils::BlockDeserializingException(
+         "tx hash mismatch in zeroconf record");
+   }
+   tx_->setTxTime(timestamp);
+   tx_->setTxKey(getKey());
+}
+
+////////
 void ParsedTx::setTxHash(const BinaryData& hash)
 {
    txHash_ = hash;
@@ -650,7 +683,7 @@ void ParsedTx::resetInputResolution(InputResolution mode)
 const Types::TxHash& ParsedTx::getTxHash() const
 {
    if (txHash_.empty()) {
-      txHash_ = std::move(tx_->getThisHash());
+      txHash_ = tx_->getThisHash();
    }
    return txHash_;
 }

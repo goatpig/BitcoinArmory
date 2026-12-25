@@ -127,6 +127,7 @@ namespace Armory
          ParsedTx(const Types::TxKey&);
 
          void setTx(BinaryDataRef, uint32_t);
+         void setFromRawDbValue(BinaryDataRef);
          void setTxHash(const Types::TxHash&);
          void resetInputResolution(InputResolution);
 

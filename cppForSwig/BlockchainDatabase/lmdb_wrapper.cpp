@@ -131,10 +131,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 // exceptions
-FilterException::FilterException(const std::string& err) :
-   std::runtime_error(err)
-{}
-
 LmdbWrapperException::LmdbWrapperException(const std::string& err) :
    std::runtime_error(err)
 {}
@@ -156,6 +152,11 @@ void DBTransaction::insert(const LMDB::DataRef& key, const LMDB::DataRef& val)
 void DBTransaction::erase(const LMDB::DataRef& key)
 {
    dbtx_.erase(key);
+}
+
+void DBTransaction::drop()
+{
+   dbtx_.drop();
 }
 
 LMDB::DataRef DBTransaction::get(const LMDB::DataRef& key) const
@@ -776,159 +777,88 @@ void LMDBBlockDatabase::readAllHeaders(
          continue;
       }
 
-      //key is uniqueID in BE
       Types::BlockKey blockKey;
       std::memcpy(&blockKey, keyRef.getPtr(), sizeof(Types::BlockKey));
       if (blockKey == 0xFFFFFFFF) {
          //we've hit the SDBI entry, we are done
          return;
       }
-      Types::BlockId uniqueID = Types::getBlockIdFromKey(blockKey);
 
-      //header data
-      auto brrVal = ldbIter.getValueReader();
       auto regHead = std::make_shared<BlockHeader>(
-         brrVal.get_BinaryDataRef(HEADER_SIZE));
-
-      //metadata
-      regHead->setBlockSize(brrVal.get_uint32_t());
-      regHead->setNumTx(brrVal.get_uint32_t());
-      regHead->setBlockFileOffset(brrVal.get_uint64_t());
-      regHead->setBlockFileId(brrVal.get_uint16_t());
-      regHead->setUniqueID(uniqueID);
-      regHead->setMerkleValid((bool)brrVal.get_uint8_t());
-
+         blockKey, ldbIter.getValueRef());
       callback(regHead);
    } while (ldbIter.advanceAndRead());
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// Puts bare header into HEADERS DB
-void LMDBBlockDatabase::putBareHeader(const StoredHeader& sbh)
+void LMDBBlockDatabase::putHeader(const BlockHeader& header)
 {
-   if (!sbh.isInitialized()) {
-      LOGERR << "Attempting to put uninitialized bare header into DB";
-      return;
-   }
-
-   if (sbh.uniqueID == UINT32_MAX) {
+   if (header.getUniqueID() == UINT32_MAX) {
       throw LmdbWrapperException("Attempted to put a header with no ID");
    }
-
-   Types::BlockKey blockKey = Types::getBlockKeyFromId(sbh.uniqueID);
-   LMDB::DataRef keyRef{4, (const char*)&blockKey};
-
+   Types::BlockKey blockKey = Types::getBlockKeyFromId(header.getUniqueID());
    BinaryWriter bwData;
-   sbh.serializeDBValue(bwData);
-   LMDB::DataRef valRef{bwData.getSize(), bwData.getDataRef().getPtr()};
+   header.serialize(bwData);
 
    auto tx = beginTransaction(DB_SELECT::HEADERS, LMDB::Mode::ReadWrite);
+   LMDB::DataRef keyRef{sizeof(Types::BlockKey), (const char*)&blockKey};
+   LMDB::DataRef valRef{bwData.getSize(), bwData.getDataRef().getPtr()};
    tx->insert(keyRef, valRef);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void LMDBBlockDatabase::putStoredZC(StoredTx& stx, const Types::TxKey& zcKey)
+void LMDBBlockDatabase::storeZeroConfTx(
+   const Types::TxKey& zcKey, const Tx& txObj)
 {
-   BinaryWriter bwKey{9};
-   bwKey.put_uint8_t((uint8_t)DbPrefix::ZCDATA);
-   bwKey.put_uint64_t(zcKey);
-   LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
+   LMDB::DataRef keyRef{ sizeof(Types::TxKey), (const uint8_t*)&zcKey};
 
-   // Now add the base Tx entry in the BLKDATA DB.
    BinaryWriter bwVal;
-   stx.serializeDBValue(bwVal, Config::DBSettings::getDbType());
-   bwVal.put_uint32_t(stx.unixTime);
+   bwVal.put_uint32_t(txObj.getSize());
+   bwVal.put_uint32_t(txObj.getTxTime());
+   bwVal.put_BinaryData(txObj.getThisHash());
+   bwVal.put_BinaryData(txObj.serialize());
    LMDB::DataRef valRef{bwVal.getSize(), bwVal.getDataRef().getPtr()};
 
    auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
    tx->insert(keyRef, valRef);
-
-   // Make sure all the parameters of the TxOut are set right
-   for (auto& stxoPair : stx.stxoMap) {
-      stxoPair.second.txVersion = READ_UINT32_LE(stx.dataCopy.getPtr());
-      stxoPair.second.txIndex = stx.txIndex;
-      stxoPair.second.txOutIndex = stxoPair.first;
-      auto zcStxoKey = Types::constructTxIOKeyFromTxKey(
-         zcKey, stxoPair.second.txOutIndex);
-      putStoredZcTxOut(stxoPair.second, zcStxoKey);
-   }
 }
 
-////////////////////////////////////////////////////////////////////////////////
-bool LMDBBlockDatabase::getStoredZC(StoredTx& stx, const Types::TxKey& zcKey) const
+Tx LMDBBlockDatabase::getZeroConfTx(const Types::TxKey& zcKey) const
 {
-   //only by zcKey
-   BinaryData zcDbKey;
-   zcDbKey.resize(7);
-   uint8_t* ptr = zcDbKey.getPtr();
-   ptr[0] = (uint8_t)DbPrefix::ZCDATA;
-   memcpy(ptr + 1, &zcKey, 6);
+   BinaryDataRef keyRef{(const uint8_t*)&zcKey, sizeof(Types::TxKey)};
 
    auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadOnly);
    auto ldbIter = tx->getIterator();
-   if (!ldbIter.seekToStartsWith(zcDbKey)) {
-      return false;
+   if (!ldbIter.seekToExact(keyRef)) {
+      throw std::out_of_range(std::format("no zctx at this key: {:x}", zcKey));
    }
 
-   size_t nbytes = 0;
-   do {
-      auto keyRef = ldbIter.getKeyRef();
-      if (keyRef.getSize() != 9) {
-         LOGERR << "Unexpected ZERO_CONF entry while iterating";
-         return false;
-      }
-      Types::TxKey txKey;
-      std::memcpy(&txKey, ldbIter.getKeyRef().getPtr() + 1, sizeof(Types::TxKey));
+   auto valueReader = ldbIter.getValueReader();
+   if (valueReader.getSize() < 41) {
+      //value has to be big enough to house size + timestamp + hash + tx
+      throw BtcUtils::BlockDeserializingException(
+         "zeroconf tx on db is too short");
+   }
 
-      // Stop if txio keys mismatch zc key
-      if (Types::getTxKeyFromTxIOKey(txKey) != zcKey) {
-         break;
-      }
+   auto txSize = valueReader.get_uint32_t();
+   auto timestamp = valueReader.get_uint32_t();
+   auto txHash = valueReader.get_BinaryData(32);
+   if (txSize != valueReader.getSizeRemaining()) {
+      throw BtcUtils::BlockDeserializingException(std::format(
+         "announced tx size mismatch: {} vs {}",
+         txSize, valueReader.getSizeRemaining()
+      ));
+   }
 
-      // Now actually process the iter value
-      if (!Types::isThisATxIOKey(txKey)) {
-         // Get everything else from the iter value
-         try {
-            stx.unserializeDBValue(ldbIter.getValueRef());
-         } catch (const VersionMismatchError&) {
-            //don't choke on bad stx deser
-            return false;
-         }
-         nbytes += stx.dataCopy.getSize();
-      } else {
-         auto txOutIdx = Types::getTxIOIndexFromTxIOKey(txKey);
-         auto& stxo = stx.stxoMap[txOutIdx];
-         try {
-            stxo.unserializeDBValue(ldbIter.getValueRef());
-         } catch (const VersionMismatchError&) {
-            //don't choke on bad stxo deser
-            return false;
-         }
-         stxo.parentHash = stx.thisHash;
-         stxo.txVersion  = stx.version;
-         stxo.txOutIndex = txOutIdx;
-         nbytes += stxo.dataCopy.getSize();
-      }
-   } while (ldbIter.advanceAndRead(DbPrefix::ZCDATA));
-
-   stx.numBytes = stx.haveAllTxOut() ? nbytes : UINT32_MAX;
-   return true;
-}
-
-void LMDBBlockDatabase::putStoredZcTxOut(const StoredTxOut& stxo,
-   const Types::TxIOKey& zcKey)
-{
-   BinaryWriter bwKey{sizeof(Types::TxIOKey) + 1};
-   bwKey.put_uint8_t((uint8_t)DbPrefix::ZCDATA);
-   bwKey.put_uint64_t(zcKey);
-   LMDB::DataRef keyRef{bwKey.getSize(), bwKey.getDataRef().getPtr()};
-
-   BinaryWriter bwVal;
-   stxo.serializeDBValue(bwVal);
-   LMDB::DataRef valRef{bwVal.getSize(), bwVal.getDataRef().getPtr()};
-
-   auto tx = beginTransaction(DB_SELECT::ZERO_CONF, LMDB::Mode::ReadWrite);
-   tx->insert(keyRef, valRef);
+   Tx result{valueReader}; //will throw if deser fails
+   if (txHash != result.getThisHash()) {
+      throw BtcUtils::BlockDeserializingException(std::format(
+         "tx does not match the announced hash: {} vs {}",
+         txHash.toHexStr(), result.getThisHash().toHexStr()
+      ));
+   }
+   result.setTxTime(timestamp);
+   result.setTxKey(zcKey);
+   return result;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1078,12 +1008,6 @@ void LMDBBlockDatabase::openDB(DB_SELECT db)
 {
    auto dbPtr = getDbPtr(db);
    dbPtr->open();
-}
-
-void LMDBBlockDatabase::closeDB(DB_SELECT db)
-{
-   auto dbPtr = getDbPtr(db);
-   dbPtr->close();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

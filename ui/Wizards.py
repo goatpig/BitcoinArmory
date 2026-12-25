@@ -12,7 +12,7 @@
 
 from qtpy import QtCore, QtGui, QtWidgets
 
-from armoryengine.ArmoryUtils import USE_TESTNET, USE_REGTEST, int_to_binary, \
+from armoryengine.ArmoryUtils import IS_TEST_NETWORK, NETWORK_NAME, int_to_binary, \
    LOGDEBUG
 from ui.WalletFrames import NewWalletFrame, SetPassphraseFrame, \
    VerifyPassphraseFrame, WalletBackupFrame, WalletProgressFrame, \
@@ -43,11 +43,9 @@ class ArmoryWizard(QtWidgets.QWizard):
 
       # Need to adjust the wizard frame size whenever the page changes.
       self.currentIdChanged.connect(self.fitContents)
-      if USE_TESTNET:
-         self.setWindowTitle('Armory - Bitcoin Wallet Management [TESTNET]')
-         self.setWindowIcon(QtGui.QIcon('img/armory_icon_green_32x32.png'))
-      elif USE_REGTEST:
-         self.setWindowTitle('Armory - Bitcoin Wallet Management [REGTEST]')
+      if IS_TEST_NETWORK:
+         self.setWindowTitle(
+            f'Armory - Bitcoin Wallet Management [{NETWORK_NAME.upper()}]')
          self.setWindowIcon(QtGui.QIcon('img/armory_icon_green_32x32.png'))
       else:
          self.setWindowTitle('Armory - Bitcoin Wallet Management')

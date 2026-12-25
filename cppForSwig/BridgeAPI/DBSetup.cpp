@@ -653,8 +653,12 @@ BdvPtr Armory::Bridge::setupClientConnection(
 std::filesystem::path Node::Core::findDatadir()
 {
    auto home = FileUtils::getUserHomePath();
+   const auto& subdir = Config::BitcoinSettings::getNetworkSubdir();
    for (const auto& candidate : satoshiDirCandidates) {
       std::filesystem::path dataDir = home / candidate;
+      if (!subdir.empty()) {
+         dataDir /= subdir;
+      }
 
       //look for /blocks folder
       auto blocksDir = getBlocksDir(dataDir);
@@ -849,24 +853,18 @@ void AutomationContext::automateSatoshi()
 
    //setup argv
    auto datadir = satoshiDir_;
-   if (Config::BitcoinSettings::getMode() == Config::NETWORK_MODE_TESTNET) {
-      if (satoshiDir_.stem() == "testnet3") {
-         datadir = satoshiDir_.parent_path();
-      }
-   } else if (Config::BitcoinSettings::getMode() == Config::NETWORK_MODE_REGTEST) {
-      if (satoshiDir_.stem() == "regtest") {
-         datadir = satoshiDir_.parent_path();
-      }
+   const auto& subdir = Config::BitcoinSettings::getNetworkSubdir();
+   if (!subdir.empty() && satoshiDir_.stem() == subdir) {
+      datadir = satoshiDir_.parent_path();
    }
 
    std::vector<std::string> args{
       std::format("--rpcauth={}:{}${}", rpcLogin_, salt, saltedPass.toHexStr()),
       {"--disablewallet"}
    };
-   if (Config::BitcoinSettings::getMode() == Config::NETWORK_MODE_TESTNET) {
-      args.emplace_back("--testnet");
-   } else if (Config::BitcoinSettings::getMode() == Config::NETWORK_MODE_REGTEST) {
-      args.emplace_back("--regtest");
+   const auto& networkFlag = Config::BitcoinSettings::getNetworkFlag();
+   if (!networkFlag.empty()) {
+      args.emplace_back("--" + networkFlag);
    }
    auto result = spawnProcess(satoshiBin_,
       {{"--datadir", datadir}},
@@ -982,18 +980,9 @@ void AutomationContext::automateDb()
       std::format("--satoshi-port={}", Config::NetworkSettings::btcPort()),
       std::format("--satoshirpc-port={}", Config::NetworkSettings::rpcPort())
    };
-   switch (Config::BitcoinSettings::getMode())
-   {
-      case Config::NETWORK_MODE_TESTNET:
-         args.emplace_back("--testnet");
-         break;
-
-      case Config::NETWORK_MODE_REGTEST:
-         args.emplace_back("--regtest");
-         break;
-
-      default:
-         break;
+   const auto& networkFlag = Config::BitcoinSettings::getNetworkFlag();
+   if (!networkFlag.empty()) {
+      args.emplace_back("--" + networkFlag);
    }
 
    switch (dbInitMode_)
