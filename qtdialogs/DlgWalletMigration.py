@@ -478,7 +478,10 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
          if notif.which() == 'controlPass':
             self.processSetNewPassphrase(False)
          elif notif.which() == 'privatePass':
-            choice = self.promptPassphraseReuseChoice()
+            # there is nothing to reuse if the wallet wasn't encrypted
+            choice = 'new'
+            if self.storedPassphrase:
+               choice = self.promptPassphraseReuseChoice()
             if choice == 'reuse':
                # User chose to reuse old passphrase
                self.processSetNewPassphrase(True, reusePassphrase=True)
@@ -674,14 +677,9 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
          self.tr('Migration Cancelled'),
          self.tr('Wallet migration was cancelled.')
       )
-      self.migrationFailed = True
-      self.stack.setCurrentWidget(self.walletProgressPage)
-      self.walletProgressPage.pageFrame.progressBar.hide()
-      # Show failure message
-      if not self.resultLabel:
-         self.createFailureLabel(
-            f"Migration of Wallet {self.walletData.walletId} failed!")
-      self.doneBtn.setEnabled(True)
+      # The bridge is waiting on the passphrase. Once it's told, it removes the
+      # file it had created and replies, the failure is shown then.
+      self.reject()
 
    ####
    def closeEvent(self, event):
