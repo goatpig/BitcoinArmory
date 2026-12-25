@@ -6,7 +6,10 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
+#include <fstream>
+
 #include "BridgeTestUtils.h"
+#include "Wallets/Seeds/Backups.h"
 
 ////////////////////////////////////////////////////////////////////////////////
 // BridgeWalletTests
@@ -271,6 +274,48 @@ protected:
          return {};
       }
       return std::chrono::milliseconds(reply.getWallet().getGetUnlockTime());
+   }
+
+   std::tuple<std::string, std::vector<std::string>, std::filesystem::path>
+   createWalletWithBackup(const std::string& ctrlPass)
+   {
+      //a wallet on a new root, not loaded in the bridge: its id, the lines of
+      //its paper backup and its file
+      auto wltPtr = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_Armory>(),
+         Wallets::IO::CreateWalletParams{
+            homedir,
+            {1ms, 0, SecureBinaryData::fromString("privpass")},
+            {1ms, 0, SecureBinaryData::fromString(ctrlPass)},
+            nullptr, 4});
+      auto lock = wltPtr->lockDecryptedContainer(
+         [](const std::set<Wallets::EncryptionKeyId>&)->Passphrase::Result
+         {
+            return { SecureBinaryData::fromString("privpass"), true };
+         });
+      auto backup = Seeds::Helpers::getWalletBackup(wltPtr, true);
+      auto backupE16 = dynamic_cast<Seeds::Backup_Easy16*>(backup.get());
+      if (backupE16 == nullptr) {
+         return {};
+      }
+      return {
+         wltPtr->getID(),
+         {
+            std::string{backupE16->getRoot(Seeds::LineIndex::One, false)},
+            std::string{backupE16->getRoot(Seeds::LineIndex::Two, false)}
+         },
+         wltPtr->getDbFilename() };
+   }
+
+   std::set<std::string> getWalletFiles() const
+   {
+      std::set<std::string> result;
+      for (const auto& entry : std::filesystem::directory_iterator{homedir}) {
+         if (entry.path().extension() == ".lmdb") {
+            result.emplace(entry.path().filename().string());
+         }
+      }
+      return result;
    }
 
    std::pair<std::string, std::string> loadWOWallet()
@@ -1835,6 +1880,128 @@ TEST_F(BridgeWalletTests, ExportPrivateKeysEncrypted)
       EXPECT_EQ(restoredKeys.size(), originalKeys.size())
          << "restored " << restoredKeys.size() << " keys, expected "
          << originalKeys.size();
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, RestoreWallet_ReplaceWatchingOnly)
+{
+   //restore the full wallet over its watching-only copy: they have the same
+   //wallet id, but their files don't have the same name
+   auto [walletId, lines, fullPath] = createWalletWithBackup({});
+   ASSERT_FALSE(walletId.empty());
+   auto woPath = Wallets::AssetWallet::forkWatchingOnly(
+      {fullPath, {}}, {1ms, 0, {}});
+   std::filesystem::remove(fullPath);
+
+   auto wallets = loadWallets(bridge_);
+   ASSERT_EQ(wallets.size(), 1U);
+   ASSERT_TRUE(wallets.at(walletId).watchingOnly);
+
+   restoreWallet(bridge_, lines, walletId,
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+      "newpass", 1ms, 0, false, 500);
+
+   //the replaced file is gone, or it would be loaded on the next start
+   EXPECT_FALSE(std::filesystem::exists(woPath));
+   EXPECT_EQ(getWalletFiles(), std::set<std::string>{
+      fullPath.filename().string()});
+   EXPECT_FALSE(getWalletData(bridge_, walletId, {}).watchingOnly);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, RestoreWallet_WatchingOnlyOverFull)
+{
+   //the watching-only backup of a loaded wallet can't replace it
+   auto [walletId, lines, path] = createWalletWithBackup({});
+   ASSERT_FALSE(walletId.empty());
+   std::vector<std::string> woLines;
+   {
+      auto wltPtr = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(
+         Wallets::AssetWallet::loadMainWalletFromFile({path, {}}));
+      auto backup = Seeds::Helpers::getWalletBackup(wltPtr, false);
+      auto backupWO = dynamic_cast<Seeds::Backup_Easy16Public*>(backup.get());
+      ASSERT_NE(backupWO, nullptr);
+      woLines = {
+         std::string{backupWO->getBackupId()},
+         std::string{backupWO->getPublicRoot(Seeds::LineIndex::One)},
+         std::string{backupWO->getPublicRoot(Seeds::LineIndex::Two)},
+         std::string{backupWO->getChaincode(Seeds::LineIndex::One)},
+         std::string{backupWO->getChaincode(Seeds::LineIndex::Two)}
+      };
+   }
+   ASSERT_FALSE(loadWallets(bridge_).at(walletId).watchingOnly);
+
+   //fails with a prompt instead of the reply
+   EXPECT_ANY_THROW(restoreWallet(bridge_, woLines, walletId,
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+      {}, 1ms, 0, false, 500));
+   EXPECT_EQ(getWalletFiles(), std::set<std::string>{
+      path.filename().string()});
+   EXPECT_FALSE(getWalletData(bridge_, walletId, {}).watchingOnly);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, RestoreWallet_LoadedFromElsewhere)
+{
+   //the wallet was loaded from a file that isn't in the datadir (a backup on
+   //a USB key): the restore doesn't touch that file
+   auto [walletId, lines, path] = createWalletWithBackup({});
+   ASSERT_FALSE(walletId.empty());
+   std::filesystem::path otherDir{"./otherdir"};
+   FileUtils::removeDirectory(otherDir);
+   std::filesystem::create_directory(otherDir);
+   auto otherPath = otherDir / "backup.lmdb";
+   std::filesystem::rename(path, otherPath);
+
+   {
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(rand());
+      toBridge.initUtils().setImportWallet(otherPath.string());
+      auto rawReq = serializeCapnp(message);
+      pushRequest(bridge_, rawReq);
+      waitOnReply();
+   }
+   ASSERT_EQ(loadWallets(bridge_).size(), 1U);
+
+   restoreWallet(bridge_, lines, walletId,
+      Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+      "newpass", 1ms, 0, false, 500);
+   EXPECT_TRUE(std::filesystem::exists(otherPath));
+   EXPECT_EQ(getWalletFiles(), std::set<std::string>{
+      path.filename().string()});
+
+   bridge_.reset();
+   FileUtils::removeDirectory(otherDir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, RestoreWallet_FileNotLoaded)
+{
+   //the wallet is in the datadir, but it isn't loaded: its control header is
+   //encrypted. A restore has to keep the file: labels, comments and imported
+   //keys aren't in the backup.
+   auto [walletId, lines, path] = createWalletWithBackup("ctrlPass");
+   ASSERT_FALSE(walletId.empty());
+   auto readFile = [](const std::filesystem::path& path)
+   {
+      std::ifstream file(path, std::ios::binary);
+      return std::string{std::istreambuf_iterator<char>(file), {}};
+   };
+   const auto original = readFile(path);
+   ASSERT_FALSE(original.empty());
+   ASSERT_TRUE(loadWallets(bridge_).empty());
+
+   auto oldPath = FileUtils::appendTagToPath(path, "_old");
+   for (unsigned i = 0; i < 2; i++) {
+      restoreWallet(bridge_, lines, walletId,
+         Codec::Bridge::WalletBackup::Type::ARMORY200_A,
+         "newpass", 1ms, 0, false, 500);
+      EXPECT_EQ(getWalletFiles(), (std::set<std::string>{
+         path.filename().string(), oldPath.filename().string()}));
+      EXPECT_TRUE(readFile(oldPath) == original);
+      EXPECT_FALSE(readFile(path) == original);
    }
 }
 

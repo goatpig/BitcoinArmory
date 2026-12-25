@@ -2301,6 +2301,17 @@ void CppBridge::restoreWallet(
          auto newWltID = restoreResult.wltPtr->getID();
          auto newWltPath = restoreResult.wltPtr->getDbFilename();
 
+         if (isWO && wltManager_->hasWallet(newWltID)) {
+            //the private keys in the loaded wallet aren't in this backup
+            auto loadedWlt = std::dynamic_pointer_cast<
+               Wallets::AssetWallet_Single>(
+                  wltManager_->getContainer(newWltID)->getWalletPtr());
+            if (loadedWlt == nullptr || !loadedWlt->isWatchingOnly()) {
+               throw std::runtime_error("the full wallet is loaded, a "
+                  "watching-only backup can't replace it");
+            }
+         }
+
          //are we merging this wallet or overwriting an existing one?
          std::filesystem::path oldWltPath;
          if (restoreResult.merge && wltManager_->hasWallet(newWltID)) {
@@ -2340,16 +2351,42 @@ void CppBridge::restoreWallet(
             restoreResult.wltPtr.reset();
          }
 
+         //never write over another file, it could be the only copy
+         auto setAside = [](const std::filesystem::path& path)
+         {
+            auto oldPath = path;
+            do {
+               oldPath = FileUtils::appendTagToPath(oldPath, "_old");
+            } while (std::filesystem::exists(oldPath));
+            std::filesystem::rename(path, oldPath);
+            return oldPath;
+         };
+
          if (wltManager_->hasWallet(newWltID)) {
             //unload existing wallet & rename it
             oldWltPath = wltManager_->unloadWallet(newWltID);
             if (!oldWltPath.empty()) {
-               oldWltPath = FileUtils::appendTagToPath(oldWltPath, "_old");
+               //a wallet can be loaded from elsewhere, leave that file alone
+               auto fullPath = std::filesystem::absolute(oldWltPath);
+               std::error_code ec;
+               if (std::filesystem::equivalent(
+                  fullPath.parent_path(), wltManager_->getWalletsDir(), ec)) {
+                  oldWltPath = setAside(oldWltPath);
+               } else {
+                  oldWltPath.clear();
+               }
             }
          }
 
          //move new wallet file in datadir
          auto newPath = wltManager_->getWalletsDir() / newWltPath.filename();
+         if (std::filesystem::exists(newPath)) {
+            //the file of a wallet that isn't loaded: keep it, it can have
+            //data that isn't in the backup
+            auto keptPath = setAside(newPath);
+            LOGWARN << "[restoreFromBackup] existing file kept as: " <<
+               keptPath.string();
+         }
          std::filesystem::rename(newWltPath, newPath);
 
          //reload new wallet
