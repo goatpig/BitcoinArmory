@@ -194,6 +194,8 @@ class PyBtcWallet(object):
       dataProto = self.bridgeWalletObj.getData()
       self.lastComputedChainIndex = dataProto.lookupCount
       self._highestUsedChainIndex = dataProto.useCount
+      self.useEncryption = dataProto.usesEncryption
+      self.kdfMemoryReq = dataProto.kdfMemReq * (1024**2)
 
       #go by the list: findPooledAddresses only adds to the map
       listed = set(self.linearAddr160List)

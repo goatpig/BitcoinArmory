@@ -174,6 +174,11 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
                QtWidgets.QMessageBox.Ok
             )
          else:
+            #all the accounts of a wallet share its passphrase
+            accounts = self.main.wallets.getAccountsForWallet(
+               self.wallet.walletId)
+            for wlt in accounts.values():
+               wlt.syncData()
             QtWidgets.QMessageBox.information(self, self.tr('Success'),
                self.tr('Passphrase was changed successfully!'),
                QtWidgets.QMessageBox.Ok
