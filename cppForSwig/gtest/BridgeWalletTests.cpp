@@ -2583,6 +2583,45 @@ TEST_F(BridgeWalletTests, ForkWO_UnknownWallet)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, ForkWO_Imports)
+{
+   //the public data doesn't carry the imported keys, the wallet stays as is
+   auto walletId = createImportWallet(homedir,
+      {TestChain::privKeyAddrB, TestChain::privKeyAddrC});
+   const auto files = getWalletFileNames();
+   ASSERT_EQ(loadWallets(bridge_).size(), 1U);
+
+   auto [success, error] = forkWatchingOnly(walletId, {});
+   EXPECT_FALSE(success);
+   EXPECT_NE(error.find("imported keys"), std::string::npos) << error;
+   EXPECT_EQ(getWalletFileNames(), files);
+   EXPECT_FALSE(getWalletData(bridge_, walletId, {}).watchingOnly);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, ForkWO_FileExists)
+{
+   auto wlt = createUsedWallet(
+      std::make_unique<Seeds::ClearTextSeed_Armory>(), {});
+   const std::string walletId = wlt->getID();
+   wlt.reset();
+   loadWallets(bridge_);
+
+   auto [success, woPath] = forkWatchingOnly(walletId, {});
+   ASSERT_TRUE(success) << woPath;
+   const auto files = getWalletFileNames();
+   ASSERT_EQ(files.size(), 2U);
+   const auto woTime = std::filesystem::last_write_time(woPath);
+
+   //the error says which file is in the way
+   auto [again, error] = forkWatchingOnly(walletId, {});
+   EXPECT_FALSE(again);
+   EXPECT_NE(error.find(woPath), std::string::npos) << error;
+   EXPECT_EQ(getWalletFileNames(), files);
+   EXPECT_EQ(std::filesystem::last_write_time(woPath), woTime);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, Signer_FromTxSigCollect_Malformed)
 {
    //a valid USTX: one p2pkh input, one output
