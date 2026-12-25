@@ -1084,6 +1084,55 @@ TEST_F(DerivationTests, BIP32_Tests)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(DerivationTests, BIP32_SeveralThreads)
+{
+   //derive from the seed, hardened and soft, private and public
+   auto derive = [this](unsigned id)->SecureBinaryData
+   {
+      BIP32_Node node;
+      node.initFromSeed(seed_);
+      node.derivePrivate(0x80000000 + id);
+      auto pubNode = node.getPublicCopy();
+      node.derivePrivate(id);
+      pubNode.derivePublic(id);
+      if (pubNode.getPublicKey() != node.getPublicKey()) {
+         return {};
+      }
+      return node.getBase58();
+   };
+
+   const unsigned count = 200;
+   std::vector<SecureBinaryData> expected;
+   for (unsigned i=0; i<count; i++) {
+      expected.emplace_back(derive(i));
+      ASSERT_FALSE(expected.back().empty());
+   }
+
+   std::atomic<unsigned> bad{0};
+   auto run = [&]()
+   {
+      for (unsigned i=0; i<count * 10; i++) {
+         try {
+            if (derive(i % count) != expected[i % count]) {
+               ++bad;
+            }
+         } catch (const std::exception&) {
+            ++bad;
+         }
+      }
+   };
+
+   std::vector<std::thread> threads;
+   for (unsigned i=0; i<4; i++) {
+      threads.emplace_back(run);
+   }
+   for (auto& thr : threads) {
+      thr.join();
+   }
+   EXPECT_EQ(bad, 0U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(DerivationTests, ArmoryChain_Tests)
 {
    SecureBinaryData chaincode = READHEX(
@@ -2657,6 +2706,73 @@ TEST_F(WalletInterfaceTest, WalletIfaceTransaction_Concurrency_Test)
    //final check
    IO::WalletIfaceTransaction tx{nullptr, dbIface.get(), false};
    EXPECT_EQ(checkDbValues(&tx, finalMap2), 0U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletInterfaceTest, WriteWhileAnotherLoads)
+{
+   //2 wallet files, one is written to while the other is loaded
+   auto rawRoot = Cryptography::PRNG::generateRandomStrong(32);
+   auto controlSalt = Cryptography::PRNG::generateRandomStrong(32);
+   std::string dbName{"test"};
+
+   auto open = [&](LMDB::Env& dbEnv)->std::unique_ptr<IO::DBInterface>
+   {
+      auto dbIface = std::make_unique<IO::DBInterface>(
+         &dbEnv, dbName, controlSalt, ENCRYPTION_TOPLAYER_VERSION);
+      dbIface->loadAllEntries(rawRoot);
+      return dbIface;
+   };
+   auto write = [](IO::DBInterface* dbIface, unsigned count)
+   {
+      auto val = Cryptography::PRNG::generateRandomStrong(2000);
+      for (unsigned i=0; i<count; i++) {
+         IO::WalletIfaceTransaction tx{nullptr, dbIface, true};
+         for (unsigned y=0; y<20; y++) {
+            tx.insert(WRITE_UINT32_BE(i * 20 + y), val.getRef().copy());
+         }
+      }
+   };
+
+   LMDB::Env written{3}, loaded{3};
+   written.open(dbPath_, MDB_NOSYNC);
+   written.setMapSize(100*1024*1024ULL);
+   loaded.open(homedir_ / "other.wallet", MDB_NOSYNC);
+   loaded.setMapSize(100*1024*1024ULL);
+   {
+      auto dbIface = open(loaded);
+      write(dbIface.get(), 10);
+   }
+
+   std::atomic<bool> done{false};
+   unsigned failedLoads = 0;
+   std::thread loadThr([&]()
+   {
+      while (!done) {
+         try {
+            auto dbIface = open(loaded);
+            if (dbIface->getEntryCount() != 200) {
+               ++failedLoads;
+            }
+         } catch (const std::exception&) {
+            ++failedLoads;
+         }
+      }
+   });
+   {
+      auto dbIface = open(written);
+      write(dbIface.get(), 200);
+   }
+   done = true;
+   loadThr.join();
+   EXPECT_EQ(failedLoads, 0U);
+
+   //what was written has to be readable
+   try {
+      EXPECT_EQ(open(written)->getEntryCount(), 4000U);
+   } catch (const std::exception& e) {
+      ADD_FAILURE() << "can't load the written file: " << e.what();
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

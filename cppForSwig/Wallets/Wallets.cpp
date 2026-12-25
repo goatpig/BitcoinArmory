@@ -1725,21 +1725,16 @@ const AssetId& AssetWallet_Single::derivePrivKeyFromPath(
    auto chaincode = rootBip32->getChaincode();
 
    //derive
-   auto hdNode = BIP32_Node::getHDNodeFromPrivateKey(
-      0, 0, 0, privKey, chaincode);
-
+   BIP32_Node hdNode;
+   hdNode.initFromPrivateKey(0, 0, 0, privKey, chaincode);
    for (unsigned i=0; i<derPath.size(); i++) {
-      if (!btc_hdnode_private_ckd(&hdNode, derPath[i])) {
-         BIP32_Node::wipeNode(hdNode);
-         throw std::runtime_error("failed to derive bip32 private key");
-      }
+      hdNode.derivePrivate(derPath[i]);
    }
 
-   //add to decrypted data container, wipe the node and return id
-   const auto& id = decryptedData_->insertClearTextAssetData(
-      hdNode.private_key, BTC_ECKEY_PKEY_LENGTH);
-   BIP32_Node::wipeNode(hdNode);
-   return id;
+   //add to decrypted data container and return id
+   const auto& derivedKey = hdNode.getPrivateKey();
+   return decryptedData_->insertClearTextAssetData(
+      derivedKey.getPtr(), derivedKey.getSize());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

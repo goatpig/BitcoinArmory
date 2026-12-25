@@ -7,13 +7,81 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include <assert.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "hkdf.h"
 #include <btc/sha2.h>
-#include <btc/hmac.h>
+#include <btc/memory.h>
 
+// HMAC (RFC 2104)
+void hmac_sha256_mt(const uint8_t *key, size_t ksize,
+                    const uint8_t *msg, size_t msize,
+                    uint8_t *result)
+{
+   SHA256_CTX ctx;
+   uint8_t pad[SHA256_BLOCK_LENGTH] = {0};
+   if (ksize > sizeof(pad)) {
+      sha256_Raw(key, ksize, pad);
+   } else if (ksize > 0) {
+      memcpy(pad, key, ksize);
+   }
 
-// HKDF (RFC 5869) code for SHA-256. Based on libbtc's HMAC SHA-256 code.
+   // inner hash: key ^ ipad | msg
+   for (size_t i = 0; i < sizeof(pad); i++) {
+      pad[i] ^= 0x36;
+   }
+   sha256_Init(&ctx);
+   sha256_Update(&ctx, pad, sizeof(pad));
+   sha256_Update(&ctx, msg, msize);
+   sha256_Final(&ctx, result);
+
+   // outer hash: key ^ opad | inner hash
+   for (size_t i = 0; i < sizeof(pad); i++) {
+      pad[i] ^= 0x36 ^ 0x5c;
+   }
+   sha256_Init(&ctx);
+   sha256_Update(&ctx, pad, sizeof(pad));
+   sha256_Update(&ctx, result, SHA256_DIGEST_LENGTH);
+   sha256_Final(&ctx, result);
+
+   btc_mem_zero(pad, sizeof(pad));
+}
+
+void hmac_sha512_mt(const uint8_t *key, size_t ksize,
+                    const uint8_t *msg, size_t msize,
+                    uint8_t *result)
+{
+   SHA512_CTX ctx;
+   uint8_t pad[SHA512_BLOCK_LENGTH] = {0};
+   if (ksize > sizeof(pad)) {
+      sha512_Raw(key, ksize, pad);
+   } else if (ksize > 0) {
+      memcpy(pad, key, ksize);
+   }
+
+   // inner hash: key ^ ipad | msg
+   for (size_t i = 0; i < sizeof(pad); i++) {
+      pad[i] ^= 0x36;
+   }
+   sha512_Init(&ctx);
+   sha512_Update(&ctx, pad, sizeof(pad));
+   sha512_Update(&ctx, msg, msize);
+   sha512_Final(&ctx, result);
+
+   // outer hash: key ^ opad | inner hash
+   for (size_t i = 0; i < sizeof(pad); i++) {
+      pad[i] ^= 0x36 ^ 0x5c;
+   }
+   sha512_Init(&ctx);
+   sha512_Update(&ctx, pad, sizeof(pad));
+   sha512_Update(&ctx, result, SHA512_DIGEST_LENGTH);
+   sha512_Final(&ctx, result);
+
+   btc_mem_zero(pad, sizeof(pad));
+}
+
+// HKDF (RFC 5869) code for SHA-256. Based on the HMAC SHA-256 code above.
 //
 // IN:  resultSize - Size of the output buffer (max 8160 bytes).
 //      salt - HKDF salt. Optional. Pass nullptr if not used.
@@ -48,12 +116,12 @@ void hkdf_sha256(uint8_t *result, size_t resultSize,
    hashInput = (uint8_t*)malloc(hashInputSize);
 
    // Step 1 (Sect. 2.2) - Extract a pseudorandom key from the salt & key.
-   hmac_sha256(salt, ssize, key, ksize, prk);
+   hmac_sha256_mt(salt, ssize, key, ksize, prk);
 
    // Step 2 (Sec. 2.3) - Expand
    memcpy(hashInput, info, isize);
    hashInput[isize] = 0x01;
-   hmac_sha256(prk, SHA256_DIGEST_LENGTH, hashInput, hashInputBytes, t);
+   hmac_sha256_mt(prk, SHA256_DIGEST_LENGTH, hashInput, hashInputBytes, t);
    hashInputBytes += SHA256_DIGEST_LENGTH;
 
    // Loop as needed until you have enough output keying material.
@@ -70,9 +138,9 @@ void hkdf_sha256(uint8_t *result, size_t resultSize,
       memcpy(tmpHashInput + SHA256_DIGEST_LENGTH, info, isize);
       tmpHashInput[hashInputBytes-1] = (uint8_t)(i+1);
 
-      hmac_sha256(prk, SHA256_DIGEST_LENGTH,
-                  tmpHashInput, hashInputBytes,
-                  t + i*SHA256_DIGEST_LENGTH);
+      hmac_sha256_mt(prk, SHA256_DIGEST_LENGTH,
+                     tmpHashInput, hashInputBytes,
+                     t + i*SHA256_DIGEST_LENGTH);
 
       free(tmpHashInput);
    }
