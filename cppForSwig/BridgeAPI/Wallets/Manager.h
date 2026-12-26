@@ -143,6 +143,7 @@ namespace Armory
             const Wallets::IO::CreateWalletParams&);
          std::filesystem::path unloadWallet(const Wallets::WalletId&);
          void deleteWallet(const Wallets::WalletId&);
+         void forgetFile(const std::filesystem::path&);
          void registerWallets(void);
          void registerWallet(const Wallets::WalletId&,
             const Wallets::AddressAccountId&, bool);

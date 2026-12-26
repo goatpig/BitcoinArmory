@@ -1143,6 +1143,25 @@ class BridgeWalletWrapper(ProtoWrapper):
       self.send(packet, callback=callback)
 
    ####
+   def forkWatchingOnly(self) -> str:
+      """
+      Make a watching-only copy of the wallet, next to its own file. The bridge
+      reads the copy back before it replies with its path.
+      """
+      #no passphrase on the file itself, as for the wallets the GUI creates
+      prompt = PeersDbCallback(None, None,
+         lambda handler, _: handler.replySetPassphrase('', kdfTargetMs=250),
+         None)
+      packet = self._getPacket()
+      packet.wallet.forkWatchingOnly = prompt.promptId
+
+      fut = self.send(packet)
+      reply = fut.getVal(nothrow=True)
+      if reply.success == False:
+         raise BridgeError(reply.error)
+      return reply.wallet.forkWatchingOnly
+
+   ####
    def hasImports(self):
       packet = self._getPacket()
       packet.wallet.hasImports = None

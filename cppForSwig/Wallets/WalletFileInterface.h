@@ -217,6 +217,7 @@ namespace Armory
                const std::string_view&);
 
             //utils
+            bool isControlEncrypted(void) const;
             SingleLock lockControlContainer(const Passphrase::UnlockFunc&);
 
             void changeControlPassphrase(
