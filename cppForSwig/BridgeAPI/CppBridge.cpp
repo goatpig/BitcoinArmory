@@ -634,6 +634,7 @@ const std::filesystem::path& CppBridge::getDataDir() const
 
 bool CppBridge::isDbRunning()
 {
+   std::unique_lock<std::mutex> lock(automationContextMu_);
    if (automationContext_ == nullptr) {
       return false;
    }
@@ -740,6 +741,20 @@ void CppBridge::runNotificationProcessingThread()
                   //cleanup the bdv if either the socket that originated the dc
                   //notif matches the current bdv, or it was served with no name
                   cleanup();
+
+                  //if the automated ArmoryDB already exited (e.g. crash/OOM),
+                  //reap it now; only clear the context when no managed Core
+                  //node is still running so cleanupAutomationContext() can
+                  //still shut the node down
+                  std::unique_lock<std::mutex> lock(
+                     automationContextMu_, std::try_to_lock);
+                  if (lock.owns_lock() && automationContext_ != nullptr &&
+                     !automationContext_->isDbRunning() &&
+                     !automationContext_->isSatoshiRunning()) {
+                     LOGINFO << "automated ArmoryDB is no longer running, "
+                        << "clearing automation context";
+                     automationContext_.reset();
+                  }
                }
                break;
             }
@@ -1775,6 +1790,7 @@ void CppBridge::beginDbSession()
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::setAutomationContext(std::unique_ptr<AutomationContext> ctxPtr)
 {
+   std::unique_lock<std::mutex> lock(automationContextMu_);
    if (automationContext_ != nullptr) {
       throw std::runtime_error("already have a context");
    }
@@ -1807,6 +1823,7 @@ void CppBridge::runAutomationContext(
       return;
    }
 
+   std::unique_lock<std::mutex> lock(automationContextMu_);
    if (automationContext_ == nullptr) {
       reply.setError("missing automation context");
       reply.setSuccess(false);
@@ -1871,12 +1888,19 @@ void CppBridge::cleanupAutomationContext(PromptId promptId, MessageId refId)
 
       auto notifFunc = getAutomationNotifFunc(this, promptId);
       try {
+         std::unique_lock<std::mutex> lock(automationContextMu_);
          if (automationContext_ != nullptr) {
-            automationContext_->cleanup(notifFunc);
+            try {
+               automationContext_->cleanup(notifFunc);
+            } catch (...) {
+               automationContext_.reset();
+               throw;
+            }
             automationContext_.reset();
          }
          reply.setSuccess(true);
       } catch (const std::exception& e) {
+         LOGERR << "automation context cleanup failed: " << e.what();
          reply.setSuccess(false);
          reply.setError(e.what());
       }

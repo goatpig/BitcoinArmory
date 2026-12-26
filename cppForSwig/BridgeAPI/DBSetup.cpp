@@ -779,13 +779,18 @@ bool ProcessInstance::isRunning()
    siginfo_t processInfo;
    memset(&processInfo, 0, sizeof(processInfo));
    if (waitid(P_PID, (pid_t)instance_, &processInfo, WEXITED | WNOHANG) != 0) {
+      if (errno == ECHILD) {
+         instance_ = INVALID_INSTANCE;
+      }
       return false;
    }
 
    if (processInfo.si_pid == 0) {
       return true;
    }
-   if (processInfo.si_code == CLD_EXITED || processInfo.si_code == CLD_KILLED) {
+   if (processInfo.si_code == CLD_EXITED ||
+      processInfo.si_code == CLD_KILLED ||
+      processInfo.si_code == CLD_DUMPED) {
       instance_ = INVALID_INSTANCE;
       return false;
    }
@@ -1057,8 +1062,8 @@ bool AutomationContext::isDbRunning()
 ////////
 void AutomationContext::cleanupDb()
 {
-   if (!dbInstance_.isValid()) {
-      //not our db
+   if (!isDbRunning()) {
+      //not our db, or already exited
       return;
    }
 
@@ -1068,6 +1073,9 @@ void AutomationContext::cleanupDb()
       "127.0.0.1", dbPort_,
       false, nullptr, callback);
    if (bdvPtr == nullptr) {
+      if (!isDbRunning()) {
+         return;
+      }
       throw std::runtime_error("automatedDb connection failed");
    }
 

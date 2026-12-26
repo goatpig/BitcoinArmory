@@ -145,6 +145,7 @@ namespace Armory
          std::map<uint32_t, PromptReplyHandler> promptReplyHandlers_;
 
          //binary automation
+         std::mutex automationContextMu_;
          std::unique_ptr<AutomationContext> automationContext_;
 
       private:
