@@ -833,6 +833,12 @@ Hash32 Builder::scanHistory(const ReorganizationState& reorgState,
    */
    std::unique_lock<std::mutex> lock(scrAddrFilter_->mergeLock_);
 
+   if (Config::DBSettings::getDbType() != ARMORY_DB_TYPE::Super &&
+      scrAddrFilter_->empty()) {
+      LOGDEBUG << "skipping scan, no registered addresses";
+      return blockchain_->top()->getThisHash();
+   }
+
    auto scanFrom = scrAddrFilter_->headerHashToScanFrom();
    HeaderPtr startHeader = nullptr;
    if (scanFrom.valid()) {
