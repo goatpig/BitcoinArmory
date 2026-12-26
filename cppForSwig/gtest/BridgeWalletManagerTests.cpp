@@ -478,3 +478,142 @@ TEST_F(WalletManagerTests, Migrate_Reject)
       EXPECT_EQ(e.what(), std::string{"rejected migration"});
    }
 }
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, UnloadAndReload)
+{
+   //create one unencrypted and one control-encrypted wallet
+   std::filesystem::path plainPath, encPath;
+   Wallets::WalletId plainId, encId;
+   {
+      auto wlt1 = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_Armory>(),
+         Wallets::IO::CreateWalletParams{
+            homedir_,
+            {1ms, 0, SecureBinaryData::fromString("priv1")},
+            {},
+            nullptr, 4
+         });
+      plainPath = wlt1->getDbFilename();
+      plainId = wlt1->getID();
+
+      auto wlt2 = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_Armory>(),
+         Wallets::IO::CreateWalletParams{
+            homedir_,
+            {1ms, 0, SecureBinaryData::fromString("priv2")},
+            {1ms, 0, SecureBinaryData::fromString("ctrl2")},
+            nullptr, 4
+         });
+      encPath = wlt2->getDbFilename();
+      encId = wlt2->getID();
+   }
+
+   auto ctrlPass = [](const std::set<Wallets::EncryptionKeyId>&)
+      ->Passphrase::Result
+   {
+      return { SecureBinaryData::fromString("ctrl2"), true };
+   };
+
+   Bridge::WalletManager mgr{homedir_, nullptr};
+   ASSERT_EQ(mgr.listWallets().size(), 2U);
+   mgr.unlockControlHeader(encPath, ctrlPass);
+   mgr.loadWallets();
+   ASSERT_TRUE(mgr.hasWallet(plainId));
+   ASSERT_TRUE(mgr.hasWallet(encId));
+   ASSERT_TRUE(mgr.listWallets().empty());
+
+   //unloading forgets both files from walletFiles_ so listWallets re-discovers
+   //them on disk for same-session reload
+   EXPECT_EQ(mgr.unloadWallet(plainId), plainPath);
+   EXPECT_EQ(mgr.unloadWallet(encId), encPath);
+   EXPECT_FALSE(mgr.hasWallet(plainId));
+   EXPECT_FALSE(mgr.hasWallet(encId));
+
+   auto relisted = mgr.listWallets();
+   ASSERT_EQ(relisted.size(), 2U);
+   ASSERT_NE(relisted.find(plainPath.filename().string()), relisted.end());
+   ASSERT_NE(relisted.find(encPath.filename().string()), relisted.end());
+   EXPECT_EQ(relisted.at(plainPath.filename().string())->state(),
+      Bridge::WalletLoadState::Ready);
+   EXPECT_EQ(relisted.at(encPath.filename().string())->state(),
+      Bridge::WalletLoadState::Encrypted);
+
+   mgr.unlockControlHeader(encPath, ctrlPass);
+   mgr.loadWallets();
+   EXPECT_TRUE(mgr.hasWallet(plainId));
+   EXPECT_TRUE(mgr.hasWallet(encId));
+   EXPECT_TRUE(mgr.listWallets().empty());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, DeleteForgetsFile)
+{
+   //create a wallet and keep a backup copy of its file outside datadir
+   std::filesystem::path wltPath;
+   Wallets::WalletId wltId;
+   {
+      auto wlt = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_Armory>(),
+         Wallets::IO::CreateWalletParams{
+            homedir_,
+            {1ms, 0, SecureBinaryData::fromString("priv1")},
+            {},
+            nullptr, 4
+         });
+      wltPath = wlt->getDbFilename();
+      wltId = wlt->getID();
+   }
+   auto backupDir = homedir_ / "backup_copy";
+   std::filesystem::create_directory(backupDir);
+   auto backupPath = backupDir / wltPath.filename();
+   std::filesystem::copy_file(wltPath, backupPath);
+
+   Bridge::WalletManager mgr{homedir_, nullptr};
+   mgr.loadWallets();
+   ASSERT_TRUE(mgr.hasWallet(wltId));
+
+   //deleting removes both the file on disk and its walletFiles_ entry
+   mgr.deleteWallet(wltId);
+   EXPECT_FALSE(mgr.hasWallet(wltId));
+   EXPECT_FALSE(std::filesystem::exists(wltPath));
+   EXPECT_TRUE(mgr.listWallets().empty());
+
+   //putting a wallet file with the same filename back is discovered immediately
+   std::filesystem::copy_file(backupPath, wltPath);
+   auto listed = mgr.listWallets();
+   ASSERT_EQ(listed.size(), 1U);
+   ASSERT_NE(listed.find(wltPath.filename().string()), listed.end());
+   mgr.loadWallets();
+   EXPECT_TRUE(mgr.hasWallet(wltId));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, LoadWalletTracksFile)
+{
+   std::filesystem::path wltPath;
+   Wallets::WalletId wltId;
+   {
+      auto wlt = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_Armory>(),
+         Wallets::IO::CreateWalletParams{
+            homedir_,
+            {1ms, 0, SecureBinaryData::fromString("priv1")},
+            {},
+            nullptr, 4
+         });
+      wltPath = wlt->getDbFilename();
+      wltId = wlt->getID();
+   }
+
+   Bridge::WalletManager mgr{homedir_, nullptr};
+   mgr.loadWallets();
+   ASSERT_TRUE(mgr.hasWallet(wltId));
+
+   //unload then reload directly via loadWallet (as restoreFromBackup does):
+   //listWallets must not report the already-loaded file as unloaded
+   ASSERT_EQ(mgr.unloadWallet(wltId), wltPath);
+   mgr.loadWallet(Wallets::IO::ReadOnlyFileParams{wltPath, {}});
+   EXPECT_TRUE(mgr.hasWallet(wltId));
+   EXPECT_TRUE(mgr.listWallets().empty());
+}

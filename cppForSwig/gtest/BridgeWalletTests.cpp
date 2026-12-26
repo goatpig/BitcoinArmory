@@ -2288,6 +2288,11 @@ TEST_F(BridgeWalletTests, ForkWO)
       ASSERT_TRUE(reply.getSuccess());
    }
 
+   //unload leaves the full wallet file on disk so it can be re-discovered;
+   //remove it before loading the watching-only copy
+   ASSERT_TRUE(std::filesystem::exists(walletPath));
+   std::filesystem::remove(walletPath);
+
    /* load WO wallet */
    wltList = listWallets(bridge_);
    ASSERT_EQ(wltList.size(), 1);
