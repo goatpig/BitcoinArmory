@@ -380,8 +380,9 @@ Wallets::WalletId WalletManager::createNewWallet(
 
          //add wallet path to file map, so that it doesn't appear in
          //subsequent calls to listWallets
+         ReentrantLock lock(this);
          auto wltPath = wallet->getDbFilename();
-         walletFiles_.emplace(
+         walletFiles_.insert_or_assign(
             wltPath.filename().string(),
             std::make_shared<LMDBWalletInfo>(wltPath, nullptr, true)
          );
@@ -402,8 +403,9 @@ Wallets::WalletId WalletManager::createNewWallet(
             std::move(seed), params);
 
          //add wallet path to file map
+         ReentrantLock lock(this);
          auto wltPath = wallet->getDbFilename();
-         walletFiles_.emplace(
+         walletFiles_.insert_or_assign(
             wltPath.filename().string(),
             std::make_shared<LMDBWalletInfo>(wltPath, nullptr, true)
          );
@@ -448,6 +450,9 @@ std::filesystem::path WalletManager::unloadWallet(
 
    //remove containers from map;
    wallets_.erase(wltId);
+   if (!path.empty()) {
+      walletFiles_.erase(path.filename().string());
+   }
    return path;
 }
 
@@ -467,6 +472,12 @@ void WalletManager::deleteWallet(const Wallets::WalletId& wltId)
 void WalletManager::loadWallet(const Wallets::IO::ReadOnlyFileParams& params)
 {
    auto wltPtr = Wallets::AssetWallet::loadMainWalletFromFile(params);
+   ReentrantLock lock(this);
+   auto wltPath = wltPtr->getDbFilename();
+   walletFiles_.insert_or_assign(
+      wltPath.filename().string(),
+      std::make_shared<LMDBWalletInfo>(wltPath, nullptr, true)
+   );
    addAllAccounts(wltPtr);
 }
 
@@ -502,6 +513,8 @@ void WalletManager::loadAFile(const std::filesystem::path& path)
 std::map<std::string, std::shared_ptr<WalletFileInfo>>
 WalletManager::listWallets()
 {
+   ReentrantLock lock(this);
+
    //iterate over files in datadir
    std::vector<std::filesystem::path> walletPaths, a135Paths;
    for (const auto& dirEntry : std::filesystem::directory_iterator{walletsDir_} ) {
@@ -538,7 +551,6 @@ WalletManager::listWallets()
    }
 
    //read the potential wallet files
-   ReentrantLock lock(this);
    for (const auto& wltPath : walletPaths) {
       try {
          loadAFile(wltPath);
