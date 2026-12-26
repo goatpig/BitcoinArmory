@@ -7,11 +7,19 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "BIP32_Node.h"
+#include <mutex>
 #include <btc/memory.h>
 #include <Utils/BtcUtils.h>
 #include <Utils/BitcoinSettings.h>
 
 using namespace Armory;
+
+namespace
+{
+   //libbtc's hmac_sha512 has its buffer in static memory, the calls that go
+   //through it (from_seed, private_ckd, public_ckd) have to take turns
+   std::mutex hdnodeMutex;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 void BIP32_Node::init()
@@ -133,6 +141,7 @@ void BIP32_Node::decodeBase58(const char* str)
 void BIP32_Node::initFromSeed(const SecureBinaryData& seed)
 {
    btc_hdnode node;
+   auto lock = std::unique_lock<std::mutex>(hdnodeMutex);
    if (!btc_hdnode_from_seed(seed.getPtr(), seed.getSize(), &node)) {
       wipeNode(node);
       throw std::runtime_error("failed to setup seed");
@@ -254,6 +263,7 @@ const SecureBinaryData& BIP32_Node::getPublicKey() const
 void BIP32_Node::derivePrivate(unsigned id)
 {
    auto node = toNode();
+   auto lock = std::unique_lock<std::mutex>(hdnodeMutex);
    if (!btc_hdnode_private_ckd(&node, id)) {
       wipeNode(node);
       throw std::runtime_error("failed to derive bip32 private key");
@@ -265,6 +275,7 @@ void BIP32_Node::derivePrivate(unsigned id)
 void BIP32_Node::derivePublic(unsigned id)
 {
    auto node = toNode();
+   auto lock = std::unique_lock<std::mutex>(hdnodeMutex);
    if (!btc_hdnode_public_ckd(&node, id)) {
       wipeNode(node);
       throw std::runtime_error("failed to derive bip32 public key");

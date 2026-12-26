@@ -27,6 +27,8 @@ using namespace Armory::Seeds;
 using namespace Armory::Wallets;
 using namespace Armory::Assets;
 
+std::mutex Armory::Seeds::bip39Mutex;
+
 #define ENCRYPTED_SEED_VERSION_1 0x00000001
 #define ENCRYPTED_SEED_VERSION_2 0x00000002
 #define WALLET_SEED_BYTE         0x84
@@ -809,6 +811,7 @@ void ClearTextSeed_BIP39::setupRootNode() const
       case Dictionnary::English_Trezor:
       {
          //clear libbtc/trezor bip39 mnemonic buffer
+         auto lock = std::unique_lock<std::mutex>(bip39Mutex);
          mnemonic_clear();
 
          //convert raw entropy to mnemonic phrase, null when the entropy

@@ -1147,6 +1147,7 @@ std::unique_ptr<WalletBackup> Helpers::getBIP39BackupString(
       case ClearTextSeed_BIP39::Dictionnary::English_Trezor:
       {
          //clear libbtc/trezor bip39 mnemonic buffer
+         auto lock = std::unique_lock<std::mutex>(bip39Mutex);
          mnemonic_clear();
 
          //convert raw entropy to mnemonic phrase, null when the entropy
