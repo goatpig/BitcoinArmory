@@ -14,7 +14,7 @@ from qtdialogs.ArmoryDialog import ArmoryDialog
 
 from armoryengine.CppBridge import TheBridge
 from armoryengine.ArmoryUtils import str2coin, coin2str, MIN_TX_FEE, \
-   MIN_FEE_BYTE, DEFAULT_FEE_TYPE, LOGWARN
+   DEFAULT_FEE_BYTE, DEFAULT_FEE_TYPE, LOGWARN
 from armoryengine.CoinSelection import NBLOCKS_TO_CONFIRM, \
    FEEBYTE_CONSERVATIVE, FEEBYTE_ECONOMICAL
 from armoryengine.Settings import TheSettings
@@ -31,7 +31,6 @@ class FeeSelectionDialog(ArmoryDialog):
       #get default values
       flatFee = TheSettings.getSettingOrSetDefault("Default_Fee", MIN_TX_FEE)
       flatFee = coin2str(flatFee, maxZeros=1).strip()
-      fee_byte = str(TheSettings.getSettingOrSetDefault("Default_FeeByte", MIN_FEE_BYTE))
       blocksToConfirm = TheSettings.getSettingOrSetDefault(\
          "Default_FeeByte_BlocksToConfirm", NBLOCKS_TO_CONFIRM)
       feeStrategy = str(TheSettings.getSettingOrSetDefault(\
@@ -40,10 +39,19 @@ class FeeSelectionDialog(ArmoryDialog):
       self.coinSelectionCallback = cs_callback
       self.getCoinSelectionState = get_csstate
       self.validAutoFee = True
+      self.nodeFeeRates = [] #sat/B, one per target
 
       isSmartFee = True
       feeEstimate, isSmartFee = self.getFeeByteFromNode(
          blocksToConfirm, feeStrategy)
+
+      #manual rate: the user's own, or else the node's, or else the default.
+      #Only the first is a setting, the others aren't saved.
+      fee_byte = str(TheSettings.get("Default_FeeByte"))
+      if not fee_byte:
+         fee_byte = str(DEFAULT_FEE_BYTE)
+         if feeEstimate in self.nodeFeeRates:
+            fee_byte = f"{feeEstimate:.2f}"
 
       defaultCheckState = \
          TheSettings.getSettingOrSetDefault("FeeOption", DEFAULT_FEE_TYPE)
@@ -318,6 +326,8 @@ class FeeSelectionDialog(ArmoryDialog):
          feeEstimateResult = TheBridge.service.getFeeSchedule(strategy)
          if not feeEstimateResult:
             raise Exception("no available fee schedule")
+         self.nodeFeeRates = [
+            x.feeByte * 100000 for x in feeEstimateResult if x.feeByte > 0]
 
          #find target closets to our desired conf count
          feeTarget = feeEstimateResult[0]

@@ -31,9 +31,10 @@ from armoryengine.MultiSigUtils import createLockboxEntryStr
 from armoryengine.ArmoryUtils import MAX_COMMENT_LENGTH, getAddrByte, \
    LOGEXCEPT, LOGERROR, LOGINFO, NegativeValueError, TooMuchPrecisionError, \
    str2coin, CPP_TXOUT_STDSINGLESIG, CPP_TXOUT_P2SH, coin2str, \
-   coin2str_approx, MIN_FEE_BYTE, getNameForAddrType, binary_to_hex, \
+   coin2str_approx, coin2strNZS, getNameForAddrType, binary_to_hex, \
    CPP_TXOUT_HAS_ADDRSTR, CPP_TXOUT_MULTISIG, script_to_p2sh_script, \
-   checkAddrStrValid
+   MIN_FEE_BYTE, HIGH_FEE_NODE_RATIO, HIGH_FEE_FLOOR, \
+   HIGH_FEE_BYTE, HIGH_FEE_AMOUNT_RATIO
 from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import hash160_to_addrStr, addrTypeInSet, \
    addrStr_to_hash160, script_to_addrStr, getAddressTypeForOutputType, \
@@ -457,6 +458,10 @@ class SendBitcoinsFrame(ArmoryFrame):
       if not TheBDM.getState() == BDM_BLOCKCHAIN_READY:
          self.lblSummaryBal.setText('(available when online)', color='DisableFG')
       if self.main.usermode == USERMODE.Expert:
+         # don't carry the change address over from the previous wallet
+         self.edtChangeAddr.setText('')
+         self.chkRememberChng.setChecked(False)
+
          # Pre-set values based on settings
          chngBehave = wlt.getSetting('ChangeBehavior')
          chngAddr = wlt.getSetting('ChangeAddr')
@@ -472,14 +477,13 @@ class SendBitcoinsFrame(ArmoryFrame):
             self.radioSpecify.setChecked(True)
             self.toggleChngAddr(True)
             try:
-               validChngAddr = checkAddrStrValid(chngAddr)
-            except Exception:
-               # not a base58 address (bech32), or the helper failed
-               validChngAddr = False
-            if validChngAddr:
+               # raises on an invalid address
+               TheBridge.scriptUtils.getScrAddrForAddrStr(chngAddr)
                self.edtChangeAddr.setText(chngAddr)
                self.edtChangeAddr.setCursorPosition(0)
                self.chkRememberChng.setChecked(True)
+            except Exception:
+               LOGERROR(f'invalid change address in the settings: {chngAddr}')
          else:
             # Other option is "NewAddr" but in case there's an error, should run
             # this branch by default
@@ -722,6 +726,56 @@ class SendBitcoinsFrame(ArmoryFrame):
       return True
 
    #############################################################################
+   def getFeeWarnings(self, fee, feeByte, totalSend):
+      """
+      Rates are in sat/B. The node's estimates set the limits when there are
+      some, the fixed limits are for when there are none (e.g. offline).
+      """
+      nodeRates = self.feeDialog.nodeFeeRates
+      if nodeRates:
+         highRate = max(HIGH_FEE_NODE_RATIO * max(nodeRates), HIGH_FEE_FLOOR)
+         lowRate = min(MIN_FEE_BYTE, min(nodeRates))
+         highStr = self.tr(
+            f'The rate is high: your node estimates {max(nodeRates):.1f} '
+            'sat/B for a fast confirmation.')
+      else:
+         highRate = HIGH_FEE_BYTE
+         lowRate = MIN_FEE_BYTE
+         highStr = self.tr(f'The rate is high: it is over {highRate} sat/B.')
+
+      warnings = []
+      if feeByte > highRate:
+         warnings.append(highStr)
+      #the fee is rounded down to a satoshi, allow for it
+      elif feeByte < lowRate * 0.95:
+         warnings.append(self.tr(
+            'The rate is low: the transaction may never confirm, or not be '
+            'relayed at all.'))
+
+      #totalSend is 0 when there is only an OP_RETURN message
+      if totalSend > 0 and fee > totalSend * HIGH_FEE_AMOUNT_RATIO:
+         warnings.append(self.tr(
+            f'The fee is {100 * fee / totalSend:.0f}% of the amount you are '
+            'sending.'))
+      return warnings
+
+   #############################################################################
+   def confirmFee(self, fee, feeByte, totalSend):
+      warnings = self.getFeeWarnings(fee, feeByte, totalSend)
+      if not warnings:
+         return True
+
+      reply = QtWidgets.QMessageBox.warning(self, self.tr('Check the Fee'),
+         self.tr(
+            f'The fee of this transaction is <b>{coin2strNZS(fee)} BTC</b> '
+            f'({feeByte:.2f} sat/B).') +
+         '<br><br>' + '<br><br>'.join(warnings) + '<br><br>' +
+         self.tr('Do you want to use this fee?'),
+         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+         QtWidgets.QMessageBox.No)
+      return reply == QtWidgets.QMessageBox.Yes
+
+   #############################################################################
    def validateInputsGetUSTX(self, peek=False):
 
       self.freeOfErrors = True
@@ -846,34 +900,9 @@ class SendBitcoinsFrame(ArmoryFrame):
       fee = self.coinSelection.getFlatFee()
       fee_byte = self.coinSelection.getFeeByte()
 
-      # Warn user of excessive fee specified
-      if peek == False:
-         feebyteStr = "%.2f" % fee_byte
-         if fee_byte > 10 * MIN_FEE_BYTE:
-            reply = QtWidgets.QMessageBox.warning(self, self.tr('Excessive Fee'), self.tr(
-               'Your transaction comes with a fee rate of <b>%s satoshis per byte</b>. '
-               '</br></br> '
-               'This is at least an order of magnitude higher than the minimum suggested fee rate of <b>%s satoshi/Byte</b>. '
-               '<br><br>'
-               'Are you <i>absolutely sure</i> that you want to send with this '
-               'fee? If you do not want to proceed with this fee rate, click "No".' % \
-                  (feebyteStr, str(MIN_FEE_BYTE))), QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-
-            if not reply==QtWidgets.QMessageBox.Yes:
-               return False
-
-         elif fee_byte < MIN_FEE_BYTE:
-            reply = QtWidgets.QMessageBox.warning(self, self.tr('Insufficient Fee'), self.tr(
-               'Your transaction comes with a fee rate of <b>%s satoshi/Byte</b>. '
-               '</br><br> '
-               'This is lower than the suggested minimum fee rate of <b>%s satoshi/Byte</b>. '
-               '<br><br>'
-               'Are you <i>absolutely sure</i> that you want to send with this '
-               'fee? If you do not want to proceed with this fee rate, click "No".' % \
-                  (feebyteStr, str(MIN_FEE_BYTE))), QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-
-            if not reply==QtWidgets.QMessageBox.Yes:
-               return False
+      # One question at most about the fee
+      if not peek and not self.confirmFee(fee, fee_byte, totalSend):
+         return False
 
       if len(utxoSelect) == 0:
          QtWidgets.QMessageBox.critical(self, self.tr('Coin Selection Error'), self.tr(
@@ -891,8 +920,12 @@ class SendBitcoinsFrame(ArmoryFrame):
       self.changeScript = ''
       self.selectedBehavior = ''
       if totalChange > 0:
-         script,behavior = self.determineChangeScript(
+         changeInfo = self.determineChangeScript(
             utxoSelect, scriptValPairs, peek)
+         if changeInfo is None:
+            # the user has been told already
+            return False
+         script,behavior = changeInfo
          self.changeScript = script
          self.selectedBehavior = behavior
          scriptValPairs.append([self.changeScript, totalChange])

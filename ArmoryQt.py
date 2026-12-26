@@ -39,7 +39,7 @@ from armoryengine.ArmoryUtils import HMAC256, \
    CLI_OPTIONS, getVersionString, BTCARMORY_VERSION, \
    LOGINFO, LOGWARN, LOGDEBUG, LOGEXCEPT, LOGERROR, INTERNET_STATUS, \
    enum, RightNow, CLI_ARGS, ARMORY_HOME_DIR, DEFAULT, \
-   ARMORY_DB_DIR, coin2str, DEFAULT_DATE_FORMAT, \
+   ARMORY_DB_DIR, coin2str, DEFAULT_DATE_FORMAT, makePrivateFile, \
    unixTimeToFormatStr, binary_to_hex, BTC_HOME_DIR, secondsToHumanTime, \
    LEVELDB_BLKDATA, LEVELDB_HEADERS, LOGPPRINT, hex_to_binary, \
    getRandomHexits_NotSecure, coin2strNZS, bytesToHumanSize, hash256, \
@@ -263,6 +263,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       #processQueuedCppNotifications
       self.queuedCppNotifications = []
       TheBDM.registerCppNotification(cppNotifySignal)
+      TheBridge.bridgeSocket.setBridgeGoneHandler(
+         lambda: TheSignalExecution.executeMethod(self.handleBridgeGone))
       self.progressCallbacks = {}
 
       # We want to determine whether the user just upgraded to a new version
@@ -288,6 +290,15 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
 
       DEFAULT_ADDR_TYPE = \
          TheSettings.getSettingOrSetDefault('Default_ReceiveType', 'P2PKH')
+
+      # Opening Send used to save the fee defaults of the time. Drop them once,
+      # any other value stays.
+      if not TheSettings.get('OldFeeDefaultsDropped'):
+         for name, oldDefault in (
+            ('Default_FeeByte', 200), ('Default_Fee', 20000)):
+            if str(TheSettings.get(name)) == str(oldDefault):
+               TheSettings.delete(name)
+         TheSettings.set('OldFeeDefaultsDropped', True)
 
 
       if not self.abortLoad:
@@ -1768,8 +1779,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          dispStr = 'Address: %s' % astr
          cid     = 'ADDR:%s' % astr
       else:
-         dispStr = 'Non-standard: P2SH=%s' % astr
-         cid     = 'NS:%s' % astr
+         dispStr = displayInfo['String']
+         cid     = 'NS:%s' % binary_to_hex(binScript)
 
       return dispStr, cid
 
@@ -2131,9 +2142,12 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
    #############################################################################
    def addWalletToApplication(self, newWallet, walletIsNew=False):
       LOGINFO('addWalletToApplication')
-      self.wallets.add(newWallet)
+      accounts = [newWallet] + newWallet.loadOtherAccounts()
+      for account in accounts:
+         self.wallets.add(account)
       self.walletListChanged()
-      newWallet.register(walletIsNew)
+      for account in accounts:
+         account.register(walletIsNew)
 
    #############################################################################
    def removeWalletFromApplication(self, wltID):
@@ -2344,29 +2358,33 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          #DlgDispTxInfo(pytx, None, self, self).exec_()
          return
       else:
+         self.broadcastTransactions([pytx])
+
+   #############################################################################
+   def broadcastTransactions(self, pytxList):
+      #through the node's RPC when it is available, P2P otherwise
+      viaRPC = self.nodeStatus is not None and self.nodeStatus.rpc == 'online'
+
+      rawTxList = []
+      for pytx in pytxList:
          rawTxData = pytx.serialize()
          LOGRAWDATA(rawTxData, logging.INFO)
          LOGPPRINT(pytx, logging.INFO)
          newTxHash = binary_to_hex(pytx.getHash())
-         self.broadcasting[newTxHash] = pytx
-
-         #through the node's RPC when it is available, P2P otherwise
-         viaRPC = self.nodeStatus is not None and self.nodeStatus.rpc == 'online'
-         #try:
          LOGINFO('Sending Tx, %s, via %s', newTxHash, 'RPC' if viaRPC else 'P2P')
-         TheBridge.service.broadcastTx([rawTxData], viaRPC=viaRPC)
-         #except:
-         #   QtWidgets.QMessageBox.warning(self, self.tr('Broadcast failed'), self.tr(
-         #         'The broadcast process failed unexpectedly. Report this error to '
-         #         'the development team if this issue occurs repeatedly'), QtWidgets.QMessageBox.Ok)
+
+         #zcBroadcastError looks for the tx here
+         self.broadcasting[newTxHash] = pytx
+         rawTxList.append(rawTxData)
+      TheBridge.service.broadcastTx(rawTxList, viaRPC=viaRPC)
 
    #############################################################################
    def zcBroadcastError(self, txHash, errCode, errMsg):
       #ArmoryDB error codes for a broadcast (ArmoryErrors.h)
+      ALREADY_IN_CHAIN = -27
       ALREADY_IN_MEMPOOL = 30001
       TIMED_OUT = 30000
       reasons = {
-         -27: self.tr('already in the chain'),
          -26: self.tr('rejected by the node (failed verification)'),
          -25: self.tr('rejected by the node'),
          18: self.tr('conflicts with a transaction in the mempool'),
@@ -2385,6 +2403,15 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          LOGINFO('Tx %s is already in the mempool' % txHashHex)
          return
 
+      if errCode == ALREADY_IN_CHAIN:
+         LOGINFO('Tx %s is already in the chain' % txHashHex)
+         QtWidgets.QMessageBox.information(self,
+            self.tr('Transaction Already Confirmed'),
+            self.tr('This transaction is already in the chain. There is '
+            'nothing left to do, do not send it again.'),
+            QtWidgets.QMessageBox.Ok)
+         return
+
       errorMsg = errMsg or reasons.get(errCode, self.tr('error code %d') % errCode)
       LOGERROR('Transaction was not accepted by the Satoshi client')
       LOGERROR('Raw transaction:')
@@ -2399,6 +2426,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       blkexplURL_short = BLOCKEXPLORE_URL_TX % searchstr[:20]
 
       if errCode != TIMED_OUT:
+         feeHint = ''
+         if errCode in (-26, 66):
+            feeHint = self.tr('If the transaction did fail, it is likely '
+               'because the fee is too low. Try again with a higher fee. ')
+
          QtWidgets.QMessageBox.warning(self, self.tr('Transaction Not Accepted'), self.tr(
             'The transaction that you just executed failed with '
             'the following error message: <br><br> '
@@ -2415,12 +2447,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             'If it <i>does</i> show up, then you do not need to do anything '
             'else -- it will show up in Armory as soon as it receives one '
             'confirmation. '
-            '<br><br>If the transaction did fail, it is likely because the fee '
-            'is too low. Try again with a higher fee. '
+            '<br><br>%s'
             'If the problem persists, go to "<i>File</i>" -> '
             '"<i>Export Log File</i>" and then attach it to a support '
             'ticket at <a href="%s">%s</a>' % (html.escape(errorMsg), BLOCKEXPLORE_NAME, blkexplURL, \
-            blkexplURL_short, supportURL, supportURL)), QtWidgets.QMessageBox.Ok)
+            blkexplURL_short, feeHint, supportURL, supportURL)), QtWidgets.QMessageBox.Ok)
       else:
          #only P2P broadcasts time out: Armory uses the node's RPC whenever it
          #is available
@@ -2896,6 +2927,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
                                   defaultFilename=defaultFN)
 
       if len(str(saveFile)) > 0:
+         makePrivateFile(saveFile)
          fout = open(saveFile, 'wb')
          fout.write(getLastBytesOfFile(ARMORY_LOG_FILE, 256*1024))
          fout.write(getLastBytesOfFile(ARMCPP_LOG_FILE, 256*1024))
@@ -4049,13 +4081,16 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
    #############################################################################
    def getDisplayStringForScript(self, binScript, maxChars=256,
       doBold=0, prefIDOverAddr=False, lblTrunc=12, lastTrunc=12):
-      if binScript not in self.scriptDispStrings:
+      #the same script is shown in different widths, with or without bold
+      key = (binScript, maxChars, doBold,
+         prefIDOverAddr, lblTrunc, lastTrunc)
+      if key not in self.scriptDispStrings:
          dispString = getDisplayStringForScriptImpl(
             binScript, self.wallets,
             self.allLockboxes, maxChars, doBold,
             prefIDOverAddr, lblTrunc, lastTrunc)
-         self.scriptDispStrings[binScript] = dispString
-      return self.scriptDispStrings[binScript]
+         self.scriptDispStrings[key] = dispString
+      return self.scriptDispStrings[key]
 
    #############################################################################
    def updateStatusBarText(self):
@@ -4433,7 +4468,7 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
          if le.balance > 0:
             title = self.tr('Bitcoins Received!')
             dispLines.append(self.tr('Amount:  %s BTC' % totalStr))
-            dispLines.append(self.tr('From:    %s' % wltName))
+            dispLines.append(self.tr('To:      %s' % wltName))
          elif le.balance < 0:
             try:
                recipStr = ''
@@ -4550,6 +4585,11 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
             #handleBdvDropped closes once its cleanup is done
             return
 
+         if TheBridge.bridgeSocket.bridgeGone:
+            #nobody to clean up with
+            completeCloseForReal(None)
+            return
+
          automationDlg = DlgAutomations(self, self, False)
          self.closeCleanupPending = True
          TheBridge.dbSetup.cleanup(
@@ -4617,6 +4657,29 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       self.loadBlockchainIfNecessary()
       self.setDashboardDetails()
       TheBridge.dbSetup.beginDbSession()
+
+   #############################################################################
+   def handleBridgeGone(self):
+      '''
+      The bridge process ended or its socket failed. It holds the wallets and
+      the db connection, there's nothing left to do without it but restart.
+      '''
+      if self.isShuttingDown or self.closeCleanupPending:
+         return
+
+      TheBDM.bdmState = BDM_OFFLINE
+      self.switchNetworkMode(NETWORKMODE.Disconnected)
+      self.setDashboardDetails()
+      QtWidgets.QMessageBox.critical(self,
+         self.tr('Armory Has to Restart'), self.tr(
+         'CppBridge, the part of Armory that handles your wallets, has '
+         'stopped. Whatever was in progress may not be done: check your '
+         'last transaction or change once Armory is back.'
+         '<br><br>'
+         'Please close Armory and start it again. If this keeps happening, '
+         'the end of this file says more:<br>{path}').format(
+            path=html.escape(ARMCPP_LOG_FILE)),
+         QtWidgets.QMessageBox.Ok)
 
    #############################################################################
    def handleBdvDropped(self):

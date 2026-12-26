@@ -16,7 +16,7 @@ from qtpy import QtCore, QtWidgets
 
 from armoryengine.ArmoryUtils import BTC_HOME_DIR, \
    OS_MACOSX, OS_WINDOWS, ARMORY_DB_DIR, OS_VARIANT, \
-   unixTimeToFormatStr, coin2str, str2coin, MIN_FEE_BYTE, \
+   unixTimeToFormatStr, coin2str, str2coin, DEFAULT_FEE_BYTE, \
    MIN_TX_FEE, DEFAULT_FEE_TYPE, FORMAT_SYMBOLS, \
    DEFAULT_DATE_FORMAT, DEFAULT_CHANGE_TYPE, DEFAULT_RECEIVE_TYPE
 from armoryengine.Settings import LANGUAGES, TheSettings
@@ -431,8 +431,9 @@ class DlgSettings(ArmoryDialog):
    def setupExtraTabs(self):
       ##########
       #fee
-      feeByte = TheSettings.getSettingOrSetDefault(
-         'Default_FeeByte', MIN_FEE_BYTE)
+      feeByte = TheSettings.get('Default_FeeByte')
+      if feeByte == '':
+         feeByte = DEFAULT_FEE_BYTE
       txFee = TheSettings.getSettingOrSetDefault(
          'Default_Fee', MIN_TX_FEE)
       adjustFee = TheSettings.getSettingOrSetDefault('AdjustFee', True)
@@ -712,7 +713,8 @@ class DlgSettings(ArmoryDialog):
 
       #fee
       TheSettings.set('FeeOption', self.feeOpt)
-      TheSettings.set('Default_FeeByte', str(self.leFeeByte.text()))
+      if self.leFeeByte.isModified() or self.feeOpt == 'FeeByte':
+         TheSettings.set('Default_FeeByte', str(self.leFeeByte.text()))
       TheSettings.set('Default_Fee', str2coin(str(self.leFlatFee.text())))
       TheSettings.set('AdjustFee', self.checkAdjust.isChecked())
       TheSettings.set('Default_FeeByte_BlocksToConfirm',

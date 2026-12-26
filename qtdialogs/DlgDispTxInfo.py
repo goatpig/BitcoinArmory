@@ -92,7 +92,7 @@ class DlgDisplayTxIn(ArmoryDialog):
 
       wltID = ''
       scrType = getTxInScriptType(txin)
-      if txinListFromBDM and len(txinListFromBDM[txiIndex][0])>0:
+      if txinListFromBDM and len(txinListFromBDM[txiIndex][3])>0:
 
          # We had a BDM to help us get info on each input -- use it
          scrAddr,val,blk,hsh,idx,script = txinListFromBDM[txiIndex]

@@ -10,7 +10,7 @@ import os
 import errno
 import socket
 from armoryengine.ArmoryUtils import LOGDEBUG, LOGERROR, LOGWARN, LOGINFO, \
-   OS_WINDOWS
+   LOGEXCEPT, OS_WINDOWS
 from armoryengine.BinaryPacker import BinaryPacker, \
    UINT32, UINT8, BINARY_CHUNK, VAR_INT
 from struct import unpack
@@ -18,6 +18,7 @@ import atexit
 import threading
 import base64
 import subprocess
+from types import SimpleNamespace
 
 from concurrent.futures import ThreadPoolExecutor
 
@@ -134,6 +135,9 @@ class BridgeSocket(object):
       self.run = False
       self.rwLock = None
       self._notificationHandler = None
+      self._bridgeGoneHandler = None
+      self.bridgeGone = False
+      self.stopping = False
 
       import random
       self.port = random.randint(50000, 60000)
@@ -175,6 +179,7 @@ class BridgeSocket(object):
    def stop(self):
       self.rwLock.acquire(True)
 
+      self.stopping = True
       self.run = False
       self.clientSocket.close()
       self.listenSocket.close()
@@ -229,7 +234,7 @@ class BridgeSocket(object):
       needsReply=True, callback: callable=None, cbArgs: list=[],
       msgType = BRIDGE_CLIENT_HEADER):
 
-      if self.run == False:
+      if self.run == False and not self.bridgeGone:
          return None
 
       #serialize payload
@@ -242,36 +247,38 @@ class BridgeSocket(object):
       bp.put(BINARY_CHUNK, payload)
 
       #grab read write lock
-      self.rwLock.acquire(True)
+      with self.rwLock:
+         if self.bridgeGone:
+            raise BridgeError("the bridge isn't running anymore")
 
-      #encrypt
-      encryptedPayloads = self.encryptPayload(bp.getBinaryString())
+         #encrypt
+         encryptedPayloads = self.encryptPayload(bp.getBinaryString())
 
-      if callback != None:
-         #set callable in response dict
-         wrapper = CallbackWrapper(callback, cbArgs)
-         self.responseDict[payloadId] = wrapper
+         if callback != None:
+            #set callable in response dict
+            wrapper = CallbackWrapper(callback, cbArgs)
+            self.responseDict[payloadId] = wrapper
 
-      elif needsReply:
-         #instantiate prom/future object and set in response dict
-         fut = PyPromFut()
-         self.responseDict[payloadId] = fut
+         elif needsReply:
+            #instantiate prom/future object and set in response dict
+            fut = PyPromFut()
+            self.responseDict[payloadId] = fut
 
-      #send over the wire, may have 2 payloads if we triggered a rekey
-      for p in encryptedPayloads:
-         self.clientSocket.sendall(p)
-
-      #return future to caller
-      self.rwLock.release()
+         #send over the wire, may have 2 payloads if we triggered a rekey
+         try:
+            for p in encryptedPayloads:
+               self.clientSocket.sendall(p)
+         except OSError as e:
+            self.responseDict.pop(payloadId, None)
+            raise BridgeError(f"can't reach the bridge: {e}")
 
       if callback == None and needsReply:
          return fut
 
    ####
    def sendToBridgeRaw(self, msg):
-      self.rwLock.acquire(True)
-      self.clientSocket.sendall(msg)
-      self.rwLock.release()
+      with self.rwLock:
+         self.clientSocket.sendall(msg)
 
    #############################################################################
    ## socket read
@@ -280,7 +287,10 @@ class BridgeSocket(object):
       fullSize = payloadSize
       while len(payload) < fullSize:
          try:
-            payload += self.clientSocket.recv(payloadSize)
+            data = self.clientSocket.recv(payloadSize)
+            if not data:
+               raise BridgeError("the bridge closed the socket mid packet")
+            payload += data
             payloadSize = fullSize - len(payload)
          except socket.error as e:
             err = e.args[0]
@@ -288,18 +298,42 @@ class BridgeSocket(object):
                LOGDEBUG('No data available from socket.')
                continue
             else:
-               LOGERROR("Socket error: %s" % str(e))
-               break
+               raise BridgeError(f"socket error mid packet: {e}")
       return payload
 
    ####
    def readBridgeSocket(self):
+      try:
+         self.processBridgeSocket()
+      except Exception:
+         LOGEXCEPT("the bridge socket thread failed")
+      if self.stopping:
+         return
+
+      #The bridge is gone and we didn't ask for it. Whoever waits on a reply
+      #won't get one, fail these or the GUI hangs.
+      with self.rwLock:
+         self.bridgeGone = True
+         self.run = False
+         pending = list(self.responseDict.values())
+         self.responseDict.clear()
+      LOGERROR("lost the bridge")
+      failedReply = SimpleNamespace(success=False, error="lost the bridge")
+      for replyHandler in pending:
+         if isinstance(replyHandler, PyPromFut):
+            replyHandler.setVal(failedReply)
+         else:
+            replyHandler.execute(failedReply)
+      if self._bridgeGoneHandler is not None:
+         self._bridgeGoneHandler()
+
+   ####
+   def processBridgeSocket(self):
       while self.run is True:
          #wait for data on the socket
          try:
             response = self.clientSocket.recv(self.recvLen)
-
-            if len(response) < self.recvLen:
+            if not response:
                break
          except socket.error as e:
             err = e.args[0]
@@ -310,6 +344,9 @@ class BridgeSocket(object):
                LOGERROR("Socket error: %s" % str(e))
                self.run = False
                break
+
+         #a read can return less than what was asked for
+         response += self.pollRecv(self.recvLen - len(response))
 
          #if channel is established, incoming data is encrypted
          if self.bip15xConnection.encrypted():
@@ -403,6 +440,9 @@ class BridgeSocket(object):
 
    def setNotificationHandler(self, handler):
       self._notificationHandler = handler 
+
+   def setBridgeGoneHandler(self, handler):
+      self._bridgeGoneHandler = handler
 
 ################################################################################
 ##
@@ -1103,6 +1143,15 @@ class BridgeWalletWrapper(ProtoWrapper):
       fut = self.send(packet)
       reply = fut.getVal()
       return reply.wallet.getAddress
+
+   ####
+   def getAccountIds(self):
+      packet = self._getPacket(omitAccountId=True)
+      packet.wallet.getAccountIds = None
+
+      fut = self.send(packet)
+      reply = fut.getVal()
+      return list(reply.wallet.getAccountIds)
 
    ####
    def getData(self):

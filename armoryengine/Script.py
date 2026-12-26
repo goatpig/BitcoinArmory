@@ -12,6 +12,7 @@ from __future__ import (absolute_import, division,
 # SCRIPTING!
 #
 ################################################################################
+from armoryengine.ArmoryUtils import int_to_binary
 from armoryengine.BinaryPacker import UINT8, BINARY_CHUNK, UINT16, UINT32
 from armoryengine.BinaryUnpacker import BinaryUnpacker
 from armoryengine.Timer import TimeThisFunction

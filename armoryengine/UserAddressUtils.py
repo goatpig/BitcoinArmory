@@ -288,10 +288,11 @@ def getDisplayStringForScriptImpl(binScript, wltMap, lboxList, maxChars=256,
       if len(binScript) > 77:
          msgPos = 3
       msgStr = binScript[msgPos:]
-      dispStr = 'Msg (%d bytes): %s' % (len(binScript) - msgPos, msgStr)
+      dispStr = truncateStr(
+         'Msg (%d bytes): %s' % (len(binScript) - msgPos, msgStr), maxChars)
    else:
-      addrStr = script_to_addrStr(script_to_p2sh_script(binScript))
-      dispStr = 'Non-Standard: %s' % addrStr
+      # no address: the p2sh of this script isn't where the coins go
+      dispStr = 'Non-Standard: %s' % binary_to_hex(binScript)
       if len(dispStr) > maxChars:
          dispStr = dispStr[:maxChars-3] + '...'
 
@@ -299,5 +300,5 @@ def getDisplayStringForScriptImpl(binScript, wltMap, lboxList, maxChars=256,
       'WltID': None,
       'dbId' : None,
       'LboxID': None,
-      'AddrStr': addrStr,
+      'AddrStr': addrStr or '',
       'ScrType': scriptType}
