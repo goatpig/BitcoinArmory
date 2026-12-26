@@ -2661,3 +2661,169 @@ TEST_F(BridgeWalletTests, CoinSelection_FeeForMaxVal_ForeignUtxo)
    EXPECT_FALSE(feeStatus.first);
    EXPECT_EQ(feeStatus.second, "unknown scrAddr");
 }
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, Signer_SignTx_ErrorReporting)
+{
+   //helper that runs SIGN_TX and returns {success, error}
+   auto signTxStatus = [this](const std::string& signerId,
+      const std::string& walletId, bool acceptPrompt,
+      const std::string& passphrase={}) -> std::pair<bool, std::string>
+   {
+      uint64_t refId = rand();
+      auto promptId = Cryptography::PRNG::fortuna.generateRandom(10).toHexStr();
+      {
+         capnp::MallocMessageBuilder message;
+         auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+         toBridge.setReferenceId(refId);
+         auto req = toBridge.initSigner();
+         req.setId(signerId);
+         auto signReq = req.initSignTx();
+         signReq.setWalletId(walletId);
+         signReq.setPromptId(promptId);
+         pushRequest(bridge_, serializeCapnp(message));
+      }
+
+      bool hasReply = false;
+      bool hasCleanup = false;
+      std::pair<bool, std::string> result{false, {}};
+      while (!hasReply || !hasCleanup) {
+         auto resp = waitOnReplyFor(std::chrono::seconds(10));
+         if (resp == nullptr) {
+            return {false, "timed out waiting for signTx reply"};
+         }
+         kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(resp->data.getPtr()),
+            resp->data.getSize() / sizeof(capnp::word));
+         capnp::FlatArrayMessageReader reader(words);
+         auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
+
+         if (fromBridge.which() == Codec::Bridge::FromBridge::REPLY) {
+            auto reply = fromBridge.getReply();
+            EXPECT_EQ(reply.getReferenceId(), refId);
+            result.first = reply.getSuccess();
+            result.second = reply.getError();
+            hasReply = true;
+         } else if (fromBridge.which() == Codec::Bridge::FromBridge::PROMPT) {
+            auto prompt = fromBridge.getPrompt();
+            EXPECT_EQ(prompt.getId(), promptId);
+            if (prompt.which() == Codec::Bridge::Prompt::CLEANUP) {
+               hasCleanup = true;
+            } else if (prompt.which() == Codec::Bridge::Prompt::UNLOCK_REQUEST) {
+               capnp::MallocMessageBuilder passReply;
+               auto toBridge = passReply.initRoot<Codec::Bridge::ToBridge>();
+               auto promptReply = toBridge.initPrompt();
+               promptReply.setReplyId(prompt.getReplyId());
+               promptReply.setSuccess(acceptPrompt);
+               if (acceptPrompt) {
+                  promptReply.setUnlockRequest(passphrase);
+               }
+               pushRequest(bridge_, serializeCapnp(passReply));
+            }
+         }
+      }
+      return result;
+   };
+
+   //create a BIP32 full wallet, derive a WO copy, and keep only the WO copy
+   std::string walletId;
+   BinaryData woScrAddr;
+   {
+      auto fullWlt = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_BIP32>(
+            Seeds::SeedType::BIP32_Structured),
+         Wallets::IO::CreateWalletParams{
+            homedir,
+            {1ms, 0, SecureBinaryData::fromString("privPass")},
+            {1ms, 0, {}},
+            nullptr, 4
+         });
+      walletId = fullWlt->getID();
+      auto acc = fullWlt->getAccountForID(fullWlt->getMainAccountID());
+      auto addr = acc->getNewAddress(fullWlt->getIface());
+      woScrAddr = addr->getPrefixedHash();
+      auto fullPath = fullWlt->getDbFilename();
+      fullWlt.reset();
+
+      Wallets::AssetWallet::forkWatchingOnly({fullPath, {}}, {1ms, 0, {}});
+      std::filesystem::remove(fullPath);
+   }
+   ASSERT_EQ(loadWallets(bridge_).size(), 1U);
+
+   //1. std::exception from Signer::sign() (empty signer -> "tx has no spenders")
+   auto emptySignerId = getNewSigner(bridge_);
+   ASSERT_FALSE(emptySignerId.empty());
+   auto [emptyOk, emptyErr] = signTxStatus(emptySignerId, walletId, false);
+   EXPECT_FALSE(emptyOk);
+   EXPECT_EQ(emptyErr, "tx has no spenders");
+
+   //2. non-std::exception (Wallets::AssetUnavailableException) when signing
+   //   with a BIP32 watching-only wallet: must fail with a non-empty error
+   //   instead of replying success = true
+   Signing::Signer ustx;
+   ustx.addSpender(std::make_shared<Signing::ScriptSpender>(UTXO(
+      COIN, 0, 0, 0, BinaryData(std::vector<uint8_t>(32, 0xcd)),
+      BtcUtils::getTxOutScriptForScrAddr(woScrAddr.getRef()))));
+   ustx.addRecipient(std::make_shared<Signing::Recipient_P2WPKH>(
+      BinaryData(std::vector<uint8_t>(20, 2)), COIN / 2));
+   auto ustxStr = ustx.toString(Signing::SignerStringFormat::TxSigCollect_Modern);
+
+   auto woSignerId = getNewSigner(bridge_);
+   ASSERT_FALSE(woSignerId.empty());
+   {
+      uint64_t refId = rand();
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(refId);
+      auto req = toBridge.initSigner();
+      req.setId(woSignerId);
+      req.setFromTxSigCollect(ustxStr);
+      pushRequest(bridge_, serializeCapnp(message));
+      auto resp = waitOnReply();
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(resp->data.getPtr()),
+         resp->data.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      ASSERT_TRUE(reader.getRoot<Codec::Bridge::FromBridge>()
+         .getReply().getSuccess());
+   }
+
+   auto [woOk, woErr] = signTxStatus(woSignerId, walletId, false);
+   EXPECT_FALSE(woOk);
+   EXPECT_EQ(woErr, "private key unavailable");
+
+   //3. std::exception from Signer::sign() spend-value validation
+   //   (outputs exceed inputs -> "invalid spendVal")
+   Signing::Signer badValUstx;
+   badValUstx.addSpender(std::make_shared<Signing::ScriptSpender>(UTXO(
+      COIN / 2, 0, 0, 0, BinaryData(std::vector<uint8_t>(32, 0xef)),
+      BtcUtils::getTxOutScriptForScrAddr(woScrAddr.getRef()))));
+   badValUstx.addRecipient(std::make_shared<Signing::Recipient_P2WPKH>(
+      BinaryData(std::vector<uint8_t>(20, 3)), COIN));
+   auto badValStr = badValUstx.toString(
+      Signing::SignerStringFormat::TxSigCollect_Modern);
+
+   auto badValSignerId = getNewSigner(bridge_);
+   ASSERT_FALSE(badValSignerId.empty());
+   {
+      uint64_t refId = rand();
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(refId);
+      auto req = toBridge.initSigner();
+      req.setId(badValSignerId);
+      req.setFromTxSigCollect(badValStr);
+      pushRequest(bridge_, serializeCapnp(message));
+      auto resp = waitOnReply();
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(resp->data.getPtr()),
+         resp->data.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      ASSERT_TRUE(reader.getRoot<Codec::Bridge::FromBridge>()
+         .getReply().getSuccess());
+   }
+
+   auto [badValOk, badValErr] = signTxStatus(badValSignerId, walletId, false);
+   EXPECT_FALSE(badValOk);
+   EXPECT_EQ(badValErr, "invalid spendVal");
+}
