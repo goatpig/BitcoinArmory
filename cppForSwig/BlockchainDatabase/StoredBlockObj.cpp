@@ -208,7 +208,7 @@ void StoredHeader::unserializeHeader(BinaryRefReader brr,
 
       numTx_ = brr.get_var_int();
       if (numTx_ > Types::TX_KEY_MAX) {
-         throw std::runtime_error(std::format("numTx > 16383"));
+         throw std::runtime_error(std::format("numTx > TX_KEY_MAX"));
       }
       for (size_t i = 0; i < numTx_; i++) {
          auto txSize = BtcUtils::TxCalcLength(
@@ -249,7 +249,7 @@ void StoredHeader::unserializeFullBlock(BinaryRefReader brr,
    try {
       numTx_ = brr.get_var_int();
       if (numTx_ > Types::TX_KEY_MAX) {
-         throw std::runtime_error(std::format("numTx > 16383"));
+         throw std::runtime_error(std::format("numTx > TX_KEY_MAX"));
       }
       allTxHashes.reserve(numTx_);
       txs_.reserve(numTx_);

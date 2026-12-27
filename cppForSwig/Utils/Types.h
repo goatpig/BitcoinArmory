@@ -52,7 +52,7 @@ namespace Armory
       //////////////////////////////////////////////////////////////////////////
       // validity checks
       constexpr static TxKey INVALID_TX_KEY = UINT64_MAX;
-      constexpr static TxKey TX_KEY_MAX = 0x7FFF;
+      constexpr static TxKey TX_KEY_MAX = 0x7FFE;
       static constexpr bool isTxKeyValid(TxKey key)
       {
          return key != INVALID_TX_KEY;
