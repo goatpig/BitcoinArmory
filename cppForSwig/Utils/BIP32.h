@@ -31,8 +31,8 @@ namespace Armory
          void decodeBase58(const char*);
          void init(void);
 
-         btc_hdnode toNode(void) const;
-         void setupFromNode(btc_hdnode&);
+         btc_hdnode toHdnode(void) const;
+         void setupFromHdNode(btc_hdnode&);
 
       public:
          Node(void)
@@ -72,7 +72,7 @@ namespace Armory
          void derivePublic(unsigned);
 
          //static
-         static void wipeNode(btc_hdnode&);
+         static void wipeHdNode(btc_hdnode&);
          static btc_hdnode getHDNodeFromPrivateKey(
             uint8_t depth, unsigned leaf_id, unsigned fingerprint,
             const SecureBinaryData& privKey, const SecureBinaryData& chaincode);
