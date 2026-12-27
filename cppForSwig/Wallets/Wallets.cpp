@@ -1725,7 +1725,7 @@ const AssetId& AssetWallet_Single::derivePrivKeyFromPath(
    auto chaincode = rootBip32->getChaincode();
 
    //derive
-   BIP32_Node hdNode;
+   BIP32::Node hdNode;
    hdNode.initFromPrivateKey(0, 0, 0, privKey, chaincode);
    for (unsigned i=0; i<derPath.size(); i++) {
       hdNode.derivePrivate(derPath[i]);
@@ -2192,7 +2192,7 @@ std::string AssetWallet_Single::getXpubForAssetID(const AssetId& id) const
       throw WalletException("unexpected type for account root");
    }
 
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromPublicKey(
       root->getDepth(), root->getLeafID(), root->getParentFingerprint(),
       root->getPubKey()->getCompressedKey(), root->getChaincode());

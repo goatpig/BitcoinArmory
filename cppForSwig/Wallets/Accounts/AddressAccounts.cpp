@@ -67,7 +67,7 @@ std::unique_ptr<AddressAccount> AddressAccount::make_new(
       std::shared_ptr<AssetEntry_BIP32Root> rootAsset;
 
       //setup bip32 root object from base58 string
-      BIP32_Node node;
+      BIP32::Node node;
       node.initFromBase58(nodeRoot.b58Root);
 
       auto chaincode = node.moveChaincode();

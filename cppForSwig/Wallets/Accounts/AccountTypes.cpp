@@ -896,7 +896,7 @@ std::vector<NodeRoot> DerivationTree::resolveNodeRoots(
       if (path.empty()) {
          throw std::runtime_error("[getNodeRoots] empty path");
       }
-      BIP32_Node bip32Node;
+      BIP32::Node bip32Node;
       bool haveRoot = false;
       auto firstNodeIt = path.begin();
 
@@ -904,7 +904,7 @@ std::vector<NodeRoot> DerivationTree::resolveNodeRoots(
       while (pathIt != path.rend()) {
          auto b58It = b58Roots_.find(*pathIt);
          if (b58It != b58Roots_.end()) {
-            BIP32_Node node;
+            BIP32::Node node;
             firstNodeIt = ++path.find(*pathIt);
             node.initFromBase58(b58It->second);
             if (node.isPublic()) {

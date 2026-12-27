@@ -866,7 +866,7 @@ std::shared_ptr<AssetEntry_Single> AssetEntry_BIP32Root::getPublicCopy()
 std::string AssetEntry_BIP32Root::getXPub() const
 {
    auto pubkey = getPubKey();
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromPublicKey(
       depth_, leafID_, parentFingerprint_,
       pubkey->getCompressedKey(), chaincode_);

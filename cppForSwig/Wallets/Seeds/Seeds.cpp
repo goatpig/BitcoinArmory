@@ -647,7 +647,7 @@ std::unique_ptr<ClearTextSeed_BIP32> ClearTextSeed_BIP32::fromBase58(
 {
    auto result = std::make_unique<ClearTextSeed_BIP32>(
       SeedType::BIP32_base58Root);
-   result->rootNode_ = std::make_shared<BIP32_Node>();
+   result->rootNode_ = std::make_shared<BIP32::Node>();
    result->rootNode_->initFromBase58(b58);
    return result;
 }
@@ -668,10 +668,10 @@ WalletId ClearTextSeed_BIP32::computeMasterId() const
 }
 
 ////
-std::shared_ptr<BIP32_Node> ClearTextSeed_BIP32::getRootNode() const
+std::shared_ptr<BIP32::Node> ClearTextSeed_BIP32::getRootNode() const
 {
    if (rootNode_ == nullptr) {
-      rootNode_ = std::make_shared<BIP32_Node>();
+      rootNode_ = std::make_shared<BIP32::Node>();
       rootNode_->initFromSeed(rawEntropy_);
    }
    return rootNode_;
@@ -784,7 +784,7 @@ ClearTextSeed_BIP39::~ClearTextSeed_BIP39()
 {}
 
 ////
-std::shared_ptr<BIP32_Node> ClearTextSeed_BIP39::getRootNode() const
+std::shared_ptr<BIP32::Node> ClearTextSeed_BIP39::getRootNode() const
 {
    if (rootNode_ == nullptr) {
       setupRootNode();
@@ -836,7 +836,7 @@ void ClearTextSeed_BIP39::setupRootNode() const
          mnemonic_clear();
 
          //setup root node
-         rootNode_ = std::make_shared<BIP32_Node>();
+         rootNode_ = std::make_shared<BIP32::Node>();
          rootNode_->initFromSeed(seed64);
          break;
       }

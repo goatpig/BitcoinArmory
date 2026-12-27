@@ -364,7 +364,7 @@ DerivationScheme_BIP32::computeNextPrivateEntry(
    if (index > 0x7FFFFFFF) {
       throw DerivationSchemeException("illegal: hard derivation");
    }
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromPrivateKey(depth_, leafId_, 0, privKeyData, chainCode_);
    node.derivePrivate(index);
 
@@ -436,7 +436,7 @@ DerivationScheme_BIP32::computeNextPublicEntry(
    if (index > 0x7FFFFFFF) {
       throw DerivationSchemeException("illegal: hard derivation");
    }
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromPublicKey(depth_, leafId_, 0, pubKey, chainCode_);
    node.derivePublic(index);
 
@@ -528,7 +528,7 @@ DerivationScheme_BIP32_Salted::computeNextPrivateEntry(
       throw DerivationSchemeException("illegal: hard derivation");
    }
 
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromPrivateKey(
       getDepth(), getLeafId(), 0, privKey, getChaincode());
    node.derivePrivate(index);
@@ -567,7 +567,7 @@ DerivationScheme_BIP32_Salted::computeNextPublicEntry(
    }
 
    //compute pub key
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromPublicKey(getDepth(), getLeafId(), 0, pubKey, getChaincode());
    node.derivePublic(index);
    auto nextPubkey = node.movePublicKey();

@@ -13,9 +13,13 @@
 #include "../AssetEncryption.h"
 #include "../WalletIdTypes.h"
 
-class BIP32_Node;
 namespace Armory
 {
+   namespace BIP32
+   {
+      class Node;
+   }
+
    namespace Wallets
    {
       class WalletId;
@@ -233,7 +237,7 @@ namespace Armory
       {
       protected:
          const SecureBinaryData rawEntropy_;
-         mutable std::shared_ptr<BIP32_Node> rootNode_;
+         mutable std::shared_ptr<BIP32::Node> rootNode_;
 
       protected:
          Wallets::WalletId computeWalletId(void) const override;
@@ -253,7 +257,7 @@ namespace Armory
          virtual bool isBackupTypeEligible(BackupType) const override;
 
          //locals
-         virtual std::shared_ptr<BIP32_Node> getRootNode(void) const;
+         virtual std::shared_ptr<BIP32::Node> getRootNode(void) const;
          const SecureBinaryData& getRawEntropy(void) const;
       };
 
@@ -281,7 +285,7 @@ namespace Armory
          bool isBackupTypeEligible(BackupType) const override;
          BackupType getPreferedBackupType(void) const override;
 
-         std::shared_ptr<BIP32_Node> getRootNode(void) const override;
+         std::shared_ptr<BIP32::Node> getRootNode(void) const override;
          Dictionnary getDictionnaryId(void) const;
       };
 
