@@ -26,6 +26,10 @@ class DlgUniversalRestoreSelect(ArmoryDialog):
       super(DlgUniversalRestoreSelect, self).__init__(parent, main)
 
       lblDescrTitle = QRichLabel(self.tr('<b><u>Restore Wallet from Backup</u></b>'))
+      #lblDescr = QRichLabel(self.tr('You can restore any kind of backup ever created by Armory using '
+         #'one of the options below.  If you have a list of private keys '
+         #'you should open the target wallet and select "Import/Sweep '
+         #'Private Keys."'))
       lblDescr = QRichLabel(self.tr('Restore a wallet from a backup using '
          'one of the options below.'))
 

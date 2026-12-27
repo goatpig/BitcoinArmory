@@ -1152,6 +1152,9 @@ class WizardCreateWatchingOnlyWalletFrame(ArmoryFrame):
          'watching-only wallet to someone who needs to monitor the wallet '
          'but should not be able to move the money. '
          '<br><br>'
+         #'Click the button to save a watching-only copy of this wallet. '
+         #'Use the "<i>Import or Restore Wallet</i>" button in the '
+         #'upper-right corner'))
          'Saving a watching-only copy of this wallet is not available '
          'yet in 0.97.'))
       lbtnForkWlt = QtWidgets.QPushButton('Create Watching-Only Copy')
