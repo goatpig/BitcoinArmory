@@ -70,12 +70,11 @@ namespace Armory
          //derivation
          void derivePrivate(unsigned);
          void derivePublic(unsigned);
-
-         //static
-         static void wipeHdNode(btc_hdnode&);
-         static btc_hdnode getHDNodeFromPrivateKey(
-            uint8_t depth, unsigned leaf_id, unsigned fingerprint,
-            const SecureBinaryData& privKey, const SecureBinaryData& chaincode);
       };
+
+      void wipeHdNode(btc_hdnode&);
+      btc_hdnode getHDNodeFromPrivateKey(
+         uint8_t depth, unsigned leaf_id, unsigned fingerprint,
+         const SecureBinaryData& privKey, const SecureBinaryData& chaincode);
    } //namespace BIP32
 } //namespace Armory

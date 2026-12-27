@@ -65,7 +65,7 @@ btc_hdnode BIP32::Node::toHdnode() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32::Node::wipeHdNode(btc_hdnode& node)
+void BIP32::wipeHdNode(btc_hdnode& node)
 {
    //not memset: the compiler can drop it on a node about to go out of
    //scope, btc_mem_zero's volatile writes stay
@@ -162,7 +162,7 @@ void BIP32::Node::initFromBase58(BinaryDataRef b58)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-btc_hdnode BIP32::Node::getHDNodeFromPrivateKey(
+btc_hdnode BIP32::getHDNodeFromPrivateKey(
    uint8_t depth, unsigned leaf_id, unsigned fingerPrint,
    const SecureBinaryData& privKey, const SecureBinaryData& chaincode)
 {
