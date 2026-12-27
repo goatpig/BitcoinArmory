@@ -7,19 +7,13 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "BIP32.h"
-#include <mutex>
 #include <btc/memory.h>
 #include <Utils/BtcUtils.h>
 #include <Utils/BitcoinSettings.h>
 
 using namespace Armory;
 
-namespace
-{
-   //libbtc's hmac_sha512 has its buffer in static memory, the calls that go
-   //through it (from_seed, private_ckd, public_ckd) have to take turns
-   std::mutex hdnodeMutex;
-}
+std::mutex BIP32::hdnodeMutex;
 
 ////////////////////////////////////////////////////////////////////////////////
 void BIP32::Node::init()

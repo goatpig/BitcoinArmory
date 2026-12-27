@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "btc/bip32.h"
 #include "Utils/SecureBinaryData.h"
 
@@ -15,6 +17,10 @@ namespace Armory
 {
    namespace BIP32
    {
+      //libbtc's hmac_sha512 has its buffer in static memory, the calls that go
+      //through it (from_seed, private_ckd, public_ckd) have to take turns
+      extern std::mutex hdnodeMutex;
+
       class Node
       {
       private:
