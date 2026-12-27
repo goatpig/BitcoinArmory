@@ -13,8 +13,8 @@
 #include <Utils/TxOutScrRef.h>
 #include <Utils/BitcoinSettings.h>
 #include <Utils/TxOutScrRef.h>
+#include <Utils/BIP32.h>
 
-#include <Wallets/BIP32_Node.h>
 #include <Wallets/Assets.h>
 #include <Wallets/Addresses.h>
 

@@ -6,7 +6,7 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
-#include "BIP32_Node.h"
+#include "BIP32.h"
 #include <mutex>
 #include <btc/memory.h>
 #include <Utils/BtcUtils.h>

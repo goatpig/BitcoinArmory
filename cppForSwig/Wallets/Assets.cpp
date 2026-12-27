@@ -9,9 +9,9 @@
 #include "Utils/BtcUtils.h"
 #include "Utils/Cryptography.h"
 #include "Utils/BitcoinSettings.h"
+#include "Utils/BIP32.h"
 #include "Assets.h"
 #include "ScriptRecipient.h"
-#include "BIP32_Node.h"
 #include "Seeds/Seeds.h"
 
 #define ASSET_VERSION                  0x00000001

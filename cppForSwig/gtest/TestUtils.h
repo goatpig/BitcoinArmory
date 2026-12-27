@@ -25,6 +25,7 @@
 #include <Utils/BtcUtils.h>
 #include <Utils/Cryptography.h>
 #include <Utils/BitcoinSettings.h>
+#include <Utils/BIP32.h>
 
 #include <Signer/Script.h>
 #include <Signer/Signer.h>
@@ -46,7 +47,6 @@
 #include <TxClasses.h>
 #include <bdmenums.h>
 #include <Wallets/Wallets.h>
-#include <Wallets/BIP32_Node.h>
 
 #include "MockedNode.h"
 

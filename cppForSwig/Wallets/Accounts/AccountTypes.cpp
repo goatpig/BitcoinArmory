@@ -11,10 +11,10 @@
 #include <Utils/ArmoryConfig.h>
 #include <Utils/BtcUtils.h>
 #include <Utils/Cryptography.h>
+#include <Utils/BIP32.h>
 #include "AccountTypes.h"
 #include "../Assets.h"
 #include "../DecryptedDataContainer.h"
-#include "../BIP32_Node.h"
 
 using namespace Armory::Assets;
 using namespace Armory::Accounts;

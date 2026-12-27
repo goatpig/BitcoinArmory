@@ -13,6 +13,7 @@
 #include <Utils/FileUtils.h>
 #include <Utils/BtcUtils.h>
 #include <Utils/Cryptography.h>
+#include <Utils/BIP32.h>
 
 #include "Accounts/AccountTypes.h"
 #include "Accounts/AddressAccounts.h"
@@ -20,7 +21,6 @@
 #include "Wallets.h"
 #include "WalletFileInterface.h"
 #include "Seeds/Seeds.h"
-#include "BIP32_Node.h"
 
 using namespace Armory;
 using namespace Armory::NetworkPeers;

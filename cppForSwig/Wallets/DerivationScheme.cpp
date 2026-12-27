@@ -9,9 +9,9 @@
 #include "DerivationScheme.h"
 #include "Utils/ReentrantLock.h"
 #include "Utils/Cryptography.h"
+#include "Utils/BIP32.h"
 #include "EncryptedDB.h"
 #include "DecryptedDataContainer.h"
-#include "BIP32_Node.h"
 
 #define DERSCHEME_LEGACY_VERSION 0x00000001
 #define DERSCHEME_BIP32_VERSION  0x00000001

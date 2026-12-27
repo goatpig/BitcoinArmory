@@ -9,6 +9,7 @@
 #include <Utils/BinaryData.h>
 #include <Utils/SecureBinaryData.h>
 #include <Utils/Cryptography.h>
+#include <Utils/BIP32.h>
 #include <Signer/ResolverFeed.h>
 #include "AccountTypes.h"
 #include "Assets.h"
@@ -16,7 +17,6 @@
 #include "../EncryptedDB.h"
 #include "../WalletFileInterface.h"
 #include "../DecryptedDataContainer.h"
-#include "../BIP32_Node.h"
 
 using namespace Armory::Assets;
 using namespace Armory::Accounts;

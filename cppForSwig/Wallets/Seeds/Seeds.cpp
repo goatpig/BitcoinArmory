@@ -8,13 +8,13 @@
 
 #include "Utils/BtcUtils.h"
 #include "Utils/Cryptography.h"
+#include "Utils/BIP32.h"
 
 #include "AssetEncryption.h"
 #include "DecryptedDataContainer.h"
 #include "DerivationScheme.h"
 #include "Assets.h"
 #include "WalletIdTypes.h"
-#include "BIP32_Node.h"
 #include "Seeds.h"
 #include "Backups.h"
 
