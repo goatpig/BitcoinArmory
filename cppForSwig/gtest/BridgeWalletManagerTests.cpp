@@ -478,3 +478,202 @@ TEST_F(WalletManagerTests, Migrate_Reject)
       EXPECT_EQ(e.what(), std::string{"rejected migration"});
    }
 }
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, Migrate_Unencrypted)
+{
+   const auto& wltId = "28m472Xbm"sv;
+   const std::string fileName{"armory_28m472Xbm_.wallet"sv};
+   const std::string comment{"a comment"sv};
+   auto privKeys = BridgeTestUtils::writeUnencryptedLegacyWallet(
+      homedir_ / fileName);
+   ASSERT_EQ(privKeys.size(), 103);
+
+   {
+      //comment the first address
+      BinaryWriter bw;
+      bw.put_uint8_t(Bridge::WLT_DATATYPE_ADDRCOMMENT);
+      bw.put_BinaryData(privKeys.begin()->first);
+      bw.put_uint16_t(comment.size());
+      bw.put_String(comment);
+      std::ofstream file(homedir_ / fileName,
+         std::ios::binary | std::ios::app);
+      file.write(bw.getDataRef().toCharPtr(), bw.getSize());
+   }
+
+   Bridge::WalletManager mgr{homedir_, nullptr};
+   auto theList = mgr.listWallets();
+   ASSERT_EQ(theList.size(), 1);
+   auto legacyInfo = std::dynamic_pointer_cast<Bridge::A135FileInfo>(
+      theList.begin()->second);
+   ASSERT_NE(legacyInfo, nullptr);
+   EXPECT_FALSE(legacyInfo->isEncrypted());
+   EXPECT_FALSE(legacyInfo->isWatchingOnly());
+
+   //there is no passphrase to ask for
+   bool prompted = false;
+   auto passFunc = [&prompted](const std::set<Wallets::EncryptionKeyId>&)
+   ->Passphrase::Result
+   {
+      prompted = true;
+      return { {}, false };
+   };
+   auto newPass = SecureBinaryData::fromString("newpass");
+   try {
+      mgr.migrateWallet(fileName, passFunc,
+         Wallets::IO::CreateWalletParams{
+            homedir_, {1ms, 0, newPass}, {1ms, 0, {}}, nullptr, 0
+         });
+   } catch (const std::exception& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
+   EXPECT_FALSE(prompted);
+
+   mgr.loadWallets();
+   auto wltContainer = mgr.getContainer(wltId);
+   ASSERT_NE(wltContainer, nullptr);
+   EXPECT_EQ(wltContainer->getHighestUsedIndex(), 2);
+
+   auto wltPtr = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(
+      wltContainer->getWalletPtr());
+   ASSERT_NE(wltPtr, nullptr);
+   ASSERT_FALSE(wltPtr->isWatchingOnly());
+   EXPECT_EQ(wltPtr->getLabel(), "legacy1");
+   EXPECT_EQ(wltPtr->getDescription(), "migration test");
+   EXPECT_EQ(wltPtr->getComment(privKeys.begin()->first), comment);
+
+   //the new wallet is encrypted, with the new passphrase
+   try {
+      auto lock = wltPtr->lockDecryptedContainer(
+         [](const std::set<Wallets::EncryptionKeyId>&)->Passphrase::Result
+         { return { {}, false }; });
+      auto rootPtr = std::dynamic_pointer_cast<Assets::AssetEntry_Single>(
+         wltPtr->getRoot());
+      wltPtr->getDecryptedPrivateKeyForAsset(rootPtr);
+      ADD_FAILURE() << "the private root isn't encrypted";
+   } catch (const std::exception&) {}
+
+   //it has the private key of each address in the legacy file
+   auto addrAccPtr = wltContainer->getAddressAccount();
+   auto lock = wltPtr->lockDecryptedContainer(
+      [&newPass](const std::set<Wallets::EncryptionKeyId>&)
+      ->Passphrase::Result
+      { return { newPass, true }; });
+   for (const auto& keyPair : privKeys) {
+      const auto& idPair = addrAccPtr->getAssetIDPairForAddrUnprefixed(
+         keyPair.first);
+      auto asset = std::dynamic_pointer_cast<Assets::AssetEntry_Single>(
+         wltPtr->getAssetForID(idPair.first));
+      ASSERT_NE(asset, nullptr);
+      ASSERT_TRUE(asset->hasPrivateKey());
+      EXPECT_EQ(wltPtr->getDecryptedPrivateKeyForAsset(asset),
+         keyPair.second);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, Migrate_Unencrypted_BadRoot)
+{
+   const std::string fileName{"armory_28m472Xbm_.wallet"sv};
+
+   //overwrites the file at the given offsets, returns the migration error
+   auto migrate = [this, &fileName](
+      const std::map<size_t, BinaryData>& changes)->std::string
+   {
+      BridgeTestUtils::writeUnencryptedLegacyWallet(homedir_ / fileName);
+      {
+         std::fstream file(homedir_ / fileName,
+            std::ios::binary | std::ios::in | std::ios::out);
+         for (const auto& change : changes) {
+            file.seekp(change.first);
+            file.write(change.second.getCharPtr(), change.second.getSize());
+         }
+      }
+
+      Bridge::WalletManager mgr{homedir_, nullptr};
+      if (mgr.listWallets().size() != 1) {
+         return "legacy wallet isn't listed";
+      }
+
+      std::string error;
+      try {
+         mgr.migrateWallet(fileName,
+            [](const std::set<Wallets::EncryptionKeyId>&)->Passphrase::Result
+            { return { {}, true }; },
+            Wallets::IO::CreateWalletParams{
+               homedir_, {1ms, 0, {}}, {1ms, 0, {}}, nullptr, 0
+            });
+      } catch (const std::exception& e) {
+         error = e.what();
+      }
+      EXPECT_EQ(mgr.listWallets().size(), 1);
+      return error;
+   };
+
+   //private root that isn't the one of the public root, valid checksum
+   auto key = Cryptography::PRNG::fortuna.generateRandom(32);
+   auto checksum = BtcUtils::getHash256(key).getSliceCopy(0, 4);
+   EXPECT_EQ(migrate({{954, key}, {986, checksum}}),
+      "private root mismatch");
+
+   //root flagged as encrypted in a wallet that isn't, valid iv
+   BinaryData ivAndChecksum;
+   ivAndChecksum.resize(20);
+   memset(ivAndChecksum.getPtr(), 0, 20);
+   EXPECT_EQ(migrate({
+      {874, READHEX("07")}, {934, ivAndChecksum}}),
+      "encrypted root in unencrypted wallet");
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, Migrate_WatchingOnly)
+{
+   const auto& wltId = "28m472Xbm"sv;
+   const std::string fileName{"armory_28m472Xbm_.watchonly.wallet"sv};
+   auto privKeys = BridgeTestUtils::writeUnencryptedLegacyWallet(
+      homedir_ / fileName, true);
+
+   Bridge::WalletManager mgr{homedir_, nullptr};
+   auto theList = mgr.listWallets();
+   ASSERT_EQ(theList.size(), 1);
+   EXPECT_TRUE(theList.begin()->second->isWatchingOnly());
+
+   //neither passphrase should be asked for
+   bool prompted = false;
+   auto passFunc = [&prompted](const std::set<Wallets::EncryptionKeyId>&)
+   ->Passphrase::Result
+   {
+      prompted = true;
+      return { {}, false };
+   };
+   Passphrase::SetNew setPrivPass{[&prompted](void)
+   {
+      prompted = true;
+      return std::make_unique<Passphrase::PassAndParams>();
+   }};
+   try {
+      mgr.migrateWallet(fileName, passFunc,
+         Wallets::IO::CreateWalletParams{
+            homedir_, setPrivPass, {1ms, 0, {}}, nullptr, 0
+         });
+   } catch (const std::exception& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
+   EXPECT_FALSE(prompted);
+
+   mgr.loadWallets();
+   auto wltContainer = mgr.getContainer(wltId);
+   ASSERT_NE(wltContainer, nullptr);
+   EXPECT_EQ(wltContainer->getHighestUsedIndex(), 2);
+
+   auto wltPtr = std::dynamic_pointer_cast<Wallets::AssetWallet_Single>(
+      wltContainer->getWalletPtr());
+   ASSERT_NE(wltPtr, nullptr);
+   EXPECT_TRUE(wltPtr->isWatchingOnly());
+
+   auto addrAccPtr = wltContainer->getAddressAccount();
+   for (const auto& keyPair : privKeys) {
+      EXPECT_NO_THROW(
+         addrAccPtr->getAssetIDPairForAddrUnprefixed(keyPair.first));
+   }
+}

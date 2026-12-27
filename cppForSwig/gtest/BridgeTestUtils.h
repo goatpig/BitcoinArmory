@@ -315,6 +315,14 @@ namespace BridgeTestUtils {
       const std::string& passphrase, std::chrono::milliseconds targetMs, uint32_t targetMB,
       bool merge, unsigned expectedLookup);
 
+   /*
+   Rewrites input_files/legacy.wallet to path the way Armory 0.96 does when it
+   removes the encryption of a wallet, or when it forks a watching only copy.
+   Returns the private keys of the address chain, by address hash.
+   */
+   std::map<BinaryData, SecureBinaryData> writeUnencryptedLegacyWallet(
+      const std::filesystem::path& path, bool watchingOnly=false);
+
    std::map<std::string, WalletData> loadWallets(
       std::shared_ptr<Bridge::CppBridge> bridge);
 

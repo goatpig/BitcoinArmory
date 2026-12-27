@@ -1480,6 +1480,79 @@ TEST_F(BridgeWalletTests, Migrate_Legacy)
    }
 }
 
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletTests, Migrate_Unencrypted)
+{
+   //legacy wallet without encryption
+   const std::string wltId{"28m472Xbm"sv};
+   const std::string fileName = std::string{"armory_"sv} +
+      std::string{wltId} +
+      std::string{"_.wallet"sv};
+   const std::filesystem::path wltPath{fileName};
+   writeUnencryptedLegacyWallet(homedir / wltPath);
+
+   //list the wallet
+   try {
+      auto wltList = listWallets(bridge_);
+      ASSERT_EQ(wltList.size(), 1);
+
+      auto wltInfoLegacy = wltList.at(fileName);
+      ASSERT_EQ(wltInfoLegacy.walletId, wltId);
+      ASSERT_FALSE(wltInfoLegacy.staged);
+      ASSERT_EQ(wltInfoLegacy.loadState, 1);
+      ASSERT_EQ(wltInfoLegacy.accountIds.size(), 0);
+   } catch (const std::exception& e) {
+      ASSERT_TRUE(false) << e.what();
+   }
+
+   //migrate it
+   auto promptId = Cryptography::PRNG::fortuna.generateRandom(10).toHexStr();
+   uint64_t refId = rand();
+   {
+      capnp::MallocMessageBuilder message;
+      auto toBridge = message.initRoot<Codec::Bridge::ToBridge>();
+      toBridge.setReferenceId(refId);
+      auto mgrRequest = toBridge.initWalletManager();
+      auto migrationRequest = mgrRequest.initMigrateWallet();
+      migrationRequest.setWalletPath(fileName);
+      migrationRequest.setPromptId(promptId);
+      auto rawReq = serializeCapnp(message);
+      pushRequest(bridge_, rawReq);
+   }
+
+   /*
+   There should be no unlock request, only the prompts of the new wallet.
+   progressWalletCreation throws on anything else.
+   */
+   auto wltData = progressWalletCreation(
+      bridge_, promptId, "newpass", 250ms, 32, 104);
+
+   //validate success
+   auto result = waitOnReply();
+   kj::ArrayPtr<const capnp::word> words(
+      reinterpret_cast<const capnp::word*>(result->data.getPtr()),
+      result->data.getSize() / sizeof(capnp::word));
+   capnp::FlatArrayMessageReader reader(words);
+   auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
+   ASSERT_EQ(fromBridge.which(), Codec::Bridge::FromBridge::REPLY);
+   auto reply = fromBridge.getReply();
+   ASSERT_EQ(reply.getReferenceId(), refId);
+   ASSERT_TRUE(reply.getSuccess());
+
+   {
+      auto wallets = loadWallets(bridge_);
+      ASSERT_EQ(wallets.size(), 1);
+      auto iter = wallets.find(wltId);
+      ASSERT_NE(iter, wallets.end());
+
+      ASSERT_TRUE(iter->second.encrypted);
+      ASSERT_FALSE(iter->second.watchingOnly);
+      EXPECT_EQ(iter->second.kdfMemReq, 32);
+      EXPECT_EQ(iter->second.lookup, 104);
+      EXPECT_EQ(iter->second.addresses.size(), 3);
+   }
+}
+
 TEST_F(BridgeWalletTests, ImportWallet_Legacy)
 {
    std::filesystem::path legacyWalletFile{"input_files/legacy.wallet"sv};

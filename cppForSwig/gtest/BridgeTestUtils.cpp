@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "BridgeTestUtils.h"
+#include <Wallets/KDF.h>
 
 namespace BridgeTestUtils {
    int CapnWalletState_Legacy = 1;
@@ -836,6 +837,95 @@ namespace BridgeTestUtils {
    }
 
    ////////
+   std::map<BinaryData, SecureBinaryData> writeUnencryptedLegacyWallet(
+      const std::filesystem::path& path, bool watchingOnly/*=false*/)
+   {
+      //offsets in the file header and in the 237 bytes address entries
+      constexpr size_t wltFlags = 16;
+      constexpr size_t kdfParams = 334;
+      constexpr size_t rootAddr = 846;
+      constexpr size_t entries = 2107;
+      constexpr size_t addrSize = 237;
+      constexpr size_t addrFlags = 28;
+      constexpr size_t chaincode = 36;
+      constexpr size_t chainDepth = 80;
+      constexpr size_t initVector = 88;
+      constexpr size_t privateKey = 108;
+      constexpr size_t publicKey = 144;
+
+      auto fileMap = FileUtils::FileMap("input_files/legacy.wallet", false);
+      BinaryData wallet(fileMap.ptr(), fileMap.size());
+
+      BinaryRefReader kdfReader(wallet.getSliceRef(kdfParams, 44));
+      auto kdfMem = kdfReader.get_uint64_t();
+      auto kdfIter = kdfReader.get_uint32_t();
+      SecureBinaryData kdfSalt{kdfReader.get_BinaryDataRef(32)};
+      auto kdfKey = Wallets::Encryption::KdfRomix::deriveKey(
+         {(uint32_t)kdfMem, kdfIter, kdfSalt},
+         SecureBinaryData::fromString("testnet"));
+
+      //zeroes, with the checksum of an empty string: how 0.96 packs no data
+      auto putData = [&wallet](size_t pos, size_t len,
+         const SecureBinaryData& data)
+      {
+         auto checksum = BtcUtils::getHash256(data);
+         memset(wallet.getPtr() + pos, 0, len);
+         if (!data.empty()) {
+            memcpy(wallet.getPtr() + pos, data.getPtr(), len);
+         }
+         memcpy(wallet.getPtr() + pos + len, checksum.getPtr(), 4);
+      };
+
+      auto rewriteAddress = [&](size_t pos)->SecureBinaryData
+      {
+         SecureBinaryData iv{wallet.getSliceRef(pos + initVector, 16)};
+         SecureBinaryData key{wallet.getSliceRef(pos + privateKey, 32)};
+         SecureBinaryData cc{wallet.getSliceRef(pos + chaincode, 32)};
+         auto privKey = Cryptography::Encryption::AES::decryptCFB(
+            key, kdfKey, iv);
+
+         //entry computed while the wallet was locked: it carries the private
+         //key of an ancestor, and how far down the chain it is from it
+         if (wallet.getPtr()[pos + addrFlags] & 0x08) {
+            auto depth = wallet.getPtr()[pos + chainDepth];
+            for (unsigned i=0; i<depth; i++) {
+               privKey = Cryptography::ECDSA::computeChainedPrivateKey(
+                  privKey, cc);
+            }
+            memset(wallet.getPtr() + pos + chainDepth, 0, 8);
+         }
+
+         auto pubKey = Cryptography::ECDSA::computePublicKey(privKey, false);
+         if (pubKey != wallet.getSliceRef(pos + publicKey, 65)) {
+            throw std::runtime_error("legacy wallet key mismatch");
+         }
+
+         wallet.getPtr()[pos + addrFlags] = watchingOnly ? 0x02 : 0x03;
+         putData(pos + initVector, 16, {});
+         putData(pos + privateKey, 32,
+            watchingOnly ? SecureBinaryData{} : privKey);
+         return privKey;
+      };
+
+      wallet.getPtr()[wltFlags] = watchingOnly ? 0x02 : 0x00;
+      rewriteAddress(rootAddr);
+
+      //this file only has address entries: type, hash, address
+      std::map<BinaryData, SecureBinaryData> result;
+      for (size_t pos = entries; pos < wallet.getSize();
+         pos += 21 + addrSize) {
+         if (wallet.getPtr()[pos] != 0) {
+            throw std::runtime_error("unexpected legacy wallet entry");
+         }
+         result.emplace(wallet.getSliceCopy(pos + 1, 20),
+            rewriteAddress(pos + 21));
+      }
+
+      std::ofstream file(path, std::ios::binary);
+      file.write(wallet.getCharPtr(), wallet.getSize());
+      return result;
+   }
+
    std::map<std::string, WalletData> loadWallets(
       std::shared_ptr<Bridge::CppBridge> bridge)
    {
