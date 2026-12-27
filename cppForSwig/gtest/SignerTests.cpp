@@ -201,11 +201,11 @@ TEST_F(CoinSelectionTest, FleshOut_UtxoBelowItsCost)
       "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899");
    auto hash = READHEX("00112233445566778899aabbccddeeff00112233");
 
-   auto select = [&](uint64_t small, uint64_t spend,
+   auto select = [&](uint64_t smallest, uint64_t spend,
       unsigned recCount, bool sw)
    {
       std::vector<UTXO> utxos;
-      for (uint64_t amount : {uint64_t(100000), small}) {
+      for (uint64_t amount : {uint64_t(100000), smallest}) {
          UTXO utxo(amount, topHeight - 10, 0, utxos.size(), txHash,
             sw ? BtcUtils::getP2WPKHOutputScript(hash) :
             BtcUtils::getP2PKHScript(hash));
@@ -224,7 +224,7 @@ TEST_F(CoinSelectionTest, FleshOut_UtxoBelowItsCost)
       CoinSelection::PaymentStruct payStruct(recs, 0, 20.0f, 0);
       CoinSelection::Selector selector(
          [&utxos](uint64_t)->std::vector<UTXO> { return utxos; },
-         {}, 100000 + small, topHeight);
+         {}, 100000 + smallest, topHeight);
       return selector.getUtxoSelectionForRecipients(payStruct, utxos);
    };
 
