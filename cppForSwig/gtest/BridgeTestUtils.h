@@ -302,6 +302,7 @@ namespace BridgeTestUtils {
       std::chrono::milliseconds targetMs, uint32_t targetMB, int lookup,
       bool WO=false, bool isBIP32=false, bool isRestore=false);
 
+   //0ms gets the 1MB the bridge asks for along with a time target
    std::string createAWallet(std::shared_ptr<Bridge::CppBridge> bridge,
       std::chrono::milliseconds targetMs, uint32_t lookup, bool isBIP32);
 

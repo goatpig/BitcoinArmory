@@ -6808,14 +6808,14 @@ TEST_F(BridgeChainDataTests, RestoreSynchronize)
    */
 
    //create BIP32 wallet, grab backup
-   auto bip32WltId = createAWallet(bridge_, 50ms, 10, true);
+   auto bip32WltId = createAWallet(bridge_, 0ms, 10, true);
    ASSERT_FALSE(bip32WltId.empty());
    auto bip32Backup = getWalletBackup(bridge_, bip32WltId, "pass1",
       Codec::Bridge::WalletBackup::Type::ARMORY200_B);
    ASSERT_FALSE(bip32Backup.empty());
 
    //create legacy wallet, grab backup
-   auto legacyWltId = createAWallet(bridge_, 50ms, 10, false);
+   auto legacyWltId = createAWallet(bridge_, 0ms, 10, false);
    ASSERT_FALSE(legacyWltId.empty());
    auto legacyBackup = getWalletBackup(bridge_, legacyWltId, "pass1",
       Codec::Bridge::WalletBackup::Type::ARMORY200_A);
@@ -7042,7 +7042,7 @@ TEST_F(BridgeChainDataTests, RestoreSynchronize)
    unsigned restoreLookup = 500;
    restoreWallet(bridge_, bip32Backup, bip32WltId,
       Codec::Bridge::WalletBackup::Type::ARMORY200_B,
-      "pass2", 50ms, 0, false, restoreLookup);
+      "pass2", 0ms, 1, false, restoreLookup);
 
    {
       bip32AccIdIter = bip32AccIds.begin();
@@ -7062,7 +7062,7 @@ TEST_F(BridgeChainDataTests, RestoreSynchronize)
    //restore legacy wlt
    restoreWallet(bridge_, legacyBackup, legacyWltId,
       Codec::Bridge::WalletBackup::Type::ARMORY200_A,
-      "pass3", 50ms, 0, false, restoreLookup);
+      "pass3", 0ms, 1, false, restoreLookup);
 
    {
       auto wltData4 = getWalletData(bridge_, legacyWltId, *legacyAccIds.begin());
@@ -7137,7 +7137,7 @@ TEST_F(BridgeChainDataTests, RestoreSynchronize)
 TEST_F(BridgeChainDataTests, ZeroConf_SpendNew)
 {
    loadWallets({walletId_BCDE_});
-   auto legacyWltId = createAWallet(bridge_, 50ms, 10, false);
+   auto legacyWltId = createAWallet(bridge_, 0ms, 10, false);
    ASSERT_FALSE(legacyWltId.empty());
 
    auto legacyAccIds = getWalletAccountIds(bridge_, legacyWltId);
