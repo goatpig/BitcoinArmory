@@ -49,10 +49,7 @@ CS_USE_FULL_CUSTOM_LIST = 1
 CS_ADJUST_FEE           = 2
 CS_SHUFFLE_ENTRIES      = 4
 
-from armoryengine.AddressUtils import AddressEntryType_Default, \
-   AddressEntryType_P2PKH, AddressEntryType_P2PK, AddressEntryType_P2WPKH, \
-   AddressEntryType_Multisig, AddressEntryType_Uncompressed, \
-   AddressEntryType_P2SH, AddressEntryType_P2WSH
+from armoryengine.AddressUtils import AddressEntryType_Default
 
 ################################################################################
 class CoinSelectionInstance(object):
@@ -1093,19 +1090,11 @@ class SendBitcoinsFrame(ArmoryFrame):
       if len(scriptValPairs) == 0:
          raise Exception("cannot calculate change without at least one recipient")
 
-      def getAddr(typeStr):
-         typeInt = AddressEntryType_Default
-         if typeStr == 'P2PKH':
-            typeInt = AddressEntryType_P2PKH
-         elif typeStr == 'P2SH-P2WPKH':
-            typeInt = AddressEntryType_P2SH + AddressEntryType_P2WPKH
-         elif typeStr == 'P2SH-P2PK':
-            typeInt = AddressEntryType_P2SH + AddressEntryType_P2PK
-
+      def getAddr(addrType):
          if peek:
-            addrObj = self.wlt.peekChangeAddr(typeInt)
+            addrObj = self.wlt.peekChangeAddr(addrType)
          else:
-            addrObj = self.wlt.getNewChangeAddr(typeInt)
+            addrObj = self.wlt.getNewChangeAddr(addrType)
          return addrObj
 
       changeType = self.wlt.getDefaultChangeType()

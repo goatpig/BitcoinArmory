@@ -715,6 +715,14 @@ const BinaryData& AddressEntry_P2WSH::getPreimage() const
 const BinaryData& AddressEntry_P2WSH::getHash() const
 {
    if (hash_.empty()) {
+      auto predecessor = getPredecessor();
+      if (predecessor != nullptr &&
+         predecessor->getType() == AddressEntryType::ScriptHash) {
+         //imported scrAddr, there is no script to hash
+         hash_ = predecessor->getHash();
+         return hash_;
+      }
+
       const auto& preimage = getPreimage();
       auto hash1 = BtcUtils::getSha256(preimage);
       auto hash2 = BtcUtils::getSha256(preimage);
