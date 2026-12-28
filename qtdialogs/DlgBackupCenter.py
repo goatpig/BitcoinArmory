@@ -12,8 +12,8 @@
 
 from qtpy import QtCore, QtGui, QtWidgets
 
-from armoryengine.ArmoryUtils import toUnicode, USE_TESTNET, \
-   USE_REGTEST, LOGEXCEPT, LOGINFO, LOGERROR, LOGWARN
+from armoryengine.ArmoryUtils import toUnicode, IS_TEST_NETWORK, \
+   LOGEXCEPT, LOGINFO, LOGERROR, LOGWARN
 from armoryengine.AddressUtils import binary_to_base58, \
    encodePrivKeyBase58, hash160_to_addrStr
 from armorycolors import htmlColor, Colors
@@ -690,7 +690,7 @@ class DlgPrintBackup(ArmoryDialog):
       MARGIN = self.scene.MARGIN_PIXELS
       doMask = self.chkSecurePrint.isChecked()
 
-      if USE_TESTNET or USE_REGTEST:
+      if IS_TEST_NETWORK:
          self.scene.drawPixmapFile('./img/armory_logo_green_h56.png')
       else:
          self.scene.drawPixmapFile('./img/armory_logo_h36.png')

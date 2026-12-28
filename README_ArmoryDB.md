@@ -31,7 +31,7 @@ There are additional flags.
 
 * checkchain: A test mode of sorts. It checks all the signatures in the blockchain. (Default: False)
 * clear\_mempool: Delete all zero confirmation transactions from the database. (Default: False)
-* fcgi-port: Sets the database listening port. The database listens to external connections (e.g., from Armory) via FCGI and can be placed behind an HTTP daemon in order to obtain remote access to ArmoryDB. (Default: 9001 (mainnet) / 19001 (testnet) / 19002 (regtest))
+* fcgi-port: Sets the database listening port. The database listens to external connections (e.g., from Armory) via FCGI and can be placed behind an HTTP daemon in order to obtain remote access to ArmoryDB. (Default: 9001 (mainnet) / 19001 (testnet) / 19002 (regtest) / 19003 (testnet4) / 19004 (signet))
 * listen-all: Listen to all incoming IPs (not just localhost). (Default: False)
 * ram-usage: Defines the RAM use during database scan operations. One point averages 128MB of RAM (without accounting for the base amount, ~400MB). Can't be lower than one point. Can be changed in between Armory runs. (Default: 50)
 * rebuild: Delete all DB data, and build the database and scan the blockchain data from scratch.
@@ -39,7 +39,9 @@ There are additional flags.
 * rescan: Delete all processed history data and rescan blockchain from the first block.
 * rescanSSH: Delete balance and transaction count data, and rescan the data. Much faster than rescan or rebuild.
 * satoshirpc-port: Set the P2P port of the Core node to which ArmoryDB will attempt to connect. (Default: Same as Armory)
-* testnet: Run database against the testnet network.
+* signet: Run database against the default signet network.
+* testnet: Run database against the testnet3 network.
+* testnet4: Run database against the testnet4 network.
 * thread-count: Defines how many processing threads can be used during database builds and scans. Can't be lower than one thread. Can be changed in between Armory runs. (Default: The maximum number of available CPU threads.)
 * zcthread-count: Defines the maximum number on threads the zero-confirmation (ZC) parser can create for processing incoming transcations from the Core network node. (Default: 100)
 

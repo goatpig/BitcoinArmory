@@ -10,7 +10,7 @@
 #                                                                            #
 ##############################################################################
 
-from armoryengine.ArmoryUtils import USE_TESTNET, USE_REGTEST
+from armoryengine.ArmoryUtils import IS_TEST_NETWORK, NETWORK_NAME
 from ui.QtExecuteSignal import TheSignalExecution
 
 from qtdialogs.qtdefines import AddToRunningDialogsList, GETFONT
@@ -36,11 +36,10 @@ class ArmoryDialog(QtWidgets.QDialog):
       self.setFont(GETFONT('var'))
       self.setWindowFlags(QtCore.Qt.Window)
 
-      if USE_TESTNET:
-         self.setWindowTitle(self.tr('Armory - Bitcoin Wallet Management [TESTNET] ' + self.__class__.__name__))
-         self.setWindowIcon(QtGui.QIcon('./img/armory_icon_green_32x32.png'))
-      elif USE_REGTEST:
-         self.setWindowTitle(self.tr('Armory - Bitcoin Wallet Management [REGTEST] ' + self.__class__.__name__))
+      if IS_TEST_NETWORK:
+         self.setWindowTitle(self.tr(
+            f'Armory - Bitcoin Wallet Management [{NETWORK_NAME.upper()}] '
+            f'{self.__class__.__name__}'))
          self.setWindowIcon(QtGui.QIcon('./img/armory_icon_green_32x32.png'))
       else:
          self.setWindowTitle(self.tr('Armory - Bitcoin Wallet Management'))

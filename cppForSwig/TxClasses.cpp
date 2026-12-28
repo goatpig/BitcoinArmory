@@ -748,12 +748,12 @@ Tx Tx::createFromStr(const BinaryData& bd)
    return Tx{bd};
 }
 
-BinaryData Tx::serialize() const
+const BinaryData& Tx::serialize() const
 {
    return dataCopy_;
 }
 
-BinaryData Tx::serializeNoWitness(void) const
+BinaryData Tx::serializeNoWitness() const
 {
    BinaryData dataNoWitness;
    dataNoWitness.append(WRITE_UINT32_LE(version_));

@@ -10,7 +10,7 @@ import os
 
 from qtpy import QtCore, QtWidgets
 from armoryengine.CppBridge import TheBridge
-from armoryengine.ArmoryUtils import USE_TESTNET, USE_REGTEST, BITCOIN_PORT, \
+from armoryengine.ArmoryUtils import NETWORK_NAME, BITCOIN_PORT, \
    BITCOIN_RPC_PORT
 from armoryengine.Settings import TheSettings
 
@@ -144,9 +144,8 @@ class CoreTab(QtWidgets.QWidget):
       self.networkModeCombo = QtWidgets.QComboBox()
       self.networkModeCombo.setFixedWidth(200)
       self.networkModeCombo.setEnabled(False)
-      self.networkModeCombo.addItem(self.tr("Mainnet"))
-      self.networkModeCombo.addItem(self.tr("Testnet"))
-      self.networkModeCombo.addItem(self.tr("Regtest"))
+      self.networkModeCombo.addItems(
+         ["Mainnet", "Testnet", "Testnet4", "Signet", "Regtest"])
 
       networkInfo = QtWidgets.QLabel(self.tr("(Set by command line arguments)"))
       networkInfo.setStyleSheet("color: gray; font-style: italic;")
@@ -232,12 +231,7 @@ class CoreTab(QtWidgets.QWidget):
             SCENARIO_CORE_AUTOMATE if hasCoreSettings else SCENARIO_CORE_MANUAL)
 
       # Set network mode from CLI flags (read-only)
-      if USE_REGTEST:
-         self.networkModeCombo.setCurrentText('Regtest')
-      elif USE_TESTNET:
-         self.networkModeCombo.setCurrentText('Testnet')
-      else:
-         self.networkModeCombo.setCurrentText('Mainnet')
+      self.networkModeCombo.setCurrentText(NETWORK_NAME)
 
       # Load port settings
       p2pPort = TheSettings.get('BitcoinP2PPort')

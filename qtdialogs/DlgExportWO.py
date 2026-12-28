@@ -12,6 +12,7 @@
 
 from qtpy import QtCore, QtWidgets
 
+from armoryengine.ArmoryUtils import IS_TEST_NETWORK
 from qtdialogs.ArmoryDialog import ArmoryDialog
 from qtdialogs.qtdefines import QRichLabel, makeVertFrame, HLINE
 from ui.QtExecuteSignal import TheSignalExecution
@@ -265,7 +266,7 @@ class DlgWODataPrintBackup(ArmoryDialog):
       wrap = 0.9 * self.scene.pageRect().width()
 
       # Start drawing the page.
-      if USE_TESTNET or USE_REGTEST:
+      if IS_TEST_NETWORK:
          self.scene.drawPixmapFile('./img/armory_logo_green_h56.png')
       else:
          self.scene.drawPixmapFile('./img/armory_logo_h36.png')
