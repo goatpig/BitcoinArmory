@@ -20,6 +20,7 @@
 #include "TxClasses.h"
 
 #define DUST 10000
+#define MIN_CHANGE_VALUE 546 //nodes don't relay smaller P2PKH outputs
 #define RANDOM_ITER_COUNT 10
 #define ONE_BTC 100000000.0f
 

@@ -385,6 +385,9 @@ std::shared_ptr<P2P::Payload::DeserializedPayloads> P2P::Payload::deserialize(
          if (localBytesConsumed + offset > data.size()) {
             break;
          }
+         //the message is all there, valid or not: it isn't spill
+         bytesConsumed += localBytesConsumed;
+
          auto typePtr = (const char*)&data[offset] + MESSAGE_TYPE_OFFSET;
          std::string_view messagetype{typePtr,
             strnlen(typePtr, MESSAGE_TYPE_LEN)};
@@ -447,7 +450,6 @@ std::shared_ptr<P2P::Payload::DeserializedPayloads> P2P::Payload::deserialize(
                payloadVec.emplace_back(std::make_unique<Payload_Unknown>(
                   payloadptr, length));
             }
-            bytesConsumed += localBytesConsumed;
          } catch (const PayloadDeserError&) {
             continue;
          }

@@ -277,7 +277,7 @@ UtxoSelection Selector::getUtxoSelection(
             //many utxos, double val
             auto utxos6 = CoinSubSelection::selectManyUtxo_DoubleSpendVal(
                sortedVec, payStruct.spendVal(), compiledFee_manyOutputs);
-            if (utxos6.empty()) {
+            if (!utxos6.empty()) {
                selections.emplace_back(UtxoSelection{utxos6});
             }
          }
@@ -300,6 +300,63 @@ UtxoSelection Selector::getUtxoSelection(
          }
       } catch (const std::exception&) {
          continue;
+      }
+   }
+
+   /*
+   The selections above go by an estimate of the fee, which can fall short
+   with small utxos: none of them pays for itself then. Add the utxos that
+   are worth more than what they cost to spend, best ones first, until they
+   cover the actual fee.
+   */
+   UtxoSelection fallback;
+   if (selectPtr == nullptr && !useExhaustiveList) {
+      struct NetUtxo
+      {
+         const UTXO* utxo;
+         bool isZC;
+         double net;
+      };
+      std::vector<NetUtxo> netUtxos;
+      for (const auto& utxo : utxoVec) {
+         double size = utxo.getInputRedeemSize();
+         if (utxo.isSegWit()) {
+            //1 for the witness item count
+            size += 1 + 0.25 * utxo.getWitnessDataSize();
+         }
+         double net = utxo.getAmount();
+         if (payStruct.fee() == 0) {
+            net -= size * payStruct.fee_byte();
+         }
+         if (net > 0) {
+            netUtxos.push_back(
+               {&utxo, utxo.getNumConfirm(topHeight_) == 0, net});
+         }
+      }
+
+      //no zc unless there is no way around it
+      std::stable_sort(netUtxos.begin(), netUtxos.end(),
+         [](const NetUtxo& a, const NetUtxo& b)
+         {
+            return a.isZC != b.isZC ? b.isZC : a.net > b.net;
+         });
+
+      std::vector<UTXO> utxos;
+      double netVal = 0;
+      for (const auto& netUtxo : netUtxos) {
+         utxos.push_back(*netUtxo.utxo);
+         netVal += netUtxo.net;
+         if (netVal < payStruct.spendVal()) {
+            continue;
+         }
+
+         auto utxosCopy = utxos;
+         fallback = UtxoSelection{utxosCopy};
+         try {
+            SelectionScoring::computeScore(fallback, payStruct, topHeight_);
+            selectPtr = &fallback;
+            break;
+         } catch (const std::exception&) {}
       }
    }
 
@@ -465,15 +522,30 @@ void Selector::fleshOutSelection(
 
    //do not let fee climb by more than 20%, but with at least 1 added input
    uint64_t extra_fee = 0;
+   auto fleshed = utxoSelect;
    for (const auto& feeValScore : feeValSet) {
+      if (feeValScore.utxo_->getAmount() <= feeValScore.fee_) {
+         //costs more than it's worth
+         continue;
+      }
+
       auto diffPct = float(extra_fee) / float(utxoSelect.fee_);
       if (diffPct >= 0.20f) {
          break;
       }
-      utxoSelect.utxoVec_.push_back(*feeValScore.utxo_);
+      fleshed.utxoVec_.push_back(*feeValScore.utxo_);
       extra_fee += utxoSelect.fee_;
    }
-   utxoSelect.computeSizeAndFee(payStruct);
+
+   //without change, what the added utxos are worth would go to the fee
+   try {
+      fleshed.computeSizeAndFee(payStruct);
+   } catch (const CoinSelectionException&) {
+      return;
+   }
+   if (fleshed.value_ > payStruct.spendVal() + fleshed.fee_) {
+      utxoSelect = std::move(fleshed);
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1010,10 +1082,14 @@ void UtxoSelection::computeSizeAndFee(const PaymentStruct& payStruct)
    uint64_t targetVal = payStruct.spendVal() + fee_;
 
    uint64_t changeVal = value_ - targetVal;
-   if (changeVal < fee_ && !forcedFee) {
+
+   //the change output has a cost too, unless the fee is set
+   uint64_t changeCost = forcedFee ? 0 : uint64_t(35 * fee_byte_);
+   bool dustChange = changeVal < MIN_CHANGE_VALUE + changeCost;
+   if (dustChange || (changeVal < fee_ && !forcedFee)) {
       //figure out the fee cost of spending this tiny changeVal
       auto spendChangeValTxFee = uint64_t(fee_byte_ * 225.0f);
-      if (changeVal < spendChangeValTxFee * 2) {
+      if (dustChange || changeVal < spendChangeValTxFee * 2) {
          compiled_fee += changeVal;
          changeVal = 0;
 
@@ -1063,7 +1139,8 @@ void UtxoSelection::computeSizeAndFee(const PaymentStruct& payStruct)
 
          unsigned stripped_val = changeVal - value_off;
          auto bumpPct = float(stripped_val) / float(compiled_fee);
-         if (bumpPct > 0.10f) {
+         bool roundsToDust = value_off != 0 && value_off < MIN_CHANGE_VALUE;
+         if (bumpPct > 0.10f || roundsToDust) {
             continue;
          }
          bumpPct_ = bumpPct;

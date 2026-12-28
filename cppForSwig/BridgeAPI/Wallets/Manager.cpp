@@ -745,7 +745,10 @@ bool WalletManager::updateStateFromDB(
          wltCont.second->resolveZcTxios();
 
          if (sharedPayload->syncWalletState() == SyncState::SyncWallets) {
-            wltCont.second->synchronizeAddressChainState();
+            if (wltCont.second->synchronizeAddressChainState()) {
+               //the refresh for these brings us back here
+               wltCont.second->registerWithBDV(false);
+            }
          }
       }
    }

@@ -4142,6 +4142,22 @@ TEST_F(BlockUtilsBareWithServerDeathTest, PreparePayload_ReadyOutOfOrder)
       ASSERT_TRUE(msg.isReady());
       EXPECT_EQ(msg.getId(), 12U);
       EXPECT_EQ(bdv->nextReadyMessageId(), UINT32_MAX);
+
+      //packet 14 processed ahead of the flag for message 13 queues that flag
+      //a second time: it's stale once 13 is done, and has to be ignored
+      EXPECT_FALSE(prepare(bdv, packet(13, 2, PT::FragmentHeader)).isReady());
+      EXPECT_FALSE(prepare(bdv, packet(14, 0, PT::SinglePacket)).isReady());
+      EXPECT_TRUE(prepare(bdv, packet(13, 1, PT::FragmentPacket)).isReady());
+      auto stale = std::make_shared<BDV_Payload>(
+         13U, bdv, bdv->getID(), BinaryDataRef());
+      EXPECT_FALSE(bdv->preparePayload(stale).isReady());
+      ASSERT_EQ(bdv->nextReadyMessageId(), 14U);
+      auto last = std::make_shared<BDV_Payload>(
+         14U, bdv, bdv->getID(), BinaryDataRef());
+      EXPECT_TRUE(bdv->preparePayload(last).isReady());
+
+      //same with nothing left in the map
+      EXPECT_FALSE(bdv->preparePayload(last).isReady());
    }), ::testing::ExitedWithCode(0), "");
 }
 

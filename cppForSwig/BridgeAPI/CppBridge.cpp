@@ -13,6 +13,7 @@
 #include "./Notifications.h"
 
 #include <Utils/ArmoryConfig.h>
+#include <Utils/ArmoryErrors.h>
 #include <Utils/BtcUtils.h>
 #include <Utils/FileUtils.h>
 #include <Utils/Cryptography.h>
@@ -36,6 +37,7 @@
 
 #include <AsyncClient.h>
 #include <TxClasses.h>
+#include <BDV_Notification.h>
 
 #include "BridgeSocket.h"
 #include "DBSetup.h"
@@ -625,6 +627,15 @@ bool CppBridge::isOffline() const
       return true;
    }
    return !bdvPtr_->isValid();
+}
+
+std::shared_ptr<AsyncClient::BlockDataViewer> CppBridge::getValidBdvPtr() const
+{
+   auto bdvPtr = bdvPtr_;
+   if (dbOffline_ || bdvPtr == nullptr || !bdvPtr->isValid()) {
+      throw std::runtime_error("not connected to the db");
+   }
+   return bdvPtr;
 }
 
 const std::filesystem::path& CppBridge::getDataDir() const
@@ -2601,7 +2612,7 @@ BinaryData CppBridge::getNodeStatus(MessageId msgId)
          prom.set_exception(std::current_exception());
       }
    };
-   bdvPtr_->getNodeStatus(lbd);
+   getValidBdvPtr()->getNodeStatus(lbd);
 
    capnp::MallocMessageBuilder message;
    auto fromBridge = message.initRoot<FromBridge>();
@@ -3363,13 +3374,29 @@ std::shared_ptr<CppBridgeSignerStruct> CppBridge::signerInstance(
 ////////////////////////////////////////////////////////////////////////////////
 void CppBridge::broadcastTxs(const std::vector<BinaryData>& rawTxVec, bool isRPC)
 {
+   std::shared_ptr<AsyncClient::BlockDataViewer> bdvPtr;
+   try {
+      bdvPtr = getValidBdvPtr();
+   } catch (const std::runtime_error& e) {
+      //the client doesn't wait on a reply for a broadcast, tell it with the
+      //notification it gets for the other broadcast errors
+      for (const auto& rawTx : rawTxVec) {
+         BdvError error{ "",
+            std::string{"the transaction was not sent: "} + e.what(),
+            ::Tx(rawTx).getThisHash(), (int)ArmoryErrorCodes::ErrorUnknown };
+         auto packet = Notifications::Serialization::getErrorPacket(error);
+         writeToClient(packet);
+      }
+      return;
+   }
+
    //cached as unpooled until the db reports them
    addUnpooledTxs(rawTxVec);
    if (!isRPC) {
-      bdvPtr_->broadcastZC(rawTxVec);
+      bdvPtr->broadcastZC(rawTxVec);
    } else {
       for (const auto& rawTx : rawTxVec) {
-         bdvPtr_->broadcastThroughRPC(rawTx);
+         bdvPtr->broadcastThroughRPC(rawTx);
       }
    }
 }
@@ -3429,7 +3456,7 @@ void CppBridge::getFeeSchedule(const std::string& strat, MessageId msgId) const
       auto serialized = serializeCapnp(message);
       this->writeToClient(serialized);
    };
-   bdvPtr_->getFeeSchedule(strat, callback);
+   getValidBdvPtr()->getFeeSchedule(strat, callback);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

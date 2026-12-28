@@ -304,6 +304,10 @@ namespace Armory
          //sanity checks
          bool isOffline(void) const;
 
+         //throws when there is no usable db connection
+         std::shared_ptr<AsyncClient::BlockDataViewer> getValidBdvPtr(
+            void) const;
+
          //wallet misc
          void getUnlockTime(const Wallets::WalletId&, MessageId) const;
          bool doesWalletHaveImports(const Wallets::WalletId&) const;

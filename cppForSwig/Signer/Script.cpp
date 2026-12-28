@@ -102,15 +102,14 @@ namespace
       int mostSignificantByteOffset = 7;
 
       auto intptr = (uint8_t*)&absval;
-      while (mostSignificantByteOffset > 0) {
-         auto byteval = *(intptr + mostSignificantByteOffset);
-         if (byteval > 0) {
-            if (byteval & 0x80) {
-               ++mostSignificantByteOffset;
-            }
-            break;
-         }
+      while (mostSignificantByteOffset > 0 &&
+         intptr[mostSignificantByteOffset] == 0) {
          --mostSignificantByteOffset;
+      }
+
+      //the top bit is for the sign, the value can't use it
+      if (intptr[mostSignificantByteOffset] & 0x80) {
+         ++mostSignificantByteOffset;
       }
 
       if (mostSignificantByteOffset > 7) {

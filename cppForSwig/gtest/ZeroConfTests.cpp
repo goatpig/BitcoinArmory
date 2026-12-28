@@ -4698,6 +4698,78 @@ TEST(ZcActionQueueTests, Shutdown_AnswersQueuedPurge)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(ZcActionQueueTests, PayloadGoesToTheLiveBatch)
+{
+   /*
+   The node announces the txs it got over RPC to its peers, us included, so we
+   ask for a tx we're done broadcasting. The RPC batch doesn't wait on the node
+   for the tx: its hash was still in the matcher map and took the payload from
+   the new batch, which held the next zc and blocks until it timed out.
+
+   The new batch comes either after the RPC batch is done or while it is still
+   being parsed, the payload always comes after.
+   */
+   for (bool whileParsing : {false, true}) {
+      std::promise<void> parsed;
+      auto parsedFut = parsed.get_future();
+      std::atomic<unsigned> started{0}, done{0};
+      auto preprocessQueue = std::make_shared<PreprocessQueue>();
+      ZcActionQueue actionQueue(
+         [&parsedFut, &started, &done](ZcActionStruct zas)
+      {
+         if (started.fetch_add(1) == 0) {
+            parsedFut.wait();
+         } else {
+            zas.batch->isReadyFut.wait();
+         }
+         done.fetch_add(1);
+      }, preprocessQueue, 0);
+
+      auto hash = READHEX(
+         "0101010101010101010101010101010101010101010101010101010101010101");
+
+      //no timeout: that's the RPC batch
+      ASSERT_NE(actionQueue.initiateZcBatch(
+         {hash}, 0, nullptr, true, 0), nullptr);
+
+      std::shared_ptr<ZeroConfBatch> invBatch;
+      if (whileParsing) {
+         invBatch = actionQueue.initiateZcBatch({hash}, 5000, {}, false, {});
+      }
+      parsed.set_value();
+      while (done.load() == 0) {
+         std::this_thread::sleep_for(10ms);
+      }
+      //its hashes are cleared right after that
+      std::this_thread::sleep_for(100ms);
+      if (!whileParsing) {
+         invBatch = actionQueue.initiateZcBatch({hash}, 5000, {}, false, {});
+      }
+
+      //reply from the node
+      auto payload = std::make_shared<ProcessPayloadTxPacket>(hash);
+      payload->rawTx = std::make_shared<BinaryData>();
+      actionQueue.queueGetDataResponse(payload);
+
+      //something else to match, so there's always a packet to wait on
+      auto otherHash = READHEX(
+         "0202020202020202020202020202020202020202020202020202020202020202");
+      auto otherBatch = actionQueue.initiateZcBatch(
+         {otherHash}, 5000, {}, false, {});
+      auto other = std::make_shared<ProcessPayloadTxPacket>(otherHash);
+      other->rawTx = std::make_shared<BinaryData>();
+      actionQueue.queueGetDataResponse(other);
+
+      EXPECT_EQ(preprocessQueue->pop_front(), payload) << whileParsing;
+      EXPECT_EQ(payload->batchProm, invBatch->isReadyPromise) << whileParsing;
+
+      invBatch->isReadyPromise->set_value(ArmoryErrorCodes::Success);
+      otherBatch->isReadyPromise->set_value(ArmoryErrorCodes::Success);
+      actionQueue.shutdown();
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 class ZeroConfTests_FullNodeDeathTest : public ZeroConfTests_FullNode
 {};
 

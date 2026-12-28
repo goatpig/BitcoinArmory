@@ -132,7 +132,7 @@ void Push::NotifHandler::pushRefresh(
    const SocketName& name, const std::set<std::string>& ids) const
 {
    queue_->push_back(std::make_unique<Command_Refresh>(name,
-      ids, SyncState::ScanWallets));
+      ids, SyncState::SyncWallets));
 }
 
 void Push::NotifHandler::pushNodeStatus(const Node::Status& nodeStatus) const

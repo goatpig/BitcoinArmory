@@ -260,16 +260,14 @@ namespace Armory
          //queue of batches served to newZcFunction_
          Threading::BlockingQueue<ZcActionStruct> newZcQueue_;
 
-         //queue of batches for the matcher thread to populate its local map of
-         //hashes to batches
-         Threading::Queue<std::shared_ptr<ZeroConfBatch>> batchQueue_;
+         //queue of batches for the matcher thread to add to its local map of
+         //hashes to batches (true), or to clear from it (false)
+         Threading::Queue<
+            std::pair<std::shared_ptr<ZeroConfBatch>, bool>> batchQueue_;
 
          //queue of getData response from the node
          Threading::BlockingQueue<
             std::shared_ptr<ZcGetPacket>> getDataResponseQueue_;
-
-         //queue of hashes to clear from macther thread local map
-         Threading::Queue<std::set<BinaryData>> hashesToClear_;
 
          //tracks the size of the matcher thread local map, for unit test 
          //coverage purposes
