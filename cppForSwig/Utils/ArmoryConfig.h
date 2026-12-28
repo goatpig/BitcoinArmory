@@ -16,6 +16,7 @@
 #pragma once
 
 #include <exception>
+#include <stdexcept>
 #include <thread>
 #include <tuple>
 #include <list>
@@ -51,6 +52,7 @@ namespace Armory
    {
       class Error : public std::runtime_error
       {
+      public:
          Error(const std::string& err) :
             std::runtime_error(err)
          {}
