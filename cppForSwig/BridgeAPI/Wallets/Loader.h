@@ -115,7 +115,6 @@ namespace Armory
 
          //private data
          SecureBinaryData privKey_;
-         SecureBinaryData decryptedPrivKey_;
 
          //encryption data
          SecureBinaryData iv_;

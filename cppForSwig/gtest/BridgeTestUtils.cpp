@@ -896,7 +896,7 @@ namespace BridgeTestUtils {
          }
 
          auto pubKey = Cryptography::ECDSA::computePublicKey(privKey, false);
-         if (pubKey != wallet.getSliceRef(pos + publicKey, 65)) {
+         if (pubKey.getRef() != wallet.getSliceRef(pos + publicKey, 65)) {
             throw std::runtime_error("legacy wallet key mismatch");
          }
 

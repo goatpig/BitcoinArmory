@@ -471,10 +471,12 @@ std::shared_ptr<Wallets::AssetWallet_Single> Armory135Header::migrate(
    //try to decrypt the private root
    SecureBinaryData privKeyPass;
    SecureBinaryData decryptedRoot;
-   {
-      if (isEncrypted_ &&
-         rootAddrObj.hasPrivKey() &&
-         rootAddrObj.isEncrypted()) {
+   if (rootAddrObj.hasPrivKey()) {
+      if (rootAddrObj.isEncrypted()) {
+         if (!isEncrypted_) {
+            throw std::runtime_error("encrypted root in unencrypted wallet");
+         }
+
          //decrypt lbd
          auto decryptPrivKey = [this, &privKeyPass](
             const Passphrase::UnlockFunc& passLbd,
@@ -512,12 +514,7 @@ std::shared_ptr<Wallets::AssetWallet_Single> Armory135Header::migrate(
             }
          };
          decryptedRoot = std::move(decryptPrivKey(passLbd, rootAddrObj));
-      } else if (rootAddrObj.hasPrivKey()) {
-         //unencrypted wallet, the private root is in the file as is
-         if (rootAddrObj.isEncrypted()) {
-            throw std::runtime_error("encrypted root in unencrypted wallet");
-         }
-
+      } else {
          auto computedPubKey = Cryptography::ECDSA::computePublicKey(
             rootAddrObj.privKey(), false);
          if (rootAddrObj.pubKey() != computedPubKey) {
