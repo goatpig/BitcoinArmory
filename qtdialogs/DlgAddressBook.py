@@ -246,8 +246,11 @@ class DlgAddressBook(ArmoryDialog):
 
       # Auto-select the default wallet, if there is one
       rowNum = 0
-      if defaultWltID and defaultWltID in self.main.walletMap:
-         rowNum = self.main.walletIndices[defaultWltID]
+      if defaultWltID:
+         for i in range(self.main.wallets.count()):
+            if self.main.wallets.getByIndex(i).dbId == defaultWltID:
+               rowNum = i
+               break
       rowIndex = self.wltDispModel.index(rowNum, 0)
       self.wltDispView.setCurrentIndex(rowIndex)
 
@@ -285,14 +288,14 @@ class DlgAddressBook(ArmoryDialog):
       super(DlgAddressBook, self).closeEvent(event)
 
    #############################################################################
-   def accept(self, *args):
+   def accept(self):
       self.saveGeometrySettings()
-      super(DlgAddressBook, self).accept(*args)
+      super(DlgAddressBook, self).accept()
 
    #############################################################################
-   def reject(self, *args):
+   def reject(self):
       self.saveGeometrySettings()
-      super(DlgAddressBook, self).reject(*args)
+      super(DlgAddressBook, self).reject()
 
    #############################################################################
    def setAddrBookTxModel(self, wlt):

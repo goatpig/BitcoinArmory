@@ -6,7 +6,7 @@
 #                                                                            #
 ##############################################################################
 
-from armoryengine.CppBridge import ServerPush, TheBridge
+from armoryengine.CppBridge import BridgePrompt, TheBridge
 from armoryengine.ArmoryUtils import unixTimeToFormatStr
 from ui.QtExecuteSignal import TheSignalExecution
 from ui.Wizards import SetPassphrasePage, VerifyPassphrasePage, \
@@ -44,10 +44,10 @@ class DlgUnlockMigratingWallet(DlgUnlockWallet):
          self.reject()
 
 ################################################################################
-class DlgWalletMigration(ArmoryDialog, ServerPush):
+class DlgWalletMigration(ArmoryDialog, BridgePrompt):
    """Dialog for migrating a legacy wallet to the new format."""
    def __init__(self, parent, main, wltPath, walletData):
-      ServerPush.__init__(self)
+      BridgePrompt.__init__(self)
       ArmoryDialog.__init__(self, parent, main)
 
       self.initMemberVariables(wltPath, walletData)
@@ -398,17 +398,14 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
             packet.success = True
             passPacket.passphrase = self.newPassphrase
 
-            kdfSec = self.advancedOptionsTab.getKdfSec()
-            if kdfSec <= 0:
-               kdfSec = 2.0
-            kdfMB = int(
-               self.advancedOptionsTab.getKdfBytes()
-               / (1024**2))
-            if kdfMB > 0:
-               passPacket.kdfTargetMB = kdfMB
+            #the KDF targets either the compute time or the memory,
+            #nextFromSetPassphrase checked the picked one
+            if self.advancedOptionsTab.useKdfMemory():
+               passPacket.kdfTargetMB = \
+                  self.advancedOptionsTab.getKdfTargetMB()
             else:
                passPacket.kdfTargetMs = \
-                  int(kdfSec * 1000)
+                  int(self.advancedOptionsTab.getKdfSec() * 1000)
 
             self.newPassphrase = None
          else:
@@ -433,42 +430,8 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
    def processCallback(self, payload):
       """Process callbacks from the backend during wallet migration."""
       if payload.which() == 'cleanup':
-         self.migrationComplete = True
-         self.stack.setCurrentWidget(self.walletProgressPage)
-         self.walletProgressPage.pageFrame.progressBar.hide()
-
-         # Create and show result label
-         if self.migrationFailed:
-            self.createFailureLabel(
-               f"Migration of Wallet {self.walletData.walletId} failed!")
-
-            # Show backend error message below the FAILURE label
-            errorMsg = getattr(payload, 'errorMessage', None)
-            if errorMsg:
-               self.errorLabel = QtWidgets.QLabel(errorMsg)
-               self.errorLabel.setAlignment(QtCore.Qt.AlignHCenter)
-               self.errorLabel.setStyleSheet(
-                  f"font-size: 8pt; color: {htmlColor('TextRed')};"
-                  "background: transparent;"
-                  "border: none;")
-               layout = self.walletProgressPage.pageFrame.layout()
-               layout.insertWidget(
-                  layout.count() - 1, self.errorLabel,
-                  alignment=QtCore.Qt.AlignHCenter)
-         else:
-            self.resultLabel = QtWidgets.QLabel(
-               f"Migration of Wallet {self.walletData.walletId} was successful!")
-            self.resultLabel.setAlignment(QtCore.Qt.AlignHCenter)
-            self.resultLabel.setStyleSheet(
-               "font-size: 11pt; font-weight: bold; color: '#00FF00';"
-               "background: transparent; border: none;")
-            layout = self.walletProgressPage.pageFrame.layout()
-            layout.insertWidget(
-               layout.count() - 1, self.resultLabel,
-               alignment=QtCore.Qt.AlignHCenter)
-
-         # Enable the Done button when process completes
-         self.doneBtn.setEnabled(True)
+         # The outcome comes with the reply to migrateWallet, right after
+         # this: see showResult
          return
 
       elif payload.which() == 'unlockRequest':
@@ -481,7 +444,10 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
          if notif.which() == 'controlPass':
             self.processSetNewPassphrase(False)
          elif notif.which() == 'privatePass':
-            choice = self.promptPassphraseReuseChoice()
+            # there is nothing to reuse if the wallet wasn't encrypted
+            choice = 'new'
+            if self.storedPassphrase:
+               choice = self.promptPassphraseReuseChoice()
             if choice == 'reuse':
                # User chose to reuse old passphrase
                self.processSetNewPassphrase(True, reusePassphrase=True)
@@ -532,20 +498,72 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
    def proceedWithMigration(self):
       """
       Ask bridge to migrate the wallet, notifications will be sent
-      to overloaded parseProtoPacket (from ServerPush parent class)
+      to overloaded parseProtoPacket (from BridgePrompt parent class)
       """
       # Mark migration as started
       self.migrationStarted = True
 
       def wrapperFunc(capnReply):
-         if not capnReply.success:
-            self.migrationFailed = True
-         else:
-            self.migrationComplete = True
+         errorMsg = None if capnReply.success else str(capnReply.error)
+         TheSignalExecution.executeMethod(self.showResult, errorMsg)
 
       TheBridge.wltManager.migrateWallet(
          self.walletPath,
-         self.callbackId, wrapperFunc)
+         self.promptId, wrapperFunc)
+
+   ####
+   def showResult(self, errorMsg):
+      """
+      Show how the migration went. errorMsg is the backend's error, None if
+      there isn't one.
+      """
+      self.migrationComplete = True
+      self.migrationFailed = errorMsg is not None
+
+      self.stack.setCurrentWidget(self.walletProgressPage)
+      self.walletProgressPage.pageFrame.progressBar.hide()
+      layout = self.walletProgressPage.pageFrame.layout()
+
+      if self.migrationFailed:
+         # cancelPassphraseSetup may have set the label already
+         if not self.resultLabel:
+            self.createFailureLabel(
+               f"Migration of Wallet {self.walletData.walletId} failed!")
+
+         # Show backend error message below the FAILURE label
+         if errorMsg:
+            self.errorLabel = QtWidgets.QLabel(errorMsg)
+            self.errorLabel.setTextFormat(QtCore.Qt.PlainText)
+            self.errorLabel.setTextInteractionFlags(
+               QtCore.Qt.TextSelectableByMouse)
+            self.errorLabel.setWordWrap(True)
+            self.errorLabel.setAlignment(QtCore.Qt.AlignHCenter)
+            self.errorLabel.setStyleSheet(
+               f"font-size: 8pt; color: {htmlColor('TextRed')};"
+               "background: transparent;"
+               "border: none;")
+            layout.insertWidget(layout.count() - 1, self.errorLabel)
+      else:
+         self.resultLabel = QtWidgets.QLabel(
+            f"Migration of Wallet {self.walletData.walletId} was successful!")
+         self.resultLabel.setAlignment(QtCore.Qt.AlignHCenter)
+         self.resultLabel.setStyleSheet(
+            "font-size: 11pt; font-weight: bold; color: '#00FF00';"
+            "background: transparent; border: none;")
+         layout.insertWidget(
+            layout.count() - 1, self.resultLabel,
+            alignment=QtCore.Qt.AlignHCenter)
+
+      # Enable the Done button when process completes
+      self.doneBtn.setEnabled(True)
+
+   ####
+   def accept(self):
+      """Done button: only a migration that worked is Accepted."""
+      if self.migrationFailed:
+         super().reject()
+      else:
+         super().accept()
 
    ####
    def reject(self):
@@ -592,6 +610,11 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
    ####
    def nextFromSetPassphrase(self):
       """Called when setPassphrasePage is complete."""
+      kdfError = self.advancedOptionsTab.getKdfError()
+      if kdfError is not None:
+         QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+            QtWidgets.QMessageBox.Ok)
+         return
       self.newPassphrase = self.setPassphrasePage.pageFrame.getPassphrase()
       self.verifyPassphrasePage.pageFrame.edtPasswd3.clear()
       self.stack.setCurrentWidget(self.verifyPassphrasePage)
@@ -664,14 +687,9 @@ class DlgWalletMigration(ArmoryDialog, ServerPush):
          self.tr('Migration Cancelled'),
          self.tr('Wallet migration was cancelled.')
       )
-      self.migrationFailed = True
-      self.stack.setCurrentWidget(self.walletProgressPage)
-      self.walletProgressPage.pageFrame.progressBar.hide()
-      # Show failure message
-      if not self.resultLabel:
-         self.createFailureLabel(
-            f"Migration of Wallet {self.walletData.walletId} failed!")
-      self.doneBtn.setEnabled(True)
+      # The bridge is waiting on the passphrase. Once it's told, it removes the
+      # file it had created and replies, the failure is shown then.
+      self.reject()
 
    ####
    def closeEvent(self, event):

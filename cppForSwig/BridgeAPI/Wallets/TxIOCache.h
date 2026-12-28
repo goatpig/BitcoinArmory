@@ -37,7 +37,13 @@ namespace Armory
 
    namespace Bridge
    {
-      struct NotifStruct;
+      namespace Notifications
+      {
+         namespace Push
+         {
+            struct Payload;
+         }
+      }
       using AddressFilter = std::function<bool(const Types::ScrAddr&)>;
 
       //////////////////////////////////////////////////////////////////////////
@@ -81,12 +87,27 @@ namespace Armory
       //////////////////////////////////////////////////////////////////////////
       class TxIOCache : public Lockable
       {
+      public:
+         enum class PurgeStatus
+         {
+            NoPurge,
+            PurgeAll,
+            PurgeZC
+         };
+
+         struct UpdateZCResult
+         {
+            const PurgeStatus status;
+            std::set<Types::TxKey> missingTxKeys;
+         };
+
       private:
          std::map<Types::TxIOKey, TxIOPair> unspentTxios_;
          std::map<Types::TxIOKey, TxIOPair> spentTxios_;
          std::map<Types::TxIOKey, TxIOPair> zcTxios_;
          std::shared_ptr<Ledgers::DBCache> dbCache_;
          uint32_t lastKnownBlock_ = UINT32_MAX;
+         unsigned zcPurges_ = 0;
 
       private:
          void initAfterLock(void) override {}
@@ -95,7 +116,7 @@ namespace Armory
          bool txKeyIsValid(const Types::TxKey&) const;
          std::pair<std::set<Types::TxKey>, std::set<Types::BlockId>>
          addTxios(std::vector<TxIOPair>&, uint32_t);
-         std::set<Types::TxKey> updateZC(
+         UpdateZCResult updateZC(
             std::shared_ptr<AsyncClient::BlockDataViewer>,
             const std::vector<TxIOPair>&,
             const std::set<BinaryData>&, bool);
@@ -105,9 +126,11 @@ namespace Armory
       public:
          TxIOCache(void);
 
-         void purge(void);
-         uint32_t update(std::shared_ptr<AsyncClient::BlockDataViewer>,
-            std::shared_ptr<NotifStruct>);
+         void purge(PurgeStatus);
+         std::pair<PurgeStatus, uint32_t> update(
+            std::shared_ptr<AsyncClient::BlockDataViewer>,
+            std::shared_ptr<Notifications::Push::Payload>);
+
          std::shared_ptr<const Ledgers::DBCache> getDBCache(void) const;
          CacheResolveResult resolve(const AddressFilter&, uint32_t) const;
          CacheResolveResult resolveZC(const AddressFilter&) const;
@@ -116,6 +139,10 @@ namespace Armory
          std::vector<UTXO> getUTXOs(uint64_t, bool, bool,
             const AddressFilter&) const;
          std::map<Types::TxIOKey, TxIOPair> getZcTxios(const AddressFilter&) const;
+         void addUnpooledTxs(const std::vector<BinaryData>&);
+         void fetchTxs(std::shared_ptr<AsyncClient::BlockDataViewer>,
+            const std::set<Types::TxHash>&);
+         const Tx& getTxByHash(const Types::TxHash&) const;
       };
    } //namespace Bridge
 } //namespace Armory

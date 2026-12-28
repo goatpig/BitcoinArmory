@@ -28,8 +28,8 @@ private:
    void decodeBase58(const char*);
    void init(void);
 
-   void setupNode(btc_hdnode*) const;
-   void setupFromNode(const btc_hdnode*);
+   btc_hdnode toNode(void) const;
+   void setupFromNode(btc_hdnode&);
 
 public:
    BIP32_Node(void)
@@ -67,6 +67,7 @@ public:
    void derivePublic(unsigned);
 
    //static
+   static void wipeNode(btc_hdnode&);
    static btc_hdnode getHDNodeFromPrivateKey(
       uint8_t depth, unsigned leaf_id, unsigned fingerprint,
       const SecureBinaryData& privKey, const SecureBinaryData& chaincode);

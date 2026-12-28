@@ -16,6 +16,7 @@
 #include <filesystem>
 
 #include <Utils/Types.h>
+#include <Utils/ThreadSafeClasses.h>
 
 class BinaryData;
 class BinaryDataRef;
@@ -30,9 +31,13 @@ namespace Armory
 {
    namespace Seeds
    {
-      struct PromptReply;
       enum class SeedType : int;
-   };
+   }
+
+   namespace Passphrase
+   {
+      struct PromptReply;
+   }
 
    namespace Signing
    {
@@ -62,16 +67,34 @@ namespace Armory
       class ClientStore;
    }
 
+   namespace Network
+   {
+      class PersistentSocket;
+   }
+
    namespace Bridge
    {
-      struct ServerPushWrapper;
+      namespace Notifications
+      {
+         namespace Push
+         {
+            class Payload;
+            struct Command_ConnectToIp;
+            struct Command_ConnectToPeer;
+            struct Command_RunAutomationContext;
+         }
+      }
+      struct PromptReplyWrapper;
       struct WritePayload_Bridge;
       class WalletManager;
       class AutomationContext;
 
       ////
       using MessageId = uint64_t;
-      using CallbackId = std::string;
+
+      //see PassphrasePrompt.h
+      using PromptId = std::string;
+      using PromptReplyHandler = std::function<bool(const Passphrase::PromptReply&)>;
 
       //////////////////////////////////////////////////////////////////////////
       using WalletPtr = std::shared_ptr<Armory::Wallets::AssetWallet>;
@@ -79,35 +102,33 @@ namespace Armory
       {
       private:
          const std::function<WalletPtr(const Wallets::WalletId&)> getWalletFunc_;
-         const std::function<void(ServerPushWrapper)> writeFunc_;
+         const std::function<void(BinaryData, PromptReplyWrapper)> promptFunc_;
 
       public:
          std::unique_ptr<Signing::Signer> signer;
 
       public:
          CppBridgeSignerStruct(std::function<WalletPtr(const Wallets::WalletId&)>,
-            std::function<void(ServerPushWrapper)>);
+            std::function<void(BinaryData, PromptReplyWrapper)>);
 
-         void signTx(const Wallets::WalletId&, const CallbackId&, MessageId);
+         void signTx(const Wallets::WalletId&, const PromptId&, MessageId);
          bool resolve(const Wallets::WalletId&);
          BinaryData getSignedStateForInput(unsigned, MessageId);
       };
 
       //////////////////////////////////////////////////////////////////////////
-      using CallbackHandler = std::function<bool(const Seeds::PromptReply&)>;
-
       class CppBridge
       {
       private:
-         //datadir
+         const std::shared_ptr<Network::PersistentSocket> sockPtr_;
          const std::filesystem::path path_;
+         const bool dbOffline_;
 
          //armorydb stuff
-         const bool dbOffline_;
          std::shared_ptr<NetworkPeers::ClientStore> peersDb_;
-
-         //to write to the bridge client
-         std::function<void(std::unique_ptr<WritePayload_Bridge>)> writeLambda_;
+         std::shared_ptr<Threading::BlockingQueue<
+            std::unique_ptr<Notifications::Push::Payload>>> notifQueue_;
+         std::thread notifThread_;
 
          //these objects are the core of the bridge
          std::shared_ptr<WalletManager> wltManager_;
@@ -119,31 +140,37 @@ namespace Armory
          std::map<std::string,
             std::shared_ptr<CppBridgeSignerStruct>> signerMap_;
 
-         //UI related ad hoc callbacks
-         std::mutex callbackHandlerMu_;
-         std::map<uint32_t, CallbackHandler> callbackHandlers_;
+         //map of prompt reply handlers, keyed by replyId
+         std::mutex promptReplyHandlersMu_;
+         std::map<uint32_t, PromptReplyHandler> promptReplyHandlers_;
 
          //binary automation
          std::unique_ptr<AutomationContext> automationContext_;
 
       private:
          void reset(void);
+         void runNotificationProcessingThread(void);
+         BinaryData createWalletsPacket(MessageId);
+         void connectToIp(const Notifications::Push::Command_ConnectToIp&);
+         void connectToPeer(const Notifications::Push::Command_ConnectToPeer&);
+         void runAutomationContext(
+            const Notifications::Push::Command_RunAutomationContext&);
+         void registerPromptReplyHandler(PromptReplyWrapper&);
 
       public:
          std::shared_ptr<AsyncClient::BlockDataViewer> bdvPtr(void) const;
 
          //wallet manager init methods
          BinaryData listWallets(MessageId);
-         void unlockControlHeader(const std::string&, const CallbackId&,
+         void unlockControlHeader(const std::string&, const PromptId&,
             MessageId);
          bool stageWallet(const Wallets::WalletId&, bool);
          void migrateWallet(const std::filesystem::path&,
-            const CallbackId&, MessageId);
+            const PromptId&, MessageId);
          BinaryData loadWallets(MessageId);
 
          //wallets
          const std::filesystem::path& getDataDir(void) const;
-         BinaryData createWalletsPacket(MessageId);
          bool unloadWallet(const Wallets::WalletId&);
          bool deleteWallet(const Wallets::WalletId&);
          BinaryData getAccountIds(const Wallets::WalletId&, MessageId) const;
@@ -152,18 +179,18 @@ namespace Armory
 
          //binary automation
          void setAutomationContext(std::unique_ptr<AutomationContext>);
-         void runAutomationContext(CallbackId, MessageId);
-         void cleanupAutomationContext(CallbackId, MessageId);
+         void runAutomationContext(PromptId, MessageId);
+         void cleanupAutomationContext(PromptId, MessageId);
 
          //db setup
-         void connectToIp(const std::string&, const std::string&,
-            const CallbackId&, MessageId);
+         void connectToIp(const std::string&, uint16_t,
+            const PromptId&, MessageId);
          void connectToPeer(const std::string&, MessageId);
          void beginDbSession(void);
          bool isDbRunning(void);
 
          //peers db
-         void loadPeersDb(const CallbackId&, MessageId);
+         void loadPeersDb(const PromptId&, MessageId);
          void listPeers(MessageId);
          void addPeer(const std::string&,
             std::vector<std::string>&, const std::string&, MessageId);
@@ -173,7 +200,7 @@ namespace Armory
          //wallet registration
          void registerWallets(void);
          void registerWallet(const Wallets::WalletId&,
-            const Wallets::AddressAccountId&, bool isNew);
+            const Wallets::AddressAccountId&, bool);
          BinaryData getNodeStatus(MessageId);
 
          //balance and counts
@@ -185,7 +212,7 @@ namespace Armory
          //create/generate wallet & addresses
          void extendAddressPool(const Wallets::WalletId&,
             const Wallets::AddressAccountId&, unsigned, bool,
-            const CallbackId&, MessageId);
+            const PromptId&, MessageId);
          void getAddress(const Wallets::WalletId&,
             const Wallets::AddressAccountId&, uint32_t,
             uint32_t, MessageId);
@@ -193,22 +220,22 @@ namespace Armory
             Seeds::SeedType,
             SecureBinaryData, //extra entropy
             Wallets::IO::CreateWalletParams,
-            const CallbackId&,
+            const PromptId&,
             MessageId);
          void createBackupStringForWallet(const Wallets::WalletId&,
-            bool, const CallbackId&, MessageId);
+            bool, const PromptId&, MessageId);
          void changeWalletPassphrase(const Wallets::WalletId&,
-            const CallbackId&, bool, MessageId);
+            const PromptId&, bool, MessageId);
          void restoreWallet(
             const std::vector<std::string_view>&,
             const std::string_view&,
-            const CallbackId&, MessageId);
+            const PromptId&, MessageId);
          void importWallet(const std::filesystem::path&, MessageId);
          void forkWatchingOnly(const Wallets::WalletId&,
-            const CallbackId&, MessageId);
+            const PromptId&, MessageId);
          void exportKeys(const Wallets::WalletId&,
-            const Wallets::AddressAccountId&, bool includePrivateKeys,
-            const CallbackId& callbackId, MessageId);
+            const Wallets::AddressAccountId&, bool,
+            const PromptId&, MessageId);
 
          //ledgers
          const std::string& getLedgerDelegateId(void);
@@ -231,6 +258,7 @@ namespace Armory
 
          //tx stuff
          void getTxsByHash(const std::set<Types::TxHash>&, MessageId);
+         void addUnpooledTxs(const std::vector<BinaryData>&);
          void getUTXOs(const Wallets::WalletId&,
             const Wallets::AddressAccountId&,
             uint64_t, bool, bool, MessageId);
@@ -269,10 +297,9 @@ namespace Armory
          void getBlockTimeByHeight(uint32_t, MessageId) const;
          void getFeeSchedule(const std::string&, MessageId) const;
 
-         //custom callback handlers
-         void callbackWriter(ServerPushWrapper&);
-         void setCallbackHandler(ServerPushWrapper&);
-         CallbackHandler getCallbackHandler(uint32_t);
+         //prompt helpers
+         void promptClient(BinaryData, PromptReplyWrapper);
+         PromptReplyHandler getPromptReplyHandler(uint32_t);
 
          //sanity checks
          bool isOffline(void) const;
@@ -282,13 +309,11 @@ namespace Armory
          bool doesWalletHaveImports(const Wallets::WalletId&) const;
 
       public:
-         CppBridge(void);
+         CppBridge(std::shared_ptr<Network::PersistentSocket>);
          ~CppBridge(void);
 
-         void disconnectFromDb(void);
+         void cleanupDbConnection(void);
          void writeToClient(BinaryData&) const;
-         void setWriteLambda(
-            const std::function<void(std::unique_ptr<WritePayload_Bridge>)>&);
       };
    } //namespace Bridge
 } //namespace Armory

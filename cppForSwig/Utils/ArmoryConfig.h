@@ -76,10 +76,6 @@ namespace Armory
          std::string_view stripQuotes(const std::string_view& input);
          std::vector<std::string> keyValToArgv(
             const std::map<std::string, std::string>&);
-
-         bool testConnection(const std::string&, const std::string&);
-         std::string getPortFromCookie(const std::string&);
-         std::string hasLocalDB(const std::string&, const std::string&);
       };
 
       //////////////////////////////////////////////////////////////////////////
@@ -164,6 +160,16 @@ namespace Armory
       };
 
       //////////////////////////////////////////////////////////////////////////
+      enum class ServerMode : int
+      {
+         Undefined,
+         OneWayLocal,
+         TwoWayLocal,
+         OneWayPublic,
+         TwoWayPublic
+      };
+
+      ////
       class NetworkSettings
       {
          using RpcPtr = std::shared_ptr<Node::Core::RPC::Iface>;
@@ -180,16 +186,13 @@ namespace Armory
          static NodePair bitcoinNodes_;
          static RpcPtr rpcNode_;
 
-         static std::string btcPort_;
-         static std::string dbPort_;
+         static uint16_t btcPort_;
+         static uint16_t dbPort_;
+         static uint16_t rpcPort_;
          static std::string dbIP_;
-         static std::string rpcPort_;
-
-         static bool customDbPort_;
-         static bool customBtcPort_;
 
          static bool ephemeralPeers_;
-         static bool oneWayAuth_;
+         static ServerMode serverMode_;
 
          static bool offline_;
 
@@ -205,19 +208,30 @@ namespace Armory
       public:
          static void selectNetwork(NETWORK_MODE);
 
-         static const std::string& btcPort(void);
-         static std::wstring btcPortW(void);
-         static const std::string& dbPort(void);
+         static uint16_t btcPort(void);
+         static uint16_t dbPort(void);
+         static uint16_t rpcPort(void);
          static const std::string& dbIP(void);
-         static const std::string& rpcPort(void);
-         static std::wstring rpcPortW(void);
 
          static const NodePair& bitcoinNodes(void);
          static RpcPtr rpcNode(void);
-         static void setDbPort(const std::string&);
+         static void setDbPort(uint16_t);
 
          static bool ephemeralPeers(void) { return ephemeralPeers_; }
-         static bool oneWayAuth(void) { return oneWayAuth_; }
+         static ServerMode serverMode(void) { return serverMode_; }
+         static bool oneWayAuth(void)
+         {
+            return serverMode_ == ServerMode::OneWayLocal ||
+               serverMode_ == ServerMode::OneWayPublic;
+         }
+
+         //public modes: the db listens on all interfaces, otherwise on
+         //127.0.0.1
+         static bool isPublic(void)
+         {
+            return serverMode_ == ServerMode::OneWayPublic ||
+               serverMode_ == ServerMode::TwoWayPublic;
+         }
          static bool isOffline(void) { return offline_; }
 
          static BinaryData uiPublicKey(void) { return uiPublicKey_; }

@@ -422,7 +422,7 @@ namespace Armory
          std::set<std::string> names_; //IPs, domain names
          SecureBinaryData publicKey_;
          std::string label_;
-         bool oneWay_;
+         bool oneWay_ = false;
 
       public:
          PeerPublicData(const BinaryData&, uint32_t);

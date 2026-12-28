@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -61,6 +61,7 @@ namespace Armory
 
          bool isValid_ = false;
          unsigned opcount_ = 0;
+         unsigned ifDepth_ = 0;
 
          unsigned flags_;
 
@@ -77,7 +78,7 @@ namespace Armory
 
       private:
          void processOpCode(const OpCode&) override;
-         void op_if(BinaryRefReader&, bool);
+         void op_if(BinaryRefReader&);
          void op_0(void);
          void op_true(void);
          void op_1negate(void);

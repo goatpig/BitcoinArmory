@@ -287,7 +287,7 @@ namespace Armory
             {
                float finalVal = 0.0f;
 
-               finalVal += hasZC_ * WEIGHT_NOZC;
+               finalVal += (1.0f - hasZC_) * WEIGHT_NOZC;
                finalVal += priorityFactor_ * WEIGHT_PRIORITY;
                finalVal += numAddrFactor_ * WEIGHT_NUMADDR;
                finalVal += txSizeFactor_ * WEIGHT_TXSIZE;
@@ -348,7 +348,7 @@ namespace Armory
          void resetRecipients(void);
          const RecipientMap& getRecipients(void) const { return recipients_; }
 
-         bool selectUTXOs(uint64_t fee, float fee_byte, unsigned flags);
+         void selectUTXOs(uint64_t fee, float fee_byte, unsigned flags);
          void processCustomUtxoList(
             std::vector<UTXO>& utxos,
             uint64_t fee, float fee_byte,

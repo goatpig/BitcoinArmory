@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2016-2025, goatpig                                          //
+//  Copyright (C) 2016-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -128,7 +128,7 @@ uint32_t TransactionVerifier::getLockTime() const
 }
 
 ////////
-bool TransactionVerifier::verify(bool noCatch, bool strict) const
+bool TransactionVerifier::verify(bool noThrow, bool strict) const
 {
    if (strict) {
       //check value in vs value out
@@ -138,10 +138,10 @@ bool TransactionVerifier::verify(bool noCatch, bool strict) const
    }
 
    //check signatures
-   if (!noCatch) {
-      checkSigs();
+   if (noThrow) {
+      checkSigs_NoThrow();
    } else {
-      checkSigs_NoCatch();
+      checkSigs();
    }
    return txEvalState_.isValid();
 }
@@ -154,7 +154,7 @@ TxEvalState TransactionVerifier::evaluateState(
    Strict checks verify spend value as well but require the full supporting
    utxo map. On by default.
    */
-   verify(false, strict);
+   verify(true, strict);
    return txEvalState_;
 }
 
@@ -203,21 +203,23 @@ uint64_t TransactionVerifier::checkOutputs() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void TransactionVerifier::checkSigs() const
+void TransactionVerifier::checkSigs_NoThrow() const
 {
    txEvalState_.reset();
    for (unsigned i = 0; i < theTx_.txins_.size(); i++) {
       auto stack_ptr = getStackInterpreter(i);
       try {
          checkSig(i, stack_ptr.get());
-      } catch (const std::exception&)
-      {}
+      } catch (const std::exception&) {
+         //explicitly ignore the StackInterpreter throws, set the input
+         //eval state instead
+      }
       txEvalState_.updateState(i, stack_ptr->getTxInEvalState());
    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void TransactionVerifier::checkSigs_NoCatch() const
+void TransactionVerifier::checkSigs() const
 {
    txEvalState_.reset();
    for (unsigned i = 0; i < theTx_.txins_.size(); i++) {
@@ -241,33 +243,34 @@ TransactionVerifier::getStackInterpreter(unsigned inputid) const
 TxInEvalState TransactionVerifier::checkSig(unsigned inputId,
    StackInterpreter* sstack_ptr) const
 {
-   //grab the uxto
+   //grab the TxIn
    auto input = theTx_.getTxInRef(inputId);
    if (input.getSize() < 41) {
       throw ScriptException("unexpected txin size");
    }
 
-   //grab input script
+   //grab input script from said TxIn
    BinaryRefReader inputBrr(input);
-   auto txHashRef = inputBrr.get_BinaryDataRef(32);
-   auto outputId = inputBrr.get_uint32_t();
+   auto outpointHash = inputBrr.get_BinaryDataRef(32); //grab the outpoint hash
+   auto outpointId = inputBrr.get_uint32_t(); //and the outpoint id
    auto scriptSize = inputBrr.get_var_int();
    auto inputScript = inputBrr.get_BinaryDataRef(scriptSize);
 
-   auto utxoIter = utxos_.find(txHashRef);
+   //look for the output
+   auto utxoIter = utxos_.find(outpointHash);
    if (utxoIter == utxos_.end()) {
       return TxInEvalState();
    }
 
-   auto& idMap = utxoIter->second;
-   auto idIter = idMap.find(outputId);
+   const auto& idMap = utxoIter->second;
+   auto idIter = idMap.find(outpointId);
    if (idIter == idMap.end()) {
       return TxInEvalState();
    }
 
-   //grab output script
-   auto& utxo = idIter->second;
-   auto& outputScript = utxo.getScript();
+   //grab the output script
+   const auto& utxo = idIter->second;
+   const auto& outputScript = utxo.getScript();
 
    //init stack
    std::unique_ptr<StackInterpreter> sstack;
@@ -279,13 +282,13 @@ TxInEvalState TransactionVerifier::checkSig(unsigned inputId,
 
    if (theTx_.usesWitness_) {
       //reuse the sighash data object with segwit tx to leverage the pre state
-      if (sigHashDataObject_ == nullptr)
+      if (sigHashDataObject_ == nullptr) {
          sigHashDataObject_ = std::make_shared<SigHashDataSegWit>();
-
+      }
       stackPtr->setSegWitSigHashDataObject(sigHashDataObject_);
    }
 
-   if ((flags_ & SCRIPT_VERIFY_SEGWIT) && inputScript.getSize() == 0) {
+   if ((flags_ & SCRIPT_VERIFY_SEGWIT) && inputScript.empty()) {
       stackPtr->processSW(outputScript);
    } else {
       stackPtr->processScript(inputScript, false);
@@ -300,6 +303,10 @@ TxInEvalState TransactionVerifier::checkSig(unsigned inputId,
 BinaryDataRef TransactionVerifier::getSerializedOutputScripts() const
 {
    auto txOutCount = theTx_.txouts_.size();
+   if (txOutCount == 0) {
+      // a tx without outputs (e.g. from a PSBT), txouts_[0] doesn't exist
+      return {};
+   }
    auto firstTxOutOffset = theTx_.txouts_[0].first;
    auto lastTxOutOffset = theTx_.txouts_[txOutCount - 1].first +
       theTx_.txouts_[txOutCount - 1].second;

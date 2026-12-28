@@ -188,6 +188,7 @@ void MetaDataAccount::readFromDisk(
 
          //check key isnt prefix
          if (key == assetDbKey) {
+            dbIter->advance();
             continue;
          }
 

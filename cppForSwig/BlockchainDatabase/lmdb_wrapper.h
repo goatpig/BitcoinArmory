@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <list>
 #include <vector>
 #include <functional>
@@ -216,7 +217,7 @@ public:
       DB_SELECT, uint8_t, LMDB::Mode) const;
 
    /////////////////////////////////////////////////////////////////////////////
-   uint64_t getDBKeyForHash(const Armory::Types::TxHash&) const;
+   Armory::Types::TxKey getDBKeyForHash(const Armory::Types::TxHash&) const;
 
    /////////////////////////////////////////////////////////////////////////////
    // Interface to translate Stored* objects to/from persistent DB storage
@@ -229,8 +230,6 @@ public:
    void readAllHeaders(
       const std::function<void(std::shared_ptr<Armory::BlockHeader>)>&);
    void putBareHeader(const StoredHeader&);
-   bool getStoredHeader(StoredHeader&,
-      std::shared_ptr<Armory::BlockHeader>, bool=true) const;
 
    /////////////////////////////////////////////////////////////////////////////
    // StoredTx Accessors
@@ -276,6 +275,6 @@ public:
    std::map<DB_SELECT, std::vector<std::shared_ptr<DatabaseContainer>>> dbHashTables_;
 
 private:
-   bool     dbIsOpen_;
+   std::atomic<bool> dbIsOpen_{false};
    uint32_t ldbBlockSize_;
 };

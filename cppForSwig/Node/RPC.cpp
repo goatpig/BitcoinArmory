@@ -6,8 +6,12 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
-#include "nodeRPC.h"
+#include "RPC.h"
+
+#include <filesystem>
+
 #include <Utils/ArmoryErrors.h>
+#include <Utils/BinaryData.h>
 #include <Utils/BtcUtils.h>
 #include <Utils/ArmoryConfig.h>
 #include <Utils/JSON_codec.h>
@@ -21,12 +25,15 @@ using namespace Armory;
 using namespace Node;
 using namespace Node::Core;
 
+#define VALID_FEE_ESTIMATE_LIFETIME 30
+#define INVALID_FEE_ESTIMATE_LIFETIME 5
+
 namespace
 {
    static std::vector<unsigned> confTargets{ 2, 3, 4, 5, 6, 10, 20 };
-   static std::vector<std::string> strategies{
-      std::string{ RPC::FEE_STRAT_CONSERVATIVE },
-      std::string{ RPC::FEE_STRAT_ECONOMICAL }
+   static std::vector<std::string_view> strategies{
+      RPC::FEE_STRAT_CONSERVATIVE,
+      RPC::FEE_STRAT_ECONOMICAL
    };
 
    std::filesystem::path getDatadir()
@@ -79,6 +86,22 @@ namespace
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// FeeSchedulesCache
+RPC::FeeSchedulesCache::FeeSchedulesCache(ScheduleMap sMap) :
+   schedules{std::move(sMap)}, timestamp{now()}
+{}
+
+bool RPC::FeeSchedulesCache::isValid() const
+{
+   if (schedules.empty()) {
+      //we don't want to spam the RPC if the fee estimate is wrong
+      return timestamp + INVALID_FEE_ESTIMATE_LIFETIME > now();
+   } else {
+      return timestamp + VALID_FEE_ESTIMATE_LIFETIME > now();
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // RpcError
 RpcError::RpcError() :
    std::runtime_error("generic core RPC error")
@@ -92,88 +115,49 @@ RpcError::RpcError(const std::string& err) :
 // NodeRPCInterface
 RPC::Iface::Iface()
 {
-   currentEstimateCache_.store(nullptr);
+   enabled_.store(true, std::memory_order_relaxed);
 }
 
 RPC::Iface::~Iface()
 {}
 
-void RPC::Iface::callback() const
+void RPC::Iface::disable()
 {
-   if (nodeStatusLambda_) {
-      nodeStatusLambda_();
-   }
-}
-
-void RPC::Iface::registerNodeStatusLambda(
-   const std::function<void(void)>& lbd)
-{
-   nodeStatusLambda_ = lbd;
-}
-
-const ChainStatus& RPC::Iface::getChainStatus() const
-{
+   //grab the lock before flipping the flag, so that ongoing RPC
+   //reqeust are not rugpulled
    ReentrantLock lock(this);
-   return nodeChainStatus_;
+   enabled_.store(false, std::memory_order_relaxed);
+
+   //whatever loops on the enabled_ flag sleeps on this cv, so
+   //wake them all up
+   sleepCV_.notify_all();
 }
 
-const std::map<unsigned, RPC::FeeEstimateResult>& RPC::Iface::getFeeSchedule(
-   const std::string& strategy) const
+ChainStatus RPC::Iface::getChainStatus() const
 {
-   auto estimateCachePtr = std::atomic_load(&currentEstimateCache_);
-   if (estimateCachePtr == nullptr) {
-      throw RpcError{};
-   }
-
-   auto iterStrat = estimateCachePtr->find(strategy);
-   if (iterStrat == estimateCachePtr->end()) {
-      throw RpcError{};
-   }
-   return iterStrat->second;
+   return Node::ChainStatus::get();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // NodeRPC
-RPC::Client::Client(bool pollForFees,
-   const std::string& rpcUser, const std::string& rpcPass) :
-   canPoll_{pollForFees}, canResetAuthString_{true}
+RPC::Client::Client(const std::string& rpcUser, const std::string& rpcPass) :
+   explicitAuthString_{!rpcUser.empty() && !rpcPass.empty()}
 {
-   if (!rpcUser.empty() && !rpcPass.empty()) {
-      basicAuthString64_ = BtcUtils::base64_encode(std::format("{}:{}",
-         rpcUser, rpcPass));
-      canResetAuthString_ = false;
+   if (explicitAuthString_) {
+      basicAuthString64_ = BtcUtils::base64_encode(
+         std::format("{}:{}", rpcUser, rpcPass));
    }
-
-   //can we poll for fees?
-   if (!canPoll()) {
-      return;
-   }
-   thrVec_.emplace_back(std::thread([this](){ pollThread(); }));
-}
-
-RPC::Client::~Client()
-{
-   run_.store(false, std::memory_order_release);
-   pollCondVar_.notify_all();
-
-   for (auto& thr : thrVec_) {
-      if (thr.joinable()) {
-         thr.join();
-      }
-   }
-}
-
-bool RPC::Client::canPoll() const
-{
-   return canPoll_;
 }
 
 ////////
 bool RPC::Client::setupConnection(Network::HttpSocket& sock)
 {
-   ReentrantLock lock(this);
+   if (enabled_.load(std::memory_order_relaxed) == false) {
+      return false;
+   }
 
    //test the socket
+   ReentrantLock lock(this);
    if (!sock.connectToRemote()) {
       return false;
    }
@@ -237,6 +221,7 @@ RpcState RPC::Client::testConnection()
       state = RpcState::Disabled;
    } catch (const JSON::Exception& e) {
       LOGERR << "RPC connection test error: " << e.what();
+      resetAuthString();
       state = RpcState::BadAuth;
    }
    return state;
@@ -245,7 +230,8 @@ RpcState RPC::Client::testConnection()
 ////////
 void RPC::Client::resetAuthString()
 {
-   if (!canResetAuthString_) {
+   if (explicitAuthString_) {
+      LOGWARN << "tried to reset the RPC AuthString while using explicit credentials";
       return;
    }
    ReentrantLock lock(this);
@@ -253,6 +239,7 @@ void RPC::Client::resetAuthString()
 }
 
 ////////
+// grabbing fees from the RPC
 float RPC::Client::queryFeeByte(Network::HttpSocket& sock, unsigned blocksToConfirm)
 {
    ReentrantLock lock(this);
@@ -278,19 +265,17 @@ float RPC::Client::queryFeeByte(Network::HttpSocket& sock, unsigned blocksToConf
    return feeBytePtr->val;
 }
 
-RPC::FeeEstimateResult RPC::Client::queryFeeByteSmart(Network::HttpSocket& sock,
-   unsigned& confTarget, const std::string& strategy)
+FeeEstimate RPC::Client::queryFeeByteSmart(Network::HttpSocket& sock,
+   unsigned& confTarget, std::string_view strategy)
 {
-   auto fallback = [this, &confTarget, &sock]()->FeeEstimateResult
+   auto fallback = [this, &confTarget, &sock]()->FeeEstimate
    {
-      FeeEstimateResult fer;
       auto feeByteSimple = queryFeeByte(sock, confTarget);
       if (feeByteSimple == -1.0f) {
-         fer.error = "error";
+         return { false, -1.0f, "error" };
       } else {
-         fer.feeByte = feeByteSimple;
+         return { false, feeByteSimple, {} };
       }
-      return fer;
    };
 
    ReentrantLock lock(this);
@@ -300,7 +285,7 @@ RPC::FeeEstimateResult RPC::Client::queryFeeByteSmart(Network::HttpSocket& sock,
    jsonArray->append(confTarget);
    if (strategy == FEE_STRAT_CONSERVATIVE ||
       strategy == FEE_STRAT_ECONOMICAL) {
-      jsonArray->append(strategy);
+      jsonArray->append(std::string{strategy});
    }
    jsonObj.append("params"sv, jsonArray);
 
@@ -313,14 +298,10 @@ RPC::FeeEstimateResult RPC::Client::queryFeeByteSmart(Network::HttpSocket& sock,
    auto resultPairPtr = std::dynamic_pointer_cast<JSON::Object>(
       responseObj.getValForKey("result"sv));
 
-   FeeEstimateResult fer;
    if (resultPairPtr != nullptr) {
       auto feeBytePtr = std::dynamic_pointer_cast<JSON::Number>(
          resultPairPtr->getValForKey("feerate"sv));
       if (feeBytePtr != nullptr) {
-         fer.feeByte = feeBytePtr->val;
-         fer.smartFee = true;
-
          auto blocksPtr = std::dynamic_pointer_cast<JSON::Number>(
             resultPairPtr->getValForKey("blocks"sv));
          if (blocksPtr != nullptr) {
@@ -328,6 +309,7 @@ RPC::FeeEstimateResult RPC::Client::queryFeeByteSmart(Network::HttpSocket& sock,
                confTarget = blocksPtr->val;
             }
          }
+         return { true, float(feeBytePtr->val) };
       }
    }
 
@@ -335,158 +317,162 @@ RPC::FeeEstimateResult RPC::Client::queryFeeByteSmart(Network::HttpSocket& sock,
       responseObj.getValForKey("error"sv));
    if (errorPtr != nullptr) {
       if (resultPairPtr == nullptr) {
-         //fallback to the estimatefee if the method is missing
+         //fallback to estimatefee if estimatesmartfee method is missing
          return fallback();
       } else {
-         //report smartfee error msg
-         fer.error = errorPtr->val;
-         fer.smartFee = true;
+         //report estimatesmartfee error msg
+         return { true, -1.0f, errorPtr->val };
+      }
+   } else {
+      return { false, -1.0f, "unexpected error during queryFeeByteSmart" };
+   }
+}
+
+void RPC::Client::aggregateFeeEstimates()
+{
+   //get fee/byte for 2-3-4-5-6-10-20 confs on both strategies
+   ReentrantLock lock(this);
+   Network::HttpSocket sock(
+      "127.0.0.1", Config::NetworkSettings::rpcPort(),
+      "satoshiRPC_fees");
+   if (!setupConnection(sock)) {
+      throw RpcError("[aggregateFeeEstimates] failed to setup RPC socket");
+   }
+
+   FeeSchedulesCache::ScheduleMap freshSchedules;
+   for (const auto& strat : strategies) {
+      auto insertIter = freshSchedules.emplace(
+         strat, FeeSchedule{});
+      auto& newSchedule = insertIter.first->second;
+
+      for (auto target : confTargets) {
+         newSchedule.estimates.emplace(
+            target, queryFeeByteSmart(sock, target, strat));
       }
    }
-   return fer;
+   cachedFees_ = std::make_unique<FeeSchedulesCache>(std::move(freshSchedules));
 }
 
 ////////
-RPC::FeeEstimateResult RPC::Client::getFeeByte(
-   unsigned confTarget, const std::string& strategy) const
+// grabbing fees from the cache
+FeeSchedule RPC::Client::getFeeSchedule(
+   const std::string& strategy)
 {
-   auto estimateCachePtr = currentEstimateCache_.load();
-   if (estimateCachePtr == nullptr) {
-      throw RpcError{};
-   }
+   ReentrantLock lock(this);
+   while (true) {
+      if (cachedFees_ != nullptr) {
+         if (cachedFees_->isValid()) {
+            //we have a valid fee cache, return from it
+            auto iterStrat = cachedFees_->schedules.find(strategy);
+            if (iterStrat == cachedFees_->schedules.end()) {
+               throw RpcError{};
+            }
+            return iterStrat->second;
+         }
+      }
 
-   auto iterStrat = estimateCachePtr->find(strategy);
-   if (iterStrat == estimateCachePtr->end()) {
-      throw RpcError{};
+      /*
+      If we got this far, we either lack a valid fee estimate or it is stale.
+      Let's try to constitute a fresh one.
+      */
+      try {
+         aggregateFeeEstimates();
+      } catch (const RpcError&) {
+         //set an empty estimate to avoid RPC spam, as it will set a
+         //timestamp to check against regardless.
+         cachedFees_ = std::make_unique<FeeSchedulesCache>(
+            FeeSchedulesCache::ScheduleMap{});
+      }
    }
-   if (iterStrat->second.empty()) {
-      throw RpcError{};
-   }
+}
 
-   auto targetIter = iterStrat->second.upper_bound(confTarget);
-   if (targetIter != iterStrat->second.begin()) {
+FeeEstimate RPC::Client::getFeeByte(
+   unsigned confTarget, const std::string& strategy)
+{
+   ReentrantLock lock(this);
+   const auto& schedule = getFeeSchedule(strategy);
+   auto targetIter = schedule.estimates.upper_bound(confTarget);
+   if (targetIter != schedule.estimates.begin()) {
       --targetIter;
    }
    return targetIter->second;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-void RPC::Client::aggregateFeeEstimates()
-{
-   //get fee/byte for 2-3-4-5-6-10-20 confs on both strategies
-   Network::HttpSocket sock("127.0.0.1", Config::NetworkSettings::rpcPort());
-   if (!setupConnection(sock)) {
-      throw RpcError("aggregateFeeEstimates: failed to setup RPC socket");
-   }
-
-   auto newCache = std::make_shared<EstimateCache>();
-   for (const auto& strat : strategies) {
-      auto insertIter = newCache->emplace(
-         strat, std::map<unsigned, FeeEstimateResult>{});
-      auto& newMap = insertIter.first->second;
-
-      for (auto target : confTargets) {
-         auto result = queryFeeByteSmart(sock, target, strat);
-         newMap.emplace(target, std::move(result));
-      }
-   }
-
-   ReentrantLock lock(this);
-   currentEstimateCache_.store(newCache);
-}
-
-////////////////////////////////////////////////////////////////////////////////
+////////
+// node chain state
 bool RPC::Client::updateChainStatus()
 {
    ReentrantLock lock(this);
 
-   //get top block header
+   //get chain info
    JSON::Object getblockchaininfo{"method"sv, "getblockchaininfo"sv};
 
-   auto response = JSON::decode(queryRPC(getblockchaininfo));
-   if (!response.isResponseValid(getblockchaininfo.id)) {
+   auto chainInfoReply = JSON::decode(queryRPC(getblockchaininfo));
+   if (!chainInfoReply.isResponseValid(getblockchaininfo.id)) {
       throw JSON::Exception("getblockchaininfo id mismatch");
    }
-
-   auto resultObj = std::dynamic_pointer_cast<JSON::Object>(
-      response.getValForKey("result"sv));
-   if (resultObj == nullptr) {
+   auto chainInfoObj = std::dynamic_pointer_cast<JSON::Object>(
+      chainInfoReply.getValForKey("result"sv));
+   if (chainInfoObj == nullptr) {
       return false;
    }
 
-   auto hashObj = resultObj->getValForKey("bestblockhash"sv);
-   if (hashObj == nullptr) {
+   //get top block header using hash from chain info reply
+   auto hashVal = chainInfoObj->getValForKey("bestblockhash"sv);
+   if (hashVal == nullptr) {
       return false;
    }
-
    auto paramsObj = std::make_shared<JSON::Array>();
-   paramsObj->append(hashObj);
+   paramsObj->append(hashVal);
 
    JSON::Object getheader{"method"sv, "getblockheader"sv};
    getheader.append("params"sv, paramsObj);
 
-   auto blockHeader = JSON::decode(queryRPC(getheader));
-   if (!blockHeader.isResponseValid(getheader.id)) {
+   auto blockHeaderReply = JSON::decode(queryRPC(getheader));
+   if (!blockHeaderReply.isResponseValid(getheader.id)) {
       throw JSON::Exception("getblockheader id mismatch");
    }
-
    auto blockHeaderObj = std::dynamic_pointer_cast<JSON::Object>(
-      blockHeader.getValForKey("result"sv));
+      blockHeaderReply.getValForKey("result"sv));
    if (blockHeaderObj == nullptr) {
       throw JSON::Exception("getheader missing result");
    }
 
-   //append timestamp and height
-   auto heightVal = std::dynamic_pointer_cast<JSON::Number>(
-      blockHeaderObj->getValForKey("height"sv));
-   if (heightVal == nullptr) {
-      throw JSON::Exception("getheader missing height");
-   }
-
-   auto timeVal = std::dynamic_pointer_cast<JSON::Number>(
-      blockHeaderObj->getValForKey("time"sv));
-   if (timeVal == nullptr) {
-      throw JSON::Exception("getheader missing time");
-   }
-
-   //figure out state
-   nodeChainStatus_.appendHeightAndTime(heightVal->val, timeVal->val);
-   return nodeChainStatus_.processState(*resultObj);
+   //feed both to ChainStatus parser
+   return Node::updateHeightTime(*chainInfoObj, *blockHeaderObj);
 }
 
 ////////
-void RPC::Client::waitOnChainSync(std::function<void(void)> callbck, bool force)
+// waiting until node is ready
+void RPC::Client::waitOnChainSync(std::function<void(void)> callbck, bool persist)
 {
-   nodeChainStatus_.reset();
-   while (true) {
+   while (enabled_.load(std::memory_order_relaxed)) {
       //keep trying as long as the node is initializing
       auto state = testConnection();
       callbck();
       if (state != RpcState::Error_28) {
-         if (state != RpcState::Online && !force) {
+         if (state != RpcState::Online && !persist) {
             return;
          }
          break;
       }
 
       //sleep for 1sec
-      std::this_thread::sleep_for(1s);
+      std::unique_lock<std::mutex> lock{sleepMutex_};
+      sleepCV_.wait_for(lock, 1s);
    }
 
-
-   while (true) {
-      callbck();
+   while (enabled_.load(std::memory_order_relaxed)) {
       float blkSpeed = 0.0f;
       try {
-         ReentrantLock lock(this);
          if (updateChainStatus()) {
             callbck();
          }
          const auto& chainStatus = getChainStatus();
-         if (chainStatus.state() == ChainState::Ready) {
+         if (chainStatus.state == ChainState::Ready) {
             break;
          }
-         blkSpeed = chainStatus.getBlockSpeed();
+         blkSpeed = chainStatus.blockSpeed;
       } catch (const std::exception& e) {
          auto state = testConnection();
          if (state == RpcState::Online) {
@@ -496,11 +482,12 @@ void RPC::Client::waitOnChainSync(std::function<void(void)> callbck, bool force)
 
       unsigned dur = 1; //sleep delay in seconds
       if (blkSpeed != 0.0f) {
-         auto singleBlkEta = std::max(1.0f / blkSpeed, 1.0f);
          //don't sleep for more than 5sec
+         auto singleBlkEta = std::max(1.0f / blkSpeed, 1.0f);
          dur = std::min(unsigned(singleBlkEta), 5u);
       }
-      std::this_thread::sleep_for(std::chrono::seconds(dur));
+      std::unique_lock<std::mutex> lock{sleepMutex_};
+      sleepCV_.wait_for(lock, std::chrono::seconds(dur));
    }
    LOGINFO << "RPC is ready";
 }
@@ -511,7 +498,6 @@ int RPC::Client::broadcastTx(const BinaryDataRef& rawTx, std::string& verbose)
    ReentrantLock lock(this);
 
    JSON::Object jsonObj{"method"sv, "sendrawtransaction"sv};
-
    auto jsonArray = std::make_shared<JSON::Array>();
    jsonArray->append(rawTx.toHexStr());
    jsonObj.append("params"sv, jsonArray);
@@ -530,29 +516,34 @@ int RPC::Client::broadcastTx(const BinaryDataRef& rawTx, std::string& verbose)
 
          auto msgVal = std::dynamic_pointer_cast<JSON::String>(
             errorObj->getValForKey("message"sv));
-         verbose = msgVal->val;
-
          auto codeVal = std::dynamic_pointer_cast<JSON::Number>(
             errorObj->getValForKey("code"sv));
+         if (msgVal == nullptr || codeVal == nullptr) {
+            throw JSON::Exception(
+               "sendrawtransaction error without code or message");
+         }
+
+         verbose = msgVal->val;
          return (int)codeVal->val;
       }
       return (int)ArmoryErrorCodes::Success;
    } catch (const RpcError& e) {
-      LOGWARN << "RPC internal error: " << e.what();
+      verbose = std::format("RPC internal error: {}", e.what());
       return (int)ArmoryErrorCodes::RPCFailure_Internal;
    } catch (const JSON::Exception& e) {
-      LOGWARN << "RPC JSON error: " << e.what();
-      LOGWARN << "Node response was: ";
-      LOGWARN << response;
+      verbose = std::format(
+         "RPC JSON error: {}\n"
+         "Node response was: {}",
+         e.what(), response);
       return (int)ArmoryErrorCodes::RPCFailure_JSON;
    } catch (const std::exception& e) {
-      LOGWARN << "Unkown RPC error: " << e.what();
-      return (int)ArmoryErrorCodes::RPCFailure_Unknown;
+      verbose = std::format("Unkown RPC error: {}", e.what());
    }
+   return (int)ArmoryErrorCodes::RPCFailure_Unknown;
 }
 
 ////////
-bool RPC::Client::shutdown()
+bool RPC::Client::requestNodeShutdown()
 {
    ReentrantLock lock(this);
 
@@ -576,9 +567,11 @@ bool RPC::Client::shutdown()
 ////////
 std::string RPC::Client::queryRPC(JSON::Object& request)
 {
-   Network::HttpSocket sock("127.0.0.1", Config::NetworkSettings::rpcPort());
+   Network::HttpSocket sock(
+      "127.0.0.1", Config::NetworkSettings::rpcPort(),
+      "satoshiRPC");
    if (!setupConnection(sock)) {
-      throw RpcError("node_down");
+      throw RpcError("satoshi_rpc_down");
    }
    return queryRPC(sock, request);
 }
@@ -602,187 +595,4 @@ std::string RPC::Client::queryRPC(Network::HttpSocket& sock, JSON::Object& reque
 
    sock.pushPayload(std::move(writePayload), readPayload);
    return fut.get();
-}
-
-////////
-void RPC::Client::pollThread()
-{
-   auto pred = [this](void)->bool
-   {
-      return !run_.load(std::memory_order_acquire);
-   };
-
-   std::mutex mu;
-   bool status = false;
-   while (true) {
-      auto loopSleep = 3s;
-      if (!status) {
-         //test connection
-         try {
-            resetAuthString();
-            auto rpcState = testConnection();
-            bool doCallback = false;
-            if (rpcState != previousState_) {
-               doCallback = true;
-            }
-            previousState_ = rpcState;
-
-            if (doCallback) {
-               callback();
-            }
-            if (rpcState == RpcState::Online) {
-               LOGINFO << "RPC connection established";
-               status = true;
-               continue;
-            }
-         } catch (const std::exception& e) {
-            LOGWARN << "fee poll check failed with error: " << e.what();
-            status = false;
-         }
-      } else {
-         //update fee estimate
-         try {
-            aggregateFeeEstimates();
-            loopSleep = 60s;
-         } catch (const std::exception&) {
-            status = false;
-            continue;
-         }
-      }
-
-      std::unique_lock<std::mutex> lock(mu);
-      if (pollCondVar_.wait_for(lock, loopSleep, pred)) {
-         break;
-      }
-   }
-
-   LOGWARN << "out of rpc poll loop";
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// NodeChainStatus
-void ChainStatus::reset()
-{
-   heightTimeVec_.clear();
-   state_ = ChainState::Unknown;
-   blockSpeed_ = 0.0f;
-   eta_ = 0;
-}
-
-////////
-ChainState ChainStatus::state() const
-{
-   return state_;
-}
-
-float ChainStatus::getBlockSpeed() const
-{
-   return blockSpeed_;
-}
-
-float ChainStatus::getProgressPct() const
-{
-   return pct_;
-}
-
-uint64_t ChainStatus::getETA() const
-{
-   return eta_;
-}
-
-unsigned ChainStatus::getBlocksLeft() const
-{
-   return blocksLeft_;
-}
-
-////////
-bool ChainStatus::processState(const JSON::Object& jsonObj)
-{
-   if (state_ == ChainState::Ready) {
-      return false;
-   }
-
-   //progress status
-   auto pct_val = std::dynamic_pointer_cast<JSON::Number>(
-      jsonObj.getValForKey("verificationprogress"sv));
-   if (pct_val == nullptr) {
-      return false;
-   }
-
-   pct_ = std::min(pct_val->val, 1.0);
-   auto pct_int = unsigned(pct_ * 10000.0);
-
-   if (pct_int != prevPctInt_) {
-      LOGINFO << "waiting on node sync: " << float(pct_ * 100.0) << "%";
-      prevPctInt_ = pct_int;
-   }
-
-   if (pct_ >= 0.9999999) {
-      state_ = ChainState::Ready;
-      return true;
-   }
-
-   //compare top block timestamp to now
-   if (heightTimeVec_.empty()) {
-      return false;
-   }
-   uint64_t now = time(0);
-   uint64_t diff = 0;
-
-   auto blocktime = std::get<1>(heightTimeVec_.back());
-   if (now > blocktime) {
-      diff = now - blocktime;
-   }
-
-   //we got this far, node is still syncing, let's compute progress and eta
-   state_ = ChainState::Syncing;
-
-   //average amount of blocks left to sync based on timestamp diff
-   auto blocksLeft = diff / 600;
-
-   //compute block syncing speed based off of the last 20 top blocks
-   auto iterend = heightTimeVec_.rbegin();
-   auto time_end = std::get<2>(*iterend);
-
-   auto iterbegin = heightTimeVec_.begin();
-   auto time_begin = std::get<2>(*iterbegin);
-
-   if (time_end <= time_begin) {
-      return false;
-   }
-
-   auto blockdiff = std::get<0>(*iterend) - std::get<0>(*iterbegin);
-   if (blockdiff == 0) {
-      return false;
-   }
-
-   auto timediff = time_end - time_begin;
-   blockSpeed_ = float(blockdiff) / float(timediff);
-   eta_ = uint64_t(float(blocksLeft) * blockSpeed_);
-   blocksLeft_ = blocksLeft;
-   return true;
-}
-
-////////
-unsigned ChainStatus::getTopBlock() const
-{
-   if (heightTimeVec_.empty()) {
-      throw std::runtime_error("");
-   }
-   return std::get<0>(heightTimeVec_.back());
-}
-
-void ChainStatus::appendHeightAndTime(unsigned height, uint64_t timestamp)
-{
-   try {
-      if (getTopBlock() == height) {
-         return;
-      }
-   } catch (...) {}
-   heightTimeVec_.emplace_back(std::make_tuple(height, timestamp, time(0)));
-
-   //force the list at 20 max entries
-   while (heightTimeVec_.size() > 20) {
-      heightTimeVec_.pop_front();
-   }
 }

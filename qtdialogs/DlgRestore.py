@@ -12,7 +12,7 @@
 
 from qtpy import QtWidgets
 
-from armoryengine.CppBridge import TheBridge, ServerPush
+from armoryengine.CppBridge import TheBridge, BridgePrompt
 from armoryengine.ArmoryUtils import LOGERROR, LOGWARN, \
    UINT32_MAX, UINT8_MAX, UNKNOWN
 from armoryengine.BDM import TheBDM
@@ -66,9 +66,9 @@ class MaskedInputLineEdit(QtWidgets.QLineEdit):
          self.setCursorPosition(0)
 
 ################################################################################
-class DlgRestoreSingle(ArmoryDialog, ServerPush):
+class DlgRestoreSingle(ArmoryDialog, BridgePrompt):
    def __init__(self, parent, main, thisIsATest=False, expectWltID=None):
-      ServerPush.__init__(self)
+      BridgePrompt.__init__(self)
       ArmoryDialog.__init__(self, parent, main)
 
       self.newWltID = None
@@ -246,18 +246,17 @@ class DlgRestoreSingle(ArmoryDialog, ServerPush):
                passPacket.passphrase = \
                   str(dlgPasswd.edtPasswd1.text())
 
-               kdfMs = int(
-                  self.advancedOptionsTab.getKdfSec()
-                  * 1000)
-               if kdfMs <= 0:
-                  kdfMs = 2000
-               kdfMB = int(
-                  self.advancedOptionsTab.getKdfBytes()
-                  / (1024**2))
-               if kdfMB > 0:
-                  passPacket.kdfTargetMB = kdfMB
+               #the KDF targets either the compute time or the memory,
+               #verifyUserInput checked the picked one: check it again in
+               #case it was edited since, fall back to the 2 s default
+               if self.advancedOptionsTab.getKdfError() is not None:
+                  passPacket.kdfTargetMs = 2000
+               elif self.advancedOptionsTab.useKdfMemory():
+                  passPacket.kdfTargetMB = \
+                     self.advancedOptionsTab.getKdfTargetMB()
                else:
-                  passPacket.kdfTargetMs = kdfMs
+                  passPacket.kdfTargetMs = int(
+                     self.advancedOptionsTab.getKdfSec() * 1000)
             else:
                QtWidgets.QMessageBox.critical(self, self.tr('Cannot Encrypt'), \
                   self.tr('You requested your restored wallet be encrypted, but no '
@@ -265,6 +264,12 @@ class DlgRestoreSingle(ArmoryDialog, ServerPush):
                   QtWidgets.QMessageBox.Ok)
                packet.success = False
                self.reject()
+         else:
+            # no encryption: an empty passphrase, a rejected prompt
+            # fails the restore
+            packet.success = True
+            passPacket.passphrase = ""
+            passPacket.kdfTargetMs = 250
       else:
          packet.success = False
       self.reply()
@@ -272,7 +277,7 @@ class DlgRestoreSingle(ArmoryDialog, ServerPush):
    ########
    def processCallback(self, payload):
       if payload.which() == 'cleanup':
-         TheBDM.unregisterPrompt(self.callbackId)
+         TheBDM.unregisterPrompt(self.promptId)
          return
 
       elif payload.which() == 'setPassphrase':
@@ -394,6 +399,13 @@ class DlgRestoreSingle(ArmoryDialog, ServerPush):
       #reset flagged inputs if any
       self.resetEditLines()
 
+      if self.chkEncrypt.isChecked():
+         kdfError = self.advancedOptionsTab.getKdfError()
+         if kdfError is not None:
+            QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+               QtWidgets.QMessageBox.Ok)
+            return
+
       root = []
       for i in range(2):
          root.append(str(self.edtList[i].text()))
@@ -417,7 +429,7 @@ class DlgRestoreSingle(ArmoryDialog, ServerPush):
       from users, verifyBackupString set of notifications is complex and comes
       with branches.
 
-      A dedicated callbackId is generated for this interaction and passed to
+      A dedicated promptId is generated for this interaction and passed to
       TheBDM callback map along with a py side method to handle the proto
       packet from the C++ side.
 
@@ -436,7 +448,7 @@ class DlgRestoreSingle(ArmoryDialog, ServerPush):
 
       TheBridge.utils.restoreWallet(
          root, chaincode, spPass,
-         self.callbackId, handleReplyCb)
+         self.promptId, handleReplyCb)
 
       '''
       if self.chkEncrypt.isChecked() and self.advancedOptionsTab.getKdfSec() == -1:
@@ -847,14 +859,12 @@ class DlgRestoreFragged(ArmoryDialog):
 
    #############################################################################
    def processFrags(self):
-      if self.chkEncrypt.isChecked() and self.advancedOptionsTab.getKdfSec() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Target Compute Time'), \
-            self.tr('You entered Target Compute Time incorrectly.\n\nEnter: <Number> (ms, s)'), QtWidgets.QMessageBox.Ok)
-         return
-      if self.chkEncrypt.isChecked() and self.advancedOptionsTab.getKdfBytes() == -1:
-         QtWidgets.QMessageBox.critical(self, self.tr('Invalid Max Memory Usage'), \
-            self.tr('You entered Max Memory Usage incorrectly.\n\nEnter: <Number> (kB, MB)'), QtWidgets.QMessageBox.Ok)
-         return
+      if self.chkEncrypt.isChecked():
+         kdfError = self.advancedOptionsTab.getKdfError()
+         if kdfError is not None:
+            QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
+               QtWidgets.QMessageBox.Ok)
+            return
       SECPRINT = HardcodedKeyMaskParams()
       pwd, ekey = '', ''
       if self.displaySecureString.isVisible():

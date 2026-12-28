@@ -12,7 +12,7 @@ from qtpy import QtCore
 from armoryengine.ArmoryUtils import coin2str, getNameForAddrType
 from armoryengine.AddressUtils import addrStr_to_hash160
 from armoryengine.BDM import TheBDM
-from armoryengine.Transaction import PyTx, getFeeForTx
+from armoryengine.Transaction import getFeeForTx, getTxsByHash
 from armoryengine.CppBridge import TheBridge
 
 from qtdialogs.qtdefines import GETFONT
@@ -160,7 +160,8 @@ class RBFutxoItem():
       return self.state
 
    def setCheckState(self, val):
-      self.state = val
+      self.state = QtCore.Qt.CheckState(val)
+      self.utxo.setChecked(self.state == QtCore.Qt.Checked)
 
    def isCheckable(self):
       return True
@@ -225,8 +226,8 @@ class TreeNode(object):
       return self.checkStatus
 
    def checkDown(self, val):
-      #set own state
-      self.checkStatus = val
+      #set own state (PySide6 passes an int, compare as a CheckState)
+      self.checkStatus = QtCore.Qt.CheckState(val)
 
       #set children
       self.populate()
@@ -616,7 +617,8 @@ class TreeStructure_CoinControl():
          addrStr = addrObj.getAddressString()
          addrType = addrObj.addrType
 
-         addrDict = self.treeData['UTXO'][addrType]
+         #the imports account doesn't list the types of its addresses
+         addrDict = self.treeData['UTXO'].setdefault(addrType, dict())
          if not addrStr in addrDict:
             addrDict[addrStr] = []
          addrDict[addrStr].append(utxo)
@@ -637,7 +639,7 @@ class TreeStructure_CoinControl():
 
       def createUtxoNode(name):
          nodeMain = CoinControlTreeNode(self, name, True, None)
-         addrTypes = self.wallet.getAddressTypes()
+         addrTypes = list(self.treeData['UTXO'].keys())
 
          def ccFilter(addrType):
             return self.treeData['UTXO'][addrType]
@@ -705,10 +707,10 @@ class TreeStructure_RBF():
          #get outpoints for spender tx
          entryList = self.rbfDict[txHashStr]
          txHash = binascii.unhexlify(txHashStr)
-         cppTx = TheBridge.service.getTxByHash(txHash)
+         txList = getTxsByHash([txHash])
 
-         if cppTx is not None:
-            pytx = PyTx().unserialize(cppTx.raw)
+         if txHash in txList:
+            pytx = txList[txHash].pytx
          else:
             continue
 

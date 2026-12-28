@@ -111,7 +111,9 @@ namespace Armory
       public:
          CapnpFlatReader(std::map<uint32_t, BinaryData>);
          ~CapnpFlatReader(void) {}
+
          std::unique_ptr<capnp::MessageReader> getReader(void) const override;
+         const BinaryData& getRawData(void) const;
       };
 
       ////
@@ -185,6 +187,7 @@ namespace Armory
          void reset(void);
          bool parsePacket(BinaryData&);
          bool isReady(void) const;
+         bool cannotComplete(void) const;
          std::unique_ptr<CapnpReader> getReader(void) const;
          BinaryDataRef getSingleBinaryMessage(void) const;
          bool isSegmented(void) const;

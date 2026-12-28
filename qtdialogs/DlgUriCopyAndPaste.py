@@ -10,7 +10,11 @@
 #                                                                            #
 ##############################################################################
 
-from qtdialogs.qtdefines import ArmoryDialog
+from qtpy import QtWidgets, QtGui
+
+from qtdialogs.ArmoryDialog import ArmoryDialog
+from qtdialogs.qtdefines import QRichLabel, GETFONT, makeHorizFrame, \
+   STRETCH, HLINE
 
 ################################################################################
 class DlgUriCopyAndPaste(ArmoryDialog):
@@ -55,6 +59,6 @@ class DlgUriCopyAndPaste(ArmoryDialog):
 
    def clickedOkay(self):
       uriStr = str(self.txtUriString.text())
-      self.uriDict = self.main.parseUriLink(uriStr, 'enter')
+      self.uriDict = self.main.parseUriLink(uriStr, click=False)
       if len(self.uriDict.keys()) > 0:
          self.accept()

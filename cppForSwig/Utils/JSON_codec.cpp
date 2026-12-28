@@ -367,17 +367,15 @@ bool Object::isResponseValid(int id)
       return false;
    }
 
-   //check "error": null
+   //check "error": JSON-RPC 2.0 leaves it out on success, 1.0 sets it to
+   //null. Anything else, such as the error object Bitcoin Core replies
+   //with, is a failed request.
    auto errorVal = getValForKey("error"sv);
-   auto errorObj = std::dynamic_pointer_cast<State>(errorVal);
-
-   if (errorObj == nullptr) {
+   if (errorVal == nullptr) {
       return true;
    }
-   if (errorObj->state != StateEnum::Null) {
-      return false;
-   }
-   return true;
+   auto errorState = std::dynamic_pointer_cast<State>(errorVal);
+   return errorState != nullptr && errorState->state == StateEnum::Null;
 }
 
 ////////

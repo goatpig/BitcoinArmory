@@ -110,15 +110,22 @@ ScriptRecipient::fromScript(BinaryDataRef dataRef)
    if (result_ptr == nullptr) {
       throw ScriptRecipientException("unexpected recipient script");
    }
+
+   //the recipient is rebuilt from the type and payload read above, it
+   //has to serialize back to the very same output, value included
+   if (result_ptr->getSerializedScript() != dataRef) {
+      throw ScriptRecipientException("recipient does not match its output");
+   }
    return result_ptr;
 }
 
 std::shared_ptr<ScriptRecipient> ScriptRecipient::fromPSBT(
    BinaryRefReader& brr, const TxOut& txout)
 {
-   auto globalDataPairs = BtcUtils::getPSBTDataPairs(brr);
+   auto globalDataPairs = PSBT::getPSBTDataPairs(brr);
    std::map<BinaryData, BIP32_AssetPath> bip32Paths;
    std::map<BinaryData, BinaryData> prioprietaryPSBTData;
+   std::map<BinaryData, BinaryData> scriptsPSBTData;
 
    for (const auto& dataPair : globalDataPairs) {
       const auto& key = dataPair.first;
@@ -148,6 +155,18 @@ std::shared_ptr<ScriptRecipient> ScriptRecipient::fromPSBT(
             break;
          }
 
+         case PSBT::ENUM_OUTPUT::PSBT_OUT_REDEEM_SCRIPT:
+         case PSBT::ENUM_OUTPUT::PSBT_OUT_WITNESS_SCRIPT:
+         {
+            if (key.getSize() != 1) {
+               throw PSBT::DeserError("invalid txout script key len");
+            }
+
+            //not needed to sign, but needs carried over
+            scriptsPSBTData.emplace(key, val);
+            break;
+         }
+
          default:
             throw PSBT::DeserError("unexpected txout key");
       }
@@ -156,13 +175,21 @@ std::shared_ptr<ScriptRecipient> ScriptRecipient::fromPSBT(
    auto scriptRecipient = ScriptRecipient::fromScript(txout.serializeRef());
    scriptRecipient->bip32Paths_ = std::move(bip32Paths);
    scriptRecipient->prioprietaryPSBTData_ = std::move(prioprietaryPSBTData);
+   scriptRecipient->scriptsPSBTData_ = std::move(scriptsPSBTData);
    return scriptRecipient;
 }
 
 void ScriptRecipient::toPSBT(BinaryWriter& bw) const
 {
+   for (const auto& data : scriptsPSBTData_) {
+      bw.put_var_int(data.first.getSize());
+      bw.put_BinaryData(data.first);
+      bw.put_var_int(data.second.getSize());
+      bw.put_BinaryData(data.second);
+   }
+
    for (const auto& bip32Path : bip32Paths_) {
-      bw.put_uint8_t(34); //key length
+      bw.put_var_int(bip32Path.first.getSize() + 1); //key length
       bw.put_uint8_t( //key type
          PSBT::ENUM_OUTPUT::PSBT_OUT_BIP32_DERIVATION);
       bw.put_BinaryData(bip32Path.first);
@@ -218,6 +245,10 @@ void ScriptRecipient::merge(std::shared_ptr<ScriptRecipient> recipientPtr)
    prioprietaryPSBTData_.insert(
       recipientPtr->prioprietaryPSBTData_.begin(),
       recipientPtr->prioprietaryPSBTData_.end());
+
+   scriptsPSBTData_.insert(
+      recipientPtr->scriptsPSBTData_.begin(),
+      recipientPtr->scriptsPSBTData_.end());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -252,7 +283,7 @@ Recipient_P2PK::Recipient_P2PK(const BinaryData& pubkey, uint64_t val) :
    ScriptRecipient(SpendScriptType::P2PK, val), pubkey_(pubkey)
 {
    if (pubkey.getSize() != 33 && pubkey.getSize() != 65) {
-      throw ScriptRecipientException("a160 is not 20 bytes long!");
+      throw ScriptRecipientException("invalid pubkey size in p2pk recipient");
    }
 }
 
@@ -269,7 +300,8 @@ void Recipient_P2PK::serialize() const
 
 size_t Recipient_P2PK::getSize() const
 {
-   return 10 + pubkey_.getSize();
+   //8 for value, 1 for the script size, push byte + pubkey + OP_CHECKSIG
+   return 11 + pubkey_.getSize();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -392,7 +424,7 @@ size_t Recipient_OPRETURN::getSize() const
    else if (size > 0)
       size += 1;
 
-   size += 9; //8 for value, one for op_return
+   size += 10; //8 for value, one for the script size, one for op_return
    return size;
 }
 

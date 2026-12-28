@@ -68,7 +68,7 @@ void WalletFileInfo::setState(WalletLoadState state)
 void WalletFileInfo::setStaged(bool staged)
 {
    if (staged && loadState_ != WalletLoadState::Ready) {
-      std::runtime_error("state and stage mismatch");
+      throw std::runtime_error("state and stage mismatch");
    }
    staged_ = staged;
 }
@@ -471,10 +471,12 @@ std::shared_ptr<Wallets::AssetWallet_Single> Armory135Header::migrate(
    //try to decrypt the private root
    SecureBinaryData privKeyPass;
    SecureBinaryData decryptedRoot;
-   {
-      if (isEncrypted_ &&
-         rootAddrObj.hasPrivKey() &&
-         rootAddrObj.isEncrypted()) {
+   if (rootAddrObj.hasPrivKey()) {
+      if (rootAddrObj.isEncrypted()) {
+         if (!isEncrypted_) {
+            throw std::runtime_error("encrypted root in unencrypted wallet");
+         }
+
          //decrypt lbd
          auto decryptPrivKey = [this, &privKeyPass](
             const Passphrase::UnlockFunc& passLbd,
@@ -491,9 +493,8 @@ std::shared_ptr<Wallets::AssetWallet_Single> Armory135Header::migrate(
                }
 
                //kdf it
-               Wallets::Encryption::KdfRomix myKdf{
-                  kdfMem_, kdfIter_, kdfSalt_};
-               auto derivedPass = myKdf.DeriveKey(result.passphrase);
+               auto derivedPass = Wallets::Encryption::KdfRomix::deriveKey(
+                  {kdfMem_, kdfIter_, kdfSalt_}, result.passphrase);
 
                //decrypt the privkey
                auto decryptedKey = Cryptography::Encryption::AES::decryptCFB(
@@ -503,16 +504,23 @@ std::shared_ptr<Wallets::AssetWallet_Single> Armory135Header::migrate(
                auto computedPubKey = Cryptography::ECDSA::computePublicKey(
                   decryptedKey, false);
 
+               //compare pubkeys
                if (rootAddrObj.pubKey() != computedPubKey) {
                   continue;
                }
 
-               //compare pubkeys
                privKeyPass = std::move(result.passphrase);
                return decryptedKey;
             }
          };
          decryptedRoot = std::move(decryptPrivKey(passLbd, rootAddrObj));
+      } else {
+         auto computedPubKey = Cryptography::ECDSA::computePublicKey(
+            rootAddrObj.privKey(), false);
+         if (rootAddrObj.pubKey() != computedPubKey) {
+            throw std::runtime_error("private root mismatch");
+         }
+         decryptedRoot = rootAddrObj.privKey();
       }
    }
 

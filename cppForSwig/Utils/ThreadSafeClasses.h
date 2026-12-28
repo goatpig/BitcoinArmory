@@ -21,6 +21,8 @@
 #include <condition_variable>
 #include <deque>
 
+#include "AtomicSharedPtr.h"
+
 namespace Armory
 {
    namespace Threading
@@ -166,8 +168,13 @@ namespace Armory
 
          void terminate(void)
          {
-            terminated_.store(true, std::memory_order_release);
-            completed_.store(true, std::memory_order_release);
+            {
+               //set the flags under the lock: a consumer that checked them
+               //and is about to wait would otherwise miss this notification
+               std::unique_lock<std::mutex> lock(condVarMutex_);
+               terminated_.store(true, std::memory_order_release);
+               completed_.store(true, std::memory_order_release);
+            }
             condVar_.notify_all();
          }
 
@@ -184,7 +191,14 @@ namespace Armory
 
          void completed(void)
          {
-            completed_.store(true, std::memory_order_release);
+            {
+               //same as terminate(): set the flag under the lock
+               std::unique_lock<std::mutex> lock(condVarMutex_);
+               completed_.store(true, std::memory_order_release);
+            }
+
+            //return once no consumer is left in pop_front: clear() resets
+            //the flag right after this
             while (waiting_.load(std::memory_order_relaxed) > 0) {
                condVar_.notify_all();
             }
@@ -312,7 +326,11 @@ namespace Armory
 
          void terminate(void)
          {
-            terminate_.store(true, std::memory_order_release);
+            {
+               //same as BlockingQueue::terminate
+               std::unique_lock<std::mutex> lock(condVarMutex_);
+               terminate_.store(true, std::memory_order_release);
+            }
             condVar_.notify_all();
          }
 
@@ -345,7 +363,7 @@ namespace Armory
 
       private:
          mutable std::mutex mu_;
-         std::atomic<std::shared_ptr<std::map<T, U>>> map_;
+         AtomicSharedPtr<std::map<T, U>> map_;
          std::atomic<size_t> count_;
 
       public:
@@ -358,6 +376,7 @@ namespace Armory
 
          void insert(std::pair<T, U>&& mv)
          {
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto newMap = std::make_shared<std::map<T, U>>();
 
@@ -370,6 +389,7 @@ namespace Armory
 
          void insert(const std::pair<T, U>& obj)
          {
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto newMap = std::make_shared<std::map<T, U>>();
 
@@ -385,6 +405,7 @@ namespace Armory
             if (updatemap.empty()) {
                return;
             }
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto newMap = std::make_shared<std::map<T, U>>(std::move(updatemap));
             newMap->insert(thisMap->begin(), thisMap->end());
@@ -393,12 +414,13 @@ namespace Armory
             map_.store(newMap);
          }
 
-         void erase(const T& id)
+         bool erase(const T& id)
          {
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto iter = thisMap->find(id);
             if (iter == thisMap->end()) {
-               return;
+               return false;
             }
 
             auto newMap = std::make_shared<std::map<T, U>>();
@@ -407,6 +429,7 @@ namespace Armory
 
             count_.store(newMap->size(), std::memory_order_relaxed);
             map_.store(newMap);
+            return true;
          }
 
          void erase(const std::vector<T>& idVec)
@@ -414,6 +437,7 @@ namespace Armory
             if (idVec.empty()) {
                return;
             }
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto newMap = std::make_shared<std::map<T, U>>();
 
@@ -431,9 +455,10 @@ namespace Armory
             if (idVec.empty()) {
                return;
             }
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto newMap = std::make_shared<std::map<T, U>>();
-            newMap->insert(map_->begin(), map_->end());
+            newMap->insert(thisMap->begin(), thisMap->end());
 
             for (const auto& id : idVec) {
                newMap->erase(id);
@@ -445,6 +470,7 @@ namespace Armory
 
          std::shared_ptr<std::map<T, U>> pop_all(void)
          {
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto newMap = std::make_shared<std::map<T, U>>();
 
@@ -461,13 +487,15 @@ namespace Armory
             return retConstMap;
          }
 
-         void clear(void)
+         std::map<T, U> clear(void)
          {
+            std::unique_lock<std::mutex> lock(mu_);
             auto thisMap = map_.load();
             auto newMap = std::make_shared<std::map<T, U>>();
 
             count_.store(0, std::memory_order_relaxed);
             map_.store(newMap);
+            return *thisMap;
          }
 
          size_t size(void) const

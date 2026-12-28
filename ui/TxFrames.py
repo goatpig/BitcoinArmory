@@ -22,16 +22,19 @@ from qtdialogs.qtdialogs import NO_CHANGE
 from qtdialogs.DlgDispTxInfo import DlgDispTxInfo
 from qtdialogs.DlgConfirmSend import DlgConfirmSend
 from qtdialogs.MsgBoxCustom import MsgBoxCustom
+from qtdialogs.DlgUriCopyAndPaste import DlgUriCopyAndPaste
 
 from armoryengine.BDM import TheBDM, BDM_BLOCKCHAIN_READY
 from armoryengine.Transaction import UnsignedTransaction, getTxOutScriptType
 from armoryengine.CoinSelection import PyUnspentTxOut
 from ui.WalletFrames import SelectWalletFrame, LockboxSelectFrame
 from armoryengine.MultiSigUtils import createLockboxEntryStr
-from armoryengine.ArmoryUtils import MAX_COMMENT_LENGTH, getAddrByte, \
+from armoryengine.ArmoryUtils import MAX_COMMENT_LENGTH, \
    LOGEXCEPT, LOGERROR, LOGINFO, NegativeValueError, TooMuchPrecisionError, \
    str2coin, CPP_TXOUT_STDSINGLESIG, CPP_TXOUT_P2SH, coin2str, \
-   coin2str_approx, MIN_FEE_BYTE, getNameForAddrType, binary_to_hex
+   coin2str_approx, MIN_FEE_BYTE, getNameForAddrType, binary_to_hex, \
+   CPP_TXOUT_HAS_ADDRSTR, CPP_TXOUT_MULTISIG, script_to_p2sh_script, \
+   checkAddrStrValid
 from armoryengine.Settings import TheSettings
 from armoryengine.AddressUtils import hash160_to_addrStr, addrTypeInSet, \
    addrStr_to_hash160, script_to_addrStr, getAddressTypeForOutputType, \
@@ -41,7 +44,7 @@ from ui.FeeSelectUI import FeeSelectionDialog
 from ui.QtExecuteSignal import TheSignalExecution
 from qtpy import QtGui, QtCore, QtWidgets
 from armorycolors import Colors
-from armoryengine.CppBridge import TheBridge
+from armoryengine.CppBridge import TheBridge, BridgeError
 
 CS_USE_FULL_CUSTOM_LIST = 1
 CS_ADJUST_FEE           = 2
@@ -409,7 +412,8 @@ class SendBitcoinsFrame(ArmoryFrame):
       injecting either fancy script types, or special keywords into the 
       address field, such as a lockbox ID
       """
-      if label is not None and addr160:
+      #an empty label is no label, not a request to clear the comment
+      if label and addr160:
          self.wlt.setComment(addr160, label)
 
       if len(self.widgetTable) > 0:
@@ -437,7 +441,10 @@ class SendBitcoinsFrame(ArmoryFrame):
       self.widgetTable[-1]['QLE_COMM'].setCursorPosition(0)
       
       self.addCoinSelectionRecipient(len(self.widgetTable) - 1)
-      self.resolveCoinSelection()
+      try:
+         self.resolveCoinSelection()
+      except BridgeError:
+         pass
 
 
    #############################################################################
@@ -465,7 +472,12 @@ class SendBitcoinsFrame(ArmoryFrame):
             self.radioFeedback.setChecked(False)
             self.radioSpecify.setChecked(True)
             self.toggleChngAddr(True)
-            if checkAddrStrValid(chngAddr):
+            try:
+               validChngAddr = checkAddrStrValid(chngAddr)
+            except Exception:
+               # not a base58 address (bech32), or the helper failed
+               validChngAddr = False
+            if validChngAddr:
                self.edtChangeAddr.setText(chngAddr)
                self.edtChangeAddr.setCursorPosition(0)
                self.chkRememberChng.setChecked(True)
@@ -826,9 +838,9 @@ class SendBitcoinsFrame(ArmoryFrame):
 
       try:
          utxoSelect = self.getUsableTxOutList()
-      except RuntimeError as e:
+      except (RuntimeError, BridgeError) as e:
          QtWidgets.QMessageBox.critical(self, self.tr('Coin Selection Failure'), \
-               self.tr('Coin selection failed with error: <b>%s<b/>' % e.message), \
+               self.tr('Coin selection failed with error: <b>%s<b/>' % str(e)), \
                QtWidgets.QMessageBox.Ok)
          return False
 
@@ -1517,12 +1529,8 @@ class SendBitcoinsFrame(ArmoryFrame):
          plainStr = createLockboxEntryStr(prefill.get('lockbox',''))
          self.addOneRecipient(None, amount, message, None, plainStr)
       else:
-         addrStr = prefill.get('address','')
-         atype, addr160 = addrStr_to_hash160(addrStr)
-         if atype == getAddrByte():
-            self.addOneRecipient(addr160, amount, message, label)
-         else:
-            self.addOneRecipient(None, amount, message, label, plainText=addrStr)
+         self.addOneRecipient(None, amount, message, label,
+            plainText=prefill.get('address',''))
 
    ############################################################################# 
    def prefillFromBatch(self, txBatchStr):
@@ -1678,6 +1686,9 @@ class SendBitcoinsFrame(ArmoryFrame):
             continue
 
          addr_comment = str(self.widgetTable[row]['QLE_COMM'].text())
+         if not addr_comment:
+            #nothing typed, keep the address' comment as it is
+            continue
          addr_str = str(self.widgetTable[row]['QLE_ADDR'].text())
 
          try:

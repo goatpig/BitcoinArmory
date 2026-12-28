@@ -419,7 +419,8 @@ void WebSocketMessagePartial::reset()
 ///////////////////////////////////////////////////////////////////////////////
 bool WebSocketMessagePartial::parsePacket(BinaryData& packet)
 {
-   if (packet.empty()) {
+   //a packet carries at least its size (4 bytes) and its type (1 byte)
+   if (packet.getSize() < 5) {
       return false;
    }
 
@@ -484,7 +485,7 @@ bool WebSocketMessagePartial::parseSinglePacket(BinaryData& packet)
    if (myType_ == SerializedType::Undefined) {
       myType_ = SerializedType::Single;
    } else if (myType_ != SerializedType::Single) {
-      throw std::runtime_error("message type mismatch");
+      return false;
    }
 
    packets_.emplace(0, std::move(packet));
@@ -523,7 +524,9 @@ bool WebSocketMessagePartial::parseFragmentedMessageHeader(BinaryData& packet)
    }
    id_ = id;
 
-   packets_.emplace(0, std::move(packet));
+   if (!packets_.emplace(0, std::move(packet)).second) {
+      return false;
+   }
    return true;
 }
 
@@ -559,7 +562,9 @@ bool WebSocketMessagePartial::parseFirstSegment(BinaryData& packet)
    }
    id_ = id;
 
-   packets_.emplace(0, std::move(packet));
+   if (!packets_.emplace(0, std::move(packet)).second) {
+      return false;
+   }
    return true;
 }
 
@@ -594,7 +599,10 @@ bool WebSocketMessagePartial::parseMessageFragment(BinaryData& packet)
    }
    id_ = id;
 
-   packets_.emplace(packetId, std::move(packet));
+   if (!packets_.emplace(packetId, std::move(packet)).second) {
+      //a packet id can only come once
+      return false;
+   }
    return true;
 }
 
@@ -630,7 +638,10 @@ bool WebSocketMessagePartial::parseSegment(BinaryData& packet)
    }
    id_ = id;
 
-   packets_.emplace(packetId, std::move(packet));
+   if (!packets_.emplace(packetId, std::move(packet)).second) {
+      //a packet id can only come once
+      return false;
+   }
    return true;
 }
 
@@ -696,10 +707,37 @@ std::unique_ptr<CapnpReader> WebSocketMessagePartial::getReader() const
 ///////////////////////////////////////////////////////////////////////////////
 bool WebSocketMessagePartial::isReady() const
 {
-   if (packetCount_ == 0) {
+   if (packetCount_ == 0 || packets_.size() != packetCount_) {
       return false;
    }
-   return packets_.size() == packetCount_;
+
+   /*
+   Packet ids have to run from 0 to packetCount_ - 1, the readers index
+   their buffers with them. The map holds packetCount_ distinct ids in
+   order, it is enough that the last one is packetCount_ - 1.
+   */
+   return packets_.rbegin()->first == packetCount_ - 1;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+bool WebSocketMessagePartial::cannotComplete() const
+{
+   /*
+   Once the packet count is known, every packet id has to be under it
+   (see isReady), and fragment and segment ids are 16 bits on top of
+   packet 0. A count past that, or a packet id at or past the count
+   (packet 0 itself when the count is 0), leaves a message that never
+   gets ready.
+   */
+   if (type_ == ArmoryAEAD::BIP151_PayloadType::Undefined) {
+      //no first packet yet, so no count: fragments and segments can come
+      //before their first packet
+      return false;
+   }
+   if (packetCount_ > (uint32_t)UINT16_MAX + 1) {
+      return true;
+   }
+   return !packets_.empty() && packets_.rbegin()->first >= packetCount_;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -717,7 +755,8 @@ ArmoryAEAD::BIP151_PayloadType WebSocketMessagePartial::readPacketType(
    const BinaryDataRef& bdr)
 {
    if (bdr.getSize() < 5) {
-      throw std::runtime_error("packet is too small to be serialized fragment");
+      //too short to carry a type
+      return ArmoryAEAD::BIP151_PayloadType::Undefined;
    } else if (bdr.getSize() < PAYLOAD_HEADER) {
       return (ArmoryAEAD::BIP151_PayloadType)bdr.getPtr()[4];
    } else {
@@ -774,6 +813,11 @@ std::unique_ptr<capnp::MessageReader> CapnpFlatReader::getReader() const
       dataRef.getSize() / sizeof(capnp::word)
    );
    return std::make_unique<capnp::FlatArrayMessageReader>(words);
+}
+
+const BinaryData& CapnpFlatReader::getRawData() const
+{
+   return packet_;
 }
 
 ////
