@@ -3076,7 +3076,7 @@ protected:
       auto createWltLbd = []()
       {
          return std::make_unique<Passphrase::PassAndParams>(
-            1ms, 0, SecureBinaryData{});
+            0ms, 1, SecureBinaryData{});
       };
 
       std::string serverPubkey;

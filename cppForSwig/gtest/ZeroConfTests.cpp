@@ -2760,8 +2760,8 @@ TEST_F(ZeroConfTests_FullNode, Replace_ZC_Test)
 
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 10
    };
 
@@ -3287,8 +3287,8 @@ TEST_F(ZeroConfTests_FullNode, ChainZC_RBFchild_Test)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 10
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -3873,8 +3873,8 @@ TEST_F(ZeroConfTests_FullNode, PoisonTxHints)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 10
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -4072,8 +4072,8 @@ TEST_F(ZeroConfTests_FullNode, PoisonTxHints2)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 10
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -5287,8 +5287,8 @@ TEST_F(ZeroConfTests_Supernode, ZC_Reorg)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -5467,8 +5467,8 @@ TEST_F(ZeroConfTests_Supernode, ChainZC_RBFchild_Test)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 10
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -6148,7 +6148,7 @@ protected:
       auto createWltLbd = []()->std::unique_ptr<Passphrase::Params>
       {
          return std::make_unique<Passphrase::Params>(
-            1ms, 0, SecureBinaryData{});
+            0ms, 1, SecureBinaryData{});
       };
 
       Wallets::AuthorizedPeers::createWallet({

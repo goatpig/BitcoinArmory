@@ -272,7 +272,7 @@ namespace BridgeTestUtils {
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("privpass1")},
+         {0ms, 1, SecureBinaryData::fromString("privpass1")},
          {},
          nullptr, 4
       };
@@ -291,7 +291,7 @@ namespace BridgeTestUtils {
       auto privPass = SecureBinaryData::fromString("privPass1");
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, privPass},
+         {0ms, 1, privPass},
          {},
          nullptr, 4
       };

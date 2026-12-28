@@ -352,7 +352,7 @@ TEST_F(BridgeWalletTests, ListStageLoad)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("privpass1")},
+         {0ms, 1, SecureBinaryData::fromString("privpass1")},
          {},
          nullptr, 4
       };
@@ -369,8 +369,8 @@ TEST_F(BridgeWalletTests, ListStageLoad)
    for (unsigned i=2; i<5; i++) {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("privpass" + std::to_string(i))},
-         {1ms, 0, SecureBinaryData::fromString("controlpass" + std::to_string(i))},
+         {0ms, 1, SecureBinaryData::fromString("privpass" + std::to_string(i))},
+         {0ms, 1, SecureBinaryData::fromString("controlpass" + std::to_string(i))},
          nullptr, 4
       };
 
@@ -527,8 +527,8 @@ TEST_F(BridgeWalletTests, ListWO)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("privpass1")},
-         {1ms, 0, SecureBinaryData::fromString("ctrlPass")},
+         {0ms, 1, SecureBinaryData::fromString("privpass1")},
+         {0ms, 1, SecureBinaryData::fromString("ctrlPass")},
          nullptr, 4
       };
 
@@ -548,7 +548,7 @@ TEST_F(BridgeWalletTests, ListWO)
          {
             return { SecureBinaryData::fromString("ctrlPass"), true };
          }},
-         {1ms, 0, SecureBinaryData::fromString("woPass")}
+         {0ms, 1, SecureBinaryData::fromString("woPass")}
       );
       ASSERT_FALSE(woWltPath.empty());
       ASSERT_TRUE(FileUtils::pathExists(woWltPath, 0));
@@ -1310,7 +1310,7 @@ TEST_F(BridgeWalletTests, RestoreMerge)
    }
    auto restoreData = restoreWallet(bridge_, lines, wltId,
       Codec::Bridge::WalletBackup::Type::ARMORY200_A,
-      passphrase2, 1ms, 0, true,
+      passphrase2, 0ms, 1, true,
       //the legacy armory account always starts with asset 0
       lookup - 1
    );
@@ -1657,7 +1657,7 @@ TEST_F(BridgeWalletTests, ChangeWalletPassphrase)
       Wallets::IO::CreateWalletParams params{
          homedir,
          {0ms, 8, SecureBinaryData::fromString(currentPass)},
-         {1ms, 0, {}},
+         {0ms, 1, {}},
          nullptr, 4
       };
 
@@ -1734,7 +1734,7 @@ TEST_F(BridgeWalletTests, ExportPrivateKeysEncrypted)
       Wallets::IO::CreateWalletParams params{
          homedir,
          {0ms, 1, SecureBinaryData::fromString(privPass)},
-         {1ms, 0, {}},
+         {0ms, 1, {}},
          nullptr, lookup
       };
 
@@ -1791,7 +1791,7 @@ TEST_F(BridgeWalletTests, ExportPrivateKeysEncrypted)
 
    restoreWallet(bridge_, lines, walletId,
       Codec::Bridge::WalletBackup::Type::ARMORY200_A,
-      privPass, 1ms, 0, true,
+      privPass, 0ms, 1, true,
       //the legacy armory account always starts with asset 0
       lookup - 1);
 
@@ -1838,7 +1838,7 @@ TEST_F(BridgeWalletTests, ExportPublicKeysNoUnlock)
       Wallets::IO::CreateWalletParams params{
          homedir,
          {0ms, 1, SecureBinaryData::fromString(privPass)},
-         {1ms, 0, {}},
+         {0ms, 1, {}},
          nullptr, lookup
       };
 
@@ -2064,8 +2064,8 @@ TEST_F(BridgeWalletTests, ExtendAddressChain)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("pass1")},
-         {1ms, 0, {}},
+         {0ms, 1, SecureBinaryData::fromString("pass1")},
+         {0ms, 1, {}},
          nullptr, 4
       };
 
@@ -2136,8 +2136,8 @@ TEST_F(BridgeWalletTests, ForkWO)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("pass1")},
-         {1ms, 0, {}},
+         {0ms, 1, SecureBinaryData::fromString("pass1")},
+         {0ms, 1, {}},
          nullptr, 4
       };
 

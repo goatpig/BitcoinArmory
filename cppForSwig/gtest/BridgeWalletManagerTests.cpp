@@ -50,7 +50,7 @@ TEST_F(WalletManagerTests, ListStageLoad)
    {
       Wallets::IO::CreateWalletParams params{
          homedir_,
-         {1ms, 0, SecureBinaryData::fromString("privpass1")},
+         {0ms, 1, SecureBinaryData::fromString("privpass1")},
          {},
          nullptr, 4
       };
@@ -66,8 +66,8 @@ TEST_F(WalletManagerTests, ListStageLoad)
    for (unsigned i=2; i<5; i++) {
       Wallets::IO::CreateWalletParams params{
          homedir_,
-         {1ms, 0, SecureBinaryData::fromString("privpass" + std::to_string(i))},
-         {1ms, 0, SecureBinaryData::fromString("controlpass" + std::to_string(i))},
+         {0ms, 1, SecureBinaryData::fromString("privpass" + std::to_string(i))},
+         {0ms, 1, SecureBinaryData::fromString("controlpass" + std::to_string(i))},
          nullptr, 4
       };
 
@@ -221,8 +221,8 @@ TEST_F(WalletManagerTests, ListWO)
    {
       Wallets::IO::CreateWalletParams params{
          homedir_,
-         {1ms, 0, SecureBinaryData::fromString("privpass1")},
-         {1ms, 0, SecureBinaryData::fromString("ctrlPass")},
+         {0ms, 1, SecureBinaryData::fromString("privpass1")},
+         {0ms, 1, SecureBinaryData::fromString("ctrlPass")},
          nullptr, 4
       };
 
@@ -239,7 +239,7 @@ TEST_F(WalletManagerTests, ListWO)
          {
             return { SecureBinaryData::fromString("ctrlPass"), true };
          }},
-         {1ms, 0, SecureBinaryData::fromString("woPass")}
+         {0ms, 1, SecureBinaryData::fromString("woPass")}
       );
       ASSERT_FALSE(woWltPath.empty());
       ASSERT_TRUE(FileUtils::pathExists(woWltPath, 0));
@@ -372,8 +372,8 @@ TEST_F(WalletManagerTests, Migrate_Legacy)
    mgr.migrateWallet(wltPath.filename().string(), passFunc,
       Wallets::IO::CreateWalletParams{
          homedir_,
-         {1ms, 0, {}},
-         {1ms, 0, {}},
+         {0ms, 1, {}},
+         {0ms, 1, {}},
          nullptr, 0
       });
 
@@ -469,8 +469,8 @@ TEST_F(WalletManagerTests, Migrate_Reject)
       mgr.migrateWallet(wltPath.filename().string(), passFunc,
          Wallets::IO::CreateWalletParams{
             homedir_,
-            {1ms, 0, {}},
-            {1ms, 0, {}},
+            {0ms, 1, {}},
+            {0ms, 1, {}},
             nullptr, 0
          });
       ASSERT_TRUE(false);

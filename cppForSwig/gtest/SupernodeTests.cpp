@@ -1354,8 +1354,8 @@ TEST_F(BlockUtilsWithWalletTest, MultipleSigners_2of3_NativeP2WSH)
 
    //// create 3 assetWlt ////
    Wallets::IO::CreateWalletParams params{homedir_,
-      {1ms, 0, {}},
-      {1ms, 0, {}},
+      {0ms, 1, {}},
+      {0ms, 1, {}},
       nullptr, 3};
 
    //create a root private key
@@ -1756,7 +1756,7 @@ protected:
       auto createWltLbd = []()->std::unique_ptr<Passphrase::Params>
       {
          return std::make_unique<Passphrase::Params>(
-            1ms, 0, SecureBinaryData{});
+            0ms, 1, SecureBinaryData{});
       };
 
       Wallets::AuthorizedPeers::createWallet({
