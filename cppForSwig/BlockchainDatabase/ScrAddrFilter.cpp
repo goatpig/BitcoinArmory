@@ -62,6 +62,7 @@ void ScrAddrFilter::start()
    LOGINFO << "loading known addresses";
 
    /* grab all scrAddr ids from db */
+   std::vector<Types::ScrAddrId> duplicateIds;
    {
       auto tx = lmdb_->beginTransaction(
          DB_SELECT::SCRADDR, LMDB::Mode::ReadOnly);
@@ -83,7 +84,15 @@ void ScrAddrFilter::start()
             continue;
          }
          auto aah = std::make_shared<AddrAndHash>(dbIter.getValue(), scrAddrId);
-         scrAddrMap.emplace(aah->scrAddr, aah);
+         auto insertIter = scrAddrMap.emplace(aah->scrAddr, aah);
+         if (!insertIter.second) {
+            //keep the highest id, so that the others are never given again
+            auto& current = insertIter.first->second;
+            if (current->id < scrAddrId) {
+               std::swap(current, aah);
+            }
+            duplicateIds.emplace_back(aah->id);
+         }
          topScrAddrID_ = std::max(topScrAddrID_, scrAddrId);
       } while (dbIter.advanceAndRead());
 
@@ -91,7 +100,24 @@ void ScrAddrFilter::start()
       scanFilterAddrMap_->update(scrAddrMap);
       ++topScrAddrID_;
    }
-   merkleRoot_ = computeMerkleRoot();
+   if (duplicateIds.empty()) {
+      merkleRoot_ = computeMerkleRoot();
+   } else {
+      /*
+      Registering an address again after its scan was given up on used to give
+      it a new id. Its history can be split between the ids: only one is kept,
+      scan all addresses again. The invalid merkle root carries over to the
+      batches merged below.
+      */
+      LOGWARN << "found addresses with several ids, resetting history";
+      resetSDBI();
+      auto tx = lmdb_->beginTransaction(
+         DB_SELECT::SCRADDR, LMDB::Mode::ReadWrite);
+      for (const auto& id : duplicateIds) {
+         tx->erase(LMDB::DataRef{
+            sizeof(Types::ScrAddrId), (const char*)&id});
+      }
+   }
    LOGINFO << "found " << scanFilterAddrMap_->size() << " known addresses";
 
    /* if bdm isn't ready, exhaust addr registration queue */
@@ -174,7 +200,14 @@ ScrAddrFilter::AddrMap ScrAddrFilter::assignScrAddrKeys(
       if (iter != scraddrmap->end()) {
          continue;
       }
-      result.emplace(sa, std::make_shared<AddrAndHash>(sa, topScrAddrID_++));
+
+      //an address keeps its id if its registration was given up on
+      auto pendingIter = pendingAddrs_.find(sa);
+      if (pendingIter == pendingAddrs_.end()) {
+         pendingIter = pendingAddrs_.emplace(
+            sa, std::make_shared<AddrAndHash>(sa, topScrAddrID_++)).first;
+      }
+      result.emplace(*pendingIter);
    }
    if (result.empty()) {
       return {};
@@ -199,6 +232,9 @@ ScrAddrFilter::AddrMap ScrAddrFilter::assignScrAddrKeys(
 
 void ScrAddrFilter::mergeAddresses(AddrMap addrMap, bool updateMerkleRoot)
 {
+   for (const auto& addrPair : addrMap) {
+      pendingAddrs_.erase(addrPair.first);
+   }
    bool wasEmpty = scanFilterAddrMap_->empty();
    scanFilterAddrMap_->update(std::move(addrMap));
    if (!updateMerkleRoot) {

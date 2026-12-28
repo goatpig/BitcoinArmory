@@ -157,6 +157,8 @@ private:
 
    std::thread thr_;
    Armory::Types::ScrAddrId topScrAddrID_ = 0;
+   //addresses with an id in the db that aren't merged yet
+   AddrMap pendingAddrs_;
    Armory::Hash32 merkleRoot_;
 
 public:
