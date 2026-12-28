@@ -1048,9 +1048,33 @@ TEST_F(BridgeChainDataTests, GetTxsByHash_DoubleReorg)
       }
    };
 
+   //the db finds a tx where its main chain has it, and doesn't find one the
+   //main chain doesn't have, whatever keys the other branch left behind
+   auto checkMinedTxs = [&](const std::string& tag) {
+      auto expected = onMainChain();
+      auto blockchain = theBDMt_->bdm()->blockchain();
+      auto blockData = theBDMt_->bdm()->blockchainData();
+      for (const auto& txHash : hashes) {
+         auto hashStr = txHash.toHexStr(true);
+         auto expIter = expected.find(txHash);
+         auto minedTx = blockData->getMinedTx(iface_, txHash);
+         ASSERT_EQ(minedTx.has_value(), expIter != expected.end()) <<
+            tag << ": " << hashStr;
+         if (!minedTx.has_value()) {
+            continue;
+         }
+         auto header = blockchain->getHeaderById(
+            Types::getBlockIDFromTxKey(minedTx->txKey));
+         EXPECT_EQ(header->getBlockHeight(), expIter->second.height) <<
+            tag << ": " << hashStr;
+         EXPECT_EQ(minedTx->tx.getThisHash(), txHash) << tag;
+      }
+   };
+
    //0-3, 4A
    addLedgerHashes();
    checkAgainstDb("on 4A", 0);
+   checkMinedTxs("on 4A");
 
    //reorg onto 4, 5: the wallet's 4A txs are in 4 and 5 too
    TestUtils::setBlocks({ "0", "1", "2", "3", "4A", "4", "5" }, blk0dat_);
@@ -1058,6 +1082,7 @@ TEST_F(BridgeChainDataTests, GetTxsByHash_DoubleReorg)
    ASSERT_EQ(waitOnNewBlock(), 5);
    addLedgerHashes();
    checkAgainstDb("on 4-5", 0);
+   checkMinedTxs("on 4-5");
 
    //reorg back onto 4A, 5A: 5 of the txs of 4 and 5 are off the main chain
    TestUtils::setBlocks({ "0", "1", "2", "3", "4A", "4", "5", "5A" }, blk0dat_);
@@ -1065,6 +1090,7 @@ TEST_F(BridgeChainDataTests, GetTxsByHash_DoubleReorg)
    ASSERT_EQ(waitOnNewBlock(), 5);
    addLedgerHashes();
    checkAgainstDb("on 4A-5A", 5);
+   checkMinedTxs("on 4A-5A");
 }
 
 TEST_F(BridgeChainDataTests, GetTxsByHash_ZcDoubleReorg)

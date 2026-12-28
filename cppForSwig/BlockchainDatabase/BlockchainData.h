@@ -9,12 +9,14 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 #include <string>
 
 #include <Utils/Types.h>
 #include <TxClasses.h>
 
+class LMDBBlockDatabase;
 class StoredHeader;
 
 namespace Armory
@@ -53,7 +55,11 @@ namespace Armory
 
       Hash32 getTxHashForTxKey(const Types::TxKey&) const;
       bool isTxKeyOnMainBranch(const Types::TxKey&) const;
-      TxHintSolution resolveTxHintCollision(const TxHintCollision&);
+      TxHintSolution resolveTxHintCollision(const TxHintCollision&) const;
+
+      //the mined tx carrying this hash, if there is one on the main branch
+      std::optional<TxHintSolution> getMinedTx(
+         const LMDBBlockDatabase*, const Types::TxHash&) const;
 
       std::pair<std::vector<uint8_t>, size_t> getRawBlockForId(
          Types::BlockId) const;

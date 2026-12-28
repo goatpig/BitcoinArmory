@@ -33,11 +33,11 @@ namespace
    Tx getFullTxCopy(const LMDBBlockDatabase* iface, std::shared_ptr<BlockchainData> bd,
       const Types::TxHash& txHash)
    {
-      auto dbKey = iface->getDBKeyForHash(txHash);
-      if (!Types::isTxKeyValid(dbKey)) {
+      auto minedTx = bd->getMinedTx(iface, txHash);
+      if (!minedTx.has_value()) {
          throw std::runtime_error("[MockedNode] no key for this txhash");
       }
-      return bd->getTx(dbKey);
+      return minedTx->tx;
    }
 
    int verifyTxSigs(const BinaryData& rawTx, const LMDBBlockDatabase* iface,
@@ -736,8 +736,9 @@ void NodeUnitTest::sendMessage(std::unique_ptr<P2P::Payload> payload)
                         continue;
                      }
 
-                     auto dbKey = bdm_->getIFace()->getDBKeyForHash(outpoint.getTxHash());
-                     if (!Types::isTxKeyValid(dbKey)) {
+                     auto minedTx = bdm_->blockchainData()->getMinedTx(
+                        bdm_->getIFace(), outpoint.getTxHash());
+                     if (!minedTx.has_value()) {
                         //there is no tx with this hash, outpoint is invalid
                         opFailure = true;
                         break;
@@ -745,7 +746,7 @@ void NodeUnitTest::sendMessage(std::unique_ptr<P2P::Payload> payload)
 
                      //check spentness for this outpoint
                      auto txioKey = Types::constructTxIOKeyFromTxKey(
-                        dbKey, outpoint.getTxOutIndex());
+                        minedTx->txKey, outpoint.getTxOutIndex());
                      auto spenderKey = bdm_->getIFace()->getTxInHistoryForTxOutKey(txioKey);
                      if (Types::isTxIOKeyValid(spenderKey)) {
                         auto blockId = Types::getBlockIDFromTxKey(spenderKey);
@@ -1040,12 +1041,14 @@ int NodeRPC_UnitTest::broadcastTx(const BinaryDataRef& rawTx, std::string&)
 
    //is this tx already mined?
    Tx tx(rawTx);
-   auto dbKey = iface->getDBKeyForHash(tx.getThisHash());
-   if (Types::isTxKeyValid(dbKey)) {
+   auto blockData = nodeUT->bdm_->blockchainData();
+   auto minedTx = blockData->getMinedTx(iface, tx.getThisHash());
+   if (minedTx.has_value()) {
       //are any of its outpouts spent?
       unsigned spentCount = 0;
       for (Types::TxIOId i = 0; i < tx.getNumTxOut(); i++) {
-         auto txOutKey = Types::constructTxIOKeyFromTxKey(dbKey, i);
+         auto txOutKey = Types::constructTxIOKeyFromTxKey(
+            minedTx->txKey, i);
          auto txInKey = iface->getTxInHistoryForTxOutKey(txOutKey);
          if (Types::isTxIOKeyValid(txInKey)) {
             spentCount++;
@@ -1102,15 +1105,15 @@ int NodeRPC_UnitTest::broadcastTx(const BinaryDataRef& rawTx, std::string&)
       }
 
       //is it in the chain?
-      auto dbKeyInput = iface->getDBKeyForHash(outpoint.getTxHash());
-      if (!Types::isTxKeyValid(dbKeyInput)) {
+      auto minedInput = blockData->getMinedTx(iface, outpoint.getTxHash());
+      if (!minedInput.has_value()) {
          //outpoint does not exist
          return (int)ArmoryErrorCodes::ZcBroadcast_Error;
       }
 
       //is this outpoint spent?
       auto txOutKey = Types::constructTxIOKeyFromTxKey(
-         dbKeyInput, outpoint.getTxOutIndex());
+         minedInput->txKey, outpoint.getTxOutIndex());
       auto txInKey = iface->getTxInHistoryForTxOutKey(txOutKey);
       if (Types::isTxIOKeyValid(txInKey)) {
          return (int)ArmoryErrorCodes::ZcBroadcast_Error;
