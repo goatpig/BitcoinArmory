@@ -732,7 +732,7 @@ class WalletBackupFrame(ArmoryFrame):
    # Some static enums, and a QtWidgets.QRadioButton with mouse-enter/mouse-leave events
    FEATURES = enum('ProtGen', 'ProtImport', 'LostPass', 'Durable', \
       'Visual', 'Physical', 'Count')
-   OPTIONS = enum('Paper1', 'PaperN', 'DigPlain', 'DigCrypt', 'Export', 'Count')
+   OPTIONS = enum('Paper1', 'PaperN', 'Digital', 'Export', 'Count')
    def __init__(self, parent, main, initLabel=''):
       super(WalletBackupFrame, self).__init__(parent, main)
       # Don't have a wallet yet so assume false.
@@ -753,11 +753,7 @@ class WalletBackupFrame(ArmoryFrame):
          self.tr('Fragmented Backup (M-of-N)'), self.OPTIONS.PaperN)
 
       self.optDigitalBackupTop = QRadioButtonBackupCtr(self,
-         self.tr('Digital Backup'), self.OPTIONS.DigPlain)
-      self.optDigitalBackupPlain = QRadioButtonBackupCtr(self,
-         self.tr('Unencrypted'), self.OPTIONS.DigPlain)
-      self.optDigitalBackupCrypt = QRadioButtonBackupCtr(self,
-         self.tr('Encrypted'), self.OPTIONS.DigCrypt)
+         self.tr('Digital Backup'), self.OPTIONS.Digital)
       self.optIndivKeyListTop = QRadioButtonBackupCtr(self,
          self.tr('Export Key Lists'), self.OPTIONS.Export)
 
@@ -769,13 +765,11 @@ class WalletBackupFrame(ArmoryFrame):
       # disabled.
       self.optPaperBackupFrag.setEnabled(False)
       self.optPaperBackupFrag.setToolTip(self.tr('Not available yet in 0.97'))
-      for opt in [self.optDigitalBackupPlain, self.optDigitalBackupCrypt]:
-         opt.setToolTip(self.tr('The backup is a copy of the wallet file: '
-            'it is encrypted if your wallet is'))
+      self.optDigitalBackupTop.setToolTip(self.tr('The backup is a copy of '
+         'the wallet file: it is encrypted if your wallet is'))
 
       # I need to be able to unset the sub-options when they become disabled
       self.optPaperBackupNONE = QtWidgets.QRadioButton('')
-      self.optDigitalBackupNONE = QtWidgets.QRadioButton('')
 
       btngrpTop = QtWidgets.QButtonGroup(self)
       btngrpTop.addButton(self.optPaperBackupTop)
@@ -789,18 +783,10 @@ class WalletBackupFrame(ArmoryFrame):
       btngrpPaper.addButton(self.optPaperBackupFrag)
       btngrpPaper.setExclusive(True)
 
-      btngrpDig = QtWidgets.QButtonGroup(self)
-      btngrpDig.addButton(self.optDigitalBackupNONE)
-      btngrpDig.addButton(self.optDigitalBackupPlain)
-      btngrpDig.addButton(self.optDigitalBackupCrypt)
-      btngrpDig.setExclusive(True)
-
       self.optPaperBackupTop.clicked.connect(self.optionClicked)
       self.optPaperBackupOne.clicked.connect(self.optionClicked)
       self.optPaperBackupFrag.clicked.connect(self.optionClicked)
       self.optDigitalBackupTop.clicked.connect(self.optionClicked)
-      self.optDigitalBackupPlain.clicked.connect(self.optionClicked)
-      self.optDigitalBackupCrypt.clicked.connect(self.optionClicked)
       self.optIndivKeyListTop.clicked.connect(self.optionClicked)
 
       spacer = lambda: QtWidgets.QSpacerItem(20, 1,
@@ -810,14 +796,10 @@ class WalletBackupFrame(ArmoryFrame):
       layoutOpts.addItem(spacer(), 1, 0)
       layoutOpts.addItem(spacer(), 2, 0)
       layoutOpts.addWidget(self.optDigitalBackupTop, 3, 0, 1, 2)
-      layoutOpts.addItem(spacer(), 4, 0)
-      layoutOpts.addItem(spacer(), 5, 0)
-      layoutOpts.addWidget(self.optIndivKeyListTop, 6, 0, 1, 2)
+      layoutOpts.addWidget(self.optIndivKeyListTop, 4, 0, 1, 2)
 
       layoutOpts.addWidget(self.optPaperBackupOne, 1, 1)
       layoutOpts.addWidget(self.optPaperBackupFrag, 2, 1)
-      layoutOpts.addWidget(self.optDigitalBackupPlain, 4, 1)
-      layoutOpts.addWidget(self.optDigitalBackupCrypt, 5, 1)
       layoutOpts.setColumnStretch(0, 0)
       layoutOpts.setColumnStretch(1, 1)
 
@@ -977,11 +959,10 @@ class WalletBackupFrame(ArmoryFrame):
             'Deleting the file does not guarantee the data is actually '
             'gone!')
          txtDigCrypt = self.tr(
-            '<b><u>IMPORTANT:</u> It is critical that you have at least '
-            'one unencrypted backup!</b>  Without it, your bitcoins will '
-            'be lost forever if you forget your passphrase!  This is <b> '
-            'by far</b> the most common reason users lose coins!  Having '
-            'at least one paper backup is recommended.')
+            '<b><u>IMPORTANT:</u> This backup needs your passphrase, so '
+            'make a paper backup too!</b>  Without it, your bitcoins will '
+            'be lost forever if you forget your passphrase!  This is <b>'
+            'by far</b> the most common reason users lose coins!')
          txtIndivKeys = self.tr(
             'View and export invidivual addresses strings, '
             'public keys and/or private keys contained in your wallet. '
@@ -1012,24 +993,23 @@ class WalletBackupFrame(ArmoryFrame):
             self.featuresImgs[self.FEATURES.Visual    ].setPixmap(chk())
             self.featuresImgs[self.FEATURES.Physical  ].setPixmap(chk())
             self.lblDescrSelected.setText(txtPaper)
-         elif index == self.OPTIONS.DigPlain:
-            self.lblSelFeat.setText(self.tr('Unencrypted Digital Backup'), bold=True)
+         elif index == self.OPTIONS.Digital:
+            try:
+               isCrypt = self.wlt.bridgeWalletObj.getData().usesEncryption
+            except Exception:
+               #makeWalletCopy runs into it too, and says so
+               isCrypt = self.wlt.useEncryption
+            self.lblSelFeat.setText(self.tr('Digital Backup'), bold=True)
             self.featuresImgs[self.FEATURES.ProtGen   ].setPixmap(chk())
             self.featuresImgs[self.FEATURES.ProtImport].setPixmap(chk())
-            self.featuresImgs[self.FEATURES.LostPass  ].setPixmap(chk())
+            self.featuresImgs[self.FEATURES.LostPass  ].setPixmap(
+               _X_() if isCrypt else chk())
             self.featuresImgs[self.FEATURES.Durable   ].setPixmap(_X_())
             self.featuresImgs[self.FEATURES.Visual    ].setPixmap(_X_())
-            self.featuresImgs[self.FEATURES.Physical  ].setPixmap(_X_())
-            self.lblDescrSelected.setText(txtDigital + txtDigPlain)
-         elif index == self.OPTIONS.DigCrypt:
-            self.lblSelFeat.setText(self.tr('Encrypted Digital Backup'), bold=True)
-            self.featuresImgs[self.FEATURES.ProtGen   ].setPixmap(chk())
-            self.featuresImgs[self.FEATURES.ProtImport].setPixmap(chk())
-            self.featuresImgs[self.FEATURES.LostPass  ].setPixmap(_X_())
-            self.featuresImgs[self.FEATURES.Durable   ].setPixmap(_X_())
-            self.featuresImgs[self.FEATURES.Visual    ].setPixmap(_X_())
-            self.featuresImgs[self.FEATURES.Physical  ].setPixmap(chk())
-            self.lblDescrSelected.setText(txtDigital + txtDigCrypt)
+            self.featuresImgs[self.FEATURES.Physical  ].setPixmap(
+               chk() if isCrypt else _X_())
+            self.lblDescrSelected.setText(txtDigital +
+               (txtDigCrypt if isCrypt else txtDigPlain))
          elif index == self.OPTIONS.Export:
             self.lblSelFeat.setText(self.tr('Export Key Lists'), bold=True)
             self.featuresImgs[self.FEATURES.ProtGen   ].setPixmap(chk())
@@ -1050,12 +1030,8 @@ class WalletBackupFrame(ArmoryFrame):
          return self.OPTIONS.PaperN
       elif self.optPaperBackupTop.isChecked():
          return self.OPTIONS.Paper1
-      elif self.optDigitalBackupPlain.isChecked():
-         return self.OPTIONS.DigPlain
-      elif self.optDigitalBackupCrypt.isChecked():
-         return self.OPTIONS.DigCrypt
       elif self.optDigitalBackupTop.isChecked():
-         return self.OPTIONS.DigPlain
+         return self.OPTIONS.Digital
       elif self.optIndivKeyListTop.isChecked():
          return self.OPTIONS.Export
       else:
@@ -1066,22 +1042,8 @@ class WalletBackupFrame(ArmoryFrame):
       if self.optPaperBackupTop.isChecked():
          self.optPaperBackupOne.setEnabled(True)
          self.optPaperBackupOne.setChecked(True)
-         self.optDigitalBackupPlain.setEnabled(False)
-         self.optDigitalBackupCrypt.setEnabled(False)
-         self.optDigitalBackupPlain.setChecked(False)
-         self.optDigitalBackupCrypt.setChecked(False)
-         self.optDigitalBackupNONE.setChecked(True)
          self.btnDoIt.setText(self.tr('Create Paper Backup'))
       elif self.optDigitalBackupTop.isChecked():
-         try:
-            isCrypt = self.wlt.bridgeWalletObj.getData().usesEncryption
-         except Exception:
-            #makeWalletCopy runs into it too, and says so
-            isCrypt = self.wlt.useEncryption
-         self.optDigitalBackupPlain.setEnabled(not isCrypt)
-         self.optDigitalBackupCrypt.setEnabled(isCrypt)
-         self.optDigitalBackupPlain.setChecked(not isCrypt)
-         self.optDigitalBackupCrypt.setChecked(isCrypt)
          self.optPaperBackupOne.setEnabled(False)
          self.optPaperBackupFrag.setEnabled(False)
          self.optPaperBackupOne.setChecked(False)
@@ -1093,11 +1055,6 @@ class WalletBackupFrame(ArmoryFrame):
          self.optPaperBackupFrag.setEnabled(False)
          self.optPaperBackupOne.setChecked(False)
          self.optPaperBackupFrag.setChecked(False)
-         self.optDigitalBackupPlain.setEnabled(False)
-         self.optDigitalBackupCrypt.setEnabled(False)
-         self.optDigitalBackupPlain.setChecked(False)
-         self.optDigitalBackupCrypt.setChecked(False)
-         self.optDigitalBackupNONE.setChecked(True)
          self.optPaperBackupNONE.setChecked(True)
          self.btnDoIt.setText(self.tr('Export Key Lists'))
       self.setDispFrame(-1)
