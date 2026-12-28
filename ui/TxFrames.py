@@ -22,13 +22,14 @@ from qtdialogs.qtdialogs import NO_CHANGE
 from qtdialogs.DlgDispTxInfo import DlgDispTxInfo
 from qtdialogs.DlgConfirmSend import DlgConfirmSend
 from qtdialogs.MsgBoxCustom import MsgBoxCustom
+from qtdialogs.DlgUriCopyAndPaste import DlgUriCopyAndPaste
 
 from armoryengine.BDM import TheBDM, BDM_BLOCKCHAIN_READY
 from armoryengine.Transaction import UnsignedTransaction, getTxOutScriptType
 from armoryengine.CoinSelection import PyUnspentTxOut
 from ui.WalletFrames import SelectWalletFrame, LockboxSelectFrame
 from armoryengine.MultiSigUtils import createLockboxEntryStr
-from armoryengine.ArmoryUtils import MAX_COMMENT_LENGTH, getAddrByte, \
+from armoryengine.ArmoryUtils import MAX_COMMENT_LENGTH, \
    LOGEXCEPT, LOGERROR, LOGINFO, NegativeValueError, TooMuchPrecisionError, \
    str2coin, CPP_TXOUT_STDSINGLESIG, CPP_TXOUT_P2SH, coin2str, \
    coin2str_approx, MIN_FEE_BYTE, getNameForAddrType, binary_to_hex, \
@@ -1528,12 +1529,8 @@ class SendBitcoinsFrame(ArmoryFrame):
          plainStr = createLockboxEntryStr(prefill.get('lockbox',''))
          self.addOneRecipient(None, amount, message, None, plainStr)
       else:
-         addrStr = prefill.get('address','')
-         atype, addr160 = addrStr_to_hash160(addrStr)
-         if atype == getAddrByte():
-            self.addOneRecipient(addr160, amount, message, label)
-         else:
-            self.addOneRecipient(None, amount, message, label, plainText=addrStr)
+         self.addOneRecipient(None, amount, message, label,
+            plainText=prefill.get('address',''))
 
    ############################################################################# 
    def prefillFromBatch(self, txBatchStr):
