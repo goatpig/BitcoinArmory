@@ -507,9 +507,10 @@ TEST_F(BridgeBlocksAutoDBTests, Connect_PortsInUse)
 #ifndef _WIN32
 TEST(AutomationCleanupTests, NodeShutdownAfterDbFailure)
 {
-   //a db that prints its key and dies, and a node that runs until told to
-   //stop, without an RPC: the cleanup can't reach the db but has to get to the
-   //node's turn, and to report the db's error
+   //a db that prints its key and stays alive without listening on its port,
+   //and a node that runs until told to stop, without an RPC: the cleanup
+   //can't reach the db but has to get to the node's turn, and to report the
+   //db's error
    auto tmpDir = std::filesystem::absolute("./automatecleanuptest");
    FileUtils::removeDirectory(tmpDir);
    std::filesystem::create_directories(tmpDir / "bin");
@@ -531,7 +532,9 @@ TEST(AutomationCleanupTests, NodeShutdownAfterDbFailure)
    writeScript(fakeNode, "while [ ! -e \"" + stopPath.string() +
       "\" ]; do /bin/sleep 0.1; done\n");
    writeScript(tmpDir / "bin" / "ArmoryDB",
-      "echo '" + dbKey.toHumanReadable() + "'\n");
+      "echo '" + dbKey.toHumanReadable() + "'\n"
+      "while [ ! -e \"" + stopPath.string() +
+      "\" ]; do /bin/sleep 0.1; done\n");
 
    auto own = (tmpDir / "bin" / "test").string();
    auto datadirArg = "--datadir=" + (tmpDir / "home").string();
@@ -543,6 +546,7 @@ TEST(AutomationCleanupTests, NodeShutdownAfterDbFailure)
       tmpDir, fakeNode, tmpDir / "db", true, true,
       BdmInitMode::RESUME, false);
    EXPECT_TRUE(ctx.run([](Bridge::AutomationStep){}));
+   EXPECT_TRUE(ctx.isDbRunning());
    EXPECT_TRUE(ctx.isSatoshiRunning());
 
    std::vector<Bridge::AutomationStep> steps;
@@ -559,13 +563,151 @@ TEST(AutomationCleanupTests, NodeShutdownAfterDbFailure)
       Bridge::AutomationStep::ShutdownDb, Bridge::AutomationStep::ShutdownNode };
    EXPECT_EQ(steps, expected);
 
-   //let the fake node go
+   //let the fake db and node go
    std::ofstream{stopPath}.close();
-   for (unsigned i=0; i<50 && ctx.isSatoshiRunning(); i++) {
+   for (unsigned i=0; i<50 && (ctx.isSatoshiRunning() || ctx.isDbRunning()); i++) {
       std::this_thread::sleep_for(100ms);
    }
    EXPECT_FALSE(ctx.isSatoshiRunning());
+   EXPECT_FALSE(ctx.isDbRunning());
 
+   Config::reset();
+   FileUtils::removeDirectory(tmpDir);
+}
+
+TEST(AutomationCleanupTests, DeadDbReapedWithoutRetry)
+{
+   //a db that prints its key and immediately exits (simulating crash/OOM)
+   //must be reaped directly by cleanupDb() without 2.5s dead-port retries
+   //or an "automatedDb connection failed" error
+   auto tmpDir = std::filesystem::absolute("./automatecleanuptest_dead");
+   FileUtils::removeDirectory(tmpDir);
+   std::filesystem::create_directories(tmpDir / "bin");
+   std::filesystem::create_directories(tmpDir / "home");
+
+   NetworkPeers::ClientStore store;
+   NetworkPeers::PeerKey dbKey{
+      store.getOwnPublicKey(), NetworkPeers::PeerType::ServerTwoWay };
+   {
+      std::ofstream script(tmpDir / "bin" / "ArmoryDB");
+      script << "#!/bin/sh\necho '" << dbKey.toHumanReadable() << "'\n";
+   }
+   std::filesystem::permissions(
+      tmpDir / "bin" / "ArmoryDB", std::filesystem::perms::owner_all);
+
+   auto own = (tmpDir / "bin" / "test").string();
+   auto datadirArg = "--datadir=" + (tmpDir / "home").string();
+   std::string networkArg{"--regtest"};
+   char* argv[] = { own.data(), datadirArg.data(), networkArg.data() };
+   Config::parseArgs(3, argv, Config::ProcessType::Bridge);
+
+   Bridge::AutomationContext ctx(
+      tmpDir, std::filesystem::path{}, tmpDir / "db", false, true,
+      BdmInitMode::RESUME, false);
+   EXPECT_TRUE(ctx.run([](Bridge::AutomationStep){}));
+
+   //give the fake ArmoryDB shell script a moment to exit so it is a zombie
+   //before cleanup() runs (without calling isDbRunning() first)
+   std::this_thread::sleep_for(200ms);
+
+   std::vector<Bridge::AutomationStep> steps;
+   auto start = std::chrono::steady_clock::now();
+   EXPECT_NO_THROW(ctx.cleanup([&steps](Bridge::AutomationStep step) {
+      steps.emplace_back(step);
+   }));
+   auto elapsed = std::chrono::steady_clock::now() - start;
+
+   EXPECT_LT(elapsed, 1500ms);
+   EXPECT_FALSE(ctx.isDbRunning());
+   const std::vector<Bridge::AutomationStep> expected{
+      Bridge::AutomationStep::ShutdownDb,
+      Bridge::AutomationStep::Done };
+   EXPECT_EQ(steps, expected);
+
+   Config::reset();
+   FileUtils::removeDirectory(tmpDir);
+}
+
+TEST(AutomationCleanupTests, BridgeCleanupResetsContextOnError)
+{
+   //even when AutomationContext::cleanup() throws (live unreachable ArmoryDB),
+   //CppBridge::cleanupAutomationContext() must reset automationContext_ so
+   //a subsequent setAutomationContext() does not fail with "already have a context"
+   auto tmpDir = std::filesystem::absolute("./automatecleanuptest_bridge");
+   FileUtils::removeDirectory(tmpDir);
+   std::filesystem::create_directories(tmpDir / "bin");
+   std::filesystem::create_directories(tmpDir / "home");
+   auto stopPath = tmpDir / "stop";
+
+   NetworkPeers::ClientStore store;
+   NetworkPeers::PeerKey dbKey{
+      store.getOwnPublicKey(), NetworkPeers::PeerType::ServerTwoWay };
+   {
+      std::ofstream script(tmpDir / "bin" / "ArmoryDB");
+      script << "#!/bin/sh\n"
+         << "echo '" << dbKey.toHumanReadable() << "'\n"
+         << "while [ ! -e \"" << stopPath.string()
+         << "\" ]; do /bin/sleep 0.1; done\n";
+   }
+   std::filesystem::permissions(
+      tmpDir / "bin" / "ArmoryDB", std::filesystem::perms::owner_all);
+
+   auto own = (tmpDir / "bin" / "test").string();
+   auto datadirArg = "--datadir=" + (tmpDir / "home").string();
+   std::string networkArg{"--regtest"};
+   char* argv[] = { own.data(), datadirArg.data(), networkArg.data() };
+   Config::parseArgs(3, argv, Config::ProcessType::Bridge);
+
+   replyQueue.clear();
+   auto bridge = std::make_shared<Bridge::CppBridge>(
+      std::make_shared<TestBridgeSocket>());
+
+   auto ctx = std::make_unique<Bridge::AutomationContext>(
+      tmpDir, std::filesystem::path{}, tmpDir / "db", false, true,
+      BdmInitMode::RESUME, false);
+   ASSERT_TRUE(ctx->run([](Bridge::AutomationStep){}));
+   ASSERT_TRUE(ctx->isDbRunning());
+   bridge->setAutomationContext(std::move(ctx));
+
+   const uint64_t refId = 4242;
+   const std::string promptId = "cleanup_err_test";
+   bridge->cleanupAutomationContext(promptId, refId);
+
+   bool gotCleanup = false, gotReply = false;
+   std::string replyError;
+   bool replySuccess = true;
+   while (!gotCleanup || !gotReply) {
+      auto pkt = waitOnReply();
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(pkt->data.getPtr()),
+         pkt->data.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
+      if (fromBridge.which() == Codec::Bridge::FromBridge::PROMPT &&
+         fromBridge.getPrompt().which() == Codec::Bridge::Prompt::CLEANUP) {
+         gotCleanup = true;
+      } else if (fromBridge.which() == Codec::Bridge::FromBridge::REPLY) {
+         auto rep = fromBridge.getReply();
+         EXPECT_EQ(rep.getReferenceId(), refId);
+         replySuccess = rep.getSuccess();
+         replyError = std::string{rep.getError()};
+         gotReply = true;
+      }
+   }
+   EXPECT_FALSE(replySuccess);
+   EXPECT_EQ(replyError, "automatedDb connection failed");
+
+   //automationContext_ must have been reset despite the exception
+   EXPECT_NO_THROW(bridge->setAutomationContext(
+      std::make_unique<Bridge::AutomationContext>(
+         tmpDir, std::filesystem::path{}, tmpDir / "db", false, true,
+         BdmInitMode::RESUME, false)));
+
+   //let the fake ArmoryDB script exit cleanly
+   std::ofstream{stopPath}.close();
+   std::this_thread::sleep_for(250ms);
+
+   bridge.reset();
    Config::reset();
    FileUtils::removeDirectory(tmpDir);
 }
