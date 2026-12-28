@@ -3578,6 +3578,7 @@ void CppBridgeSignerStruct::signTx(const Wallets::WalletId& wltId,
    auto signLbd = [this, wltPtr, promptId, referenceId](void)->void
    {
       bool success = true;
+      std::string error;
 
       //create passphrase lambda
       auto passPromptObj = std::make_shared<BridgePassphrasePrompt>(
@@ -3600,11 +3601,19 @@ void CppBridgeSignerStruct::signTx(const Wallets::WalletId& wltId,
 
          //sign, this will prompt the passphrase lambda on demand
          signer->sign();
-      } catch (const std::exception&) {
+      } catch (const std::exception& e) {
          success = false;
-      }
-      catch (...) {
-         LOGINFO << "false catch";
+         error = e.what();
+         if (error.empty()) {
+            error = "signing failed";
+         }
+      } catch (const Wallets::AssetUnavailableException&) {
+         success = false;
+         error = "private key unavailable";
+      } catch (...) {
+         success = false;
+         error = "signing failed with unknown error";
+         LOGWARN << "[signTx] caught non-std::exception";
       }
 
       //send reply to caller
@@ -3612,6 +3621,9 @@ void CppBridgeSignerStruct::signTx(const Wallets::WalletId& wltId,
       auto fromBridge = message.initRoot<FromBridge>();
       auto reply = fromBridge.initReply();
       reply.setSuccess(success);
+      if (!success) {
+         reply.setError(error);
+      }
       reply.setReferenceId(referenceId);
 
       promptFunc_(
