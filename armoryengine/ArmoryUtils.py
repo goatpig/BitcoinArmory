@@ -475,7 +475,12 @@ if not CLI_OPTIONS.multisigFile==DEFAULT:
 
 # If this is the first Armory has been run, create directories
 if ARMORY_HOME_DIR and not os.path.exists(ARMORY_HOME_DIR):
-   os.makedirs(ARMORY_HOME_DIR)
+   try:
+      os.makedirs(ARMORY_HOME_DIR)
+   except OSError as err:
+      sys.exit(f'Armory could not create its data folder: {err}')
+if ARMORY_HOME_DIR and not os.access(ARMORY_HOME_DIR, os.W_OK):
+   sys.exit(f'Armory cannot write in its data folder: {ARMORY_HOME_DIR}')
 
 if not os.path.exists(ARMORY_DB_DIR):
    os.makedirs(ARMORY_DB_DIR)
