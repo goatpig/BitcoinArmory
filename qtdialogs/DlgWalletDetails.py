@@ -475,7 +475,8 @@ class DlgWalletDetails(ArmoryDialog):
    #############################################################################
    def changeEncryption(self):
       dlgCrypt = DlgChangePassphrase(self, self.main, self.wlt)
-      dlgCrypt.exec_()
+      if not dlgCrypt.exec_():
+         return
 
       if dlgCrypt.chkDisableCrypt.isChecked():
          self.labelValues[WLTFIELDS.Secure].setText(self.tr('No Encryption'))
@@ -869,9 +870,10 @@ class DlgWalletDetails(ArmoryDialog):
       def callbackInner(success, unlockTime):
          # this has to run in the Qt GUI thread
          if success == False:
-            QtWidgets.QMessageBox.error(self, self.tr('Unlock Failed'),
+            QtWidgets.QMessageBox.critical(self, self.tr('Unlock Failed'),
                self.tr("Failed to test KDF unlock time =("),
                QtWidgets.QMessageBox.Ok)
+            return
          kdftimestr = "%0.3f sec" % (unlockTime / 1000.)
          self.labelValues[WLTFIELDS.Time].setText(kdftimestr)
 
@@ -893,7 +895,7 @@ class DlgWalletDetails(ArmoryDialog):
             self.labelValues[WLTFIELDS.Secure].setText(
                self.tr('<i>Offline</i>'))
          else:
-            owner = unicode(dlg.edtOwnerString.text())
+            owner = str(dlg.edtOwnerString.text())
             self.wlt.setSetting('IsMine', False)
             self.wlt.setSetting('BelongsTo', owner)
 
@@ -1008,7 +1010,7 @@ class DlgChangeLabels(ArmoryDialog):
    def accept(self):
       try:
          self.edtName.text().encode("ascii")
-      except UnicodeDecodeError:
+      except UnicodeEncodeError:
          UnicodeErrorBox(self)
          return
 

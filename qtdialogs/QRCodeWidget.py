@@ -92,7 +92,7 @@ class DlgInflatedQR(ArmoryDialog):
    def __init__(self, parent, dataToQR):
       super(DlgInflatedQR, self).__init__(parent, parent.main)
 
-      sz = QtWidgets.QApplication.desktop().size()
+      sz = QtWidgets.QApplication.primaryScreen().size()
       w,h = sz.width(), sz.height()
       qrSize = int(min(w,h)*0.8)
       qrDisp = QRCodeWidget(dataToQR, prefSize=qrSize)

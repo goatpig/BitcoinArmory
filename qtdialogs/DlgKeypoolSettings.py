@@ -151,7 +151,7 @@ class DlgKeypoolSettings(ArmoryDialog, BridgePrompt):
    ####
    def completeCompute(self, packet):
       if packet.success == False:
-         QtWidgets.QMessageBox.error(self, self.tr('Error'),
+         QtWidgets.QMessageBox.critical(self, self.tr('Error'),
          self.tr('Failed to extend addresses!'),
          QtWidgets.QMessageBox.Ok)
       else:

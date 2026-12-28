@@ -122,7 +122,7 @@ class DlgAddressInfo(ArmoryDialog):
       lbls[-1].append(QtWidgets.QLabel(''))
       lbls[-1].append(QRichLabel(self.tr('<b>Comment:</b>')))
       if self.addrObj.chainIndex > -1:
-         lbls[-1].append(QtWidgets.QLabel(str(wlt.commentsMap[scrAddr]) if scrAddr in wlt.commentsMap else ''))
+         lbls[-1].append(QtWidgets.QLabel(self.addrObj.getComment()))
       else:
          lbls[-1].append(QtWidgets.QLabel(''))
 
@@ -355,11 +355,11 @@ class DlgShowKeys(ArmoryDialog):
       lbls[-1].append(QRichLabel(formatBinData(self.addr.binPublicKey[1 + 32:1 + 32 + 32])))
 
 
-      bin25 = self.addr.getPrefixedAddr()
-      network = binary_to_hex(bin25[:1    ])
-      hash160 = binary_to_hex(bin25[ 1:-4 ])
-      addrChk = binary_to_hex(bin25[   -4:])
-      h160Str = self.tr('%s (Network: %s / Checksum: %s)' % (hash160, network, addrChk))
+      # network byte and hash, there is no checksum in there
+      prefixedAddr = self.addr.getPrefixedAddr()
+      network = binary_to_hex(prefixedAddr[:1])
+      hash160 = binary_to_hex(prefixedAddr[1:])
+      h160Str = self.tr(f'{hash160} (Network: {network})')
 
       lbls.append([])
       lbls[-1].append(createToolTipWidget(\
