@@ -1847,6 +1847,70 @@ TEST_F(BlockUtilsBare, Load5Blocks_SideScan)
    EXPECT_EQ(getBal(TestChain::lb2ScrAddrP2SH), 0 * COIN);
 }
 
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBare, EmptyFilter_SkipUpdateScanThenSideScan)
+{
+   /*
+   When DB_BARE starts with no registered addresses, Builder::init() skips
+   scanning and leaves topScannedBlkHash invalid. Subsequent Builder::update()
+   calls must also skip scanning while scrAddrFilter_ is empty (keeping
+   headers/chain tip updated), so the first post-init block does not launch a
+   full genesis-to-tip scan with 0 addresses. A later wallet registration must
+   then side-scan from genesis to the updated tip and populate balances cleanly.
+   */
+   TestUtils::setBlocks({ "0", "1", "2", "3" }, blk0dat_);
+
+   clients_->init();
+   auto bdvID = DBTestUtils::registerBDV(
+      clients_, Config::BitcoinSettings::getMagicBytes());
+
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   DBTestUtils::goOnline(clients_, bdvID);
+   DBTestUtils::waitOnBDVReady(clients_, bdvID);
+
+   auto bdm = theBDMt_->bdm();
+   EXPECT_EQ(bdm->blockchain()->top()->getThisHash(), TestChain::blkHash3);
+   EXPECT_FALSE(DBTestUtils::getTopBlockHash(iface_, DB_SELECT::SCRADDR).valid());
+   auto lastScannedRange = bdm->getLastScannedRange();
+   EXPECT_FALSE(lastScannedRange.first.valid());
+   EXPECT_FALSE(lastScannedRange.second.valid());
+
+   //new blocks arrive while scrAddrFilter_ is still empty: update headers,
+   //skip scanning
+   TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+   DBTestUtils::triggerNewBlockNotification(theBDMt_);
+   DBTestUtils::waitOnNewBlockSignal(clients_, bdvID);
+
+   EXPECT_EQ(bdm->blockchain()->top()->getThisHash(), TestChain::blkHash5);
+   EXPECT_FALSE(DBTestUtils::getTopBlockHash(iface_, DB_SELECT::SCRADDR).valid());
+   lastScannedRange = bdm->getLastScannedRange();
+   EXPECT_FALSE(lastScannedRange.first.valid());
+   EXPECT_FALSE(lastScannedRange.second.valid());
+
+   //registering a wallet after empty updates must side-scan #0..#5 cleanly
+   std::vector<BinaryData> scrAddrVec {
+      TestChain::scrAddrA,
+      TestChain::scrAddrB,
+      TestChain::scrAddrC,
+      TestChain::scrAddrD,
+      TestChain::scrAddrE,
+      TestChain::scrAddrF
+   };
+   DBTestUtils::registerWallet(clients_, bdvID, scrAddrVec, "wallet1", true);
+
+   EXPECT_EQ(DBTestUtils::getTopBlockHash(iface_, DB_SELECT::SCRADDR),
+      TestChain::blkHash5);
+   auto getBal = [bdm](const BinaryData& scrAddr)->uint64_t
+   { return DBTestUtils::getScrAddrBalance(scrAddr, bdm); };
+   EXPECT_EQ(getBal(TestChain::scrAddrA), 50 * COIN);
+   EXPECT_EQ(getBal(TestChain::scrAddrB), 70 * COIN);
+   EXPECT_EQ(getBal(TestChain::scrAddrC), 20 * COIN);
+   EXPECT_EQ(getBal(TestChain::scrAddrD), 65 * COIN);
+   EXPECT_EQ(getBal(TestChain::scrAddrE), 30 * COIN);
+   EXPECT_EQ(getBal(TestChain::scrAddrF),  5 * COIN);
+}
+
 TEST_F(BlockUtilsBare, BlockXor)
 {
    TestUtils::setBlocks({ "0", "1", "2", "3" }, blk0dat_);

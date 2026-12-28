@@ -142,7 +142,10 @@ ScrAddrFilter::AddrMap ScrAddrFilter::prepareRegistrationBatch(
    if (batch->isNew) {
       //batch is flagged as new, all addresses within it are assumed
       //clean of history. Update the map and continue
-      mergeAddresses(std::move(newScrAddrMap), true);
+      {
+         std::unique_lock<std::mutex> lock(mergeLock_);
+         mergeAddresses(std::move(newScrAddrMap), true);
+      }
       batch->callback(true);
       return {};
    } else if (!bdmIsRunning()) {
@@ -365,8 +368,28 @@ void ScrAddrFilter::run()
             saf->mergeAddresses(newScrAddrMap, false);
             auto scanFromHeader = blockchain()->getGenesisHeader();
             Hash32 scannedHash;
+            bool merged = false;
 
             while (batchPtr->keepTrying.load(std::memory_order_relaxed)) {
+               //serialize side scans with Builder::scanHistory() and
+               //protect the SDBI / address merge check
+               std::unique_lock<std::mutex> lock(mergeLock_);
+
+               if (!batchPtr->keepTrying.load(std::memory_order_relaxed)) {
+                  break;
+               }
+
+               //if a prior iteration already scanned up to the block
+               //Builder::scanHistory() has now caught up to, merge directly
+               if (scannedHash.valid()) {
+                  auto sdbi = getSDBI();
+                  if (sdbi.topScannedBlkHash == scannedHash) {
+                     mergeAddresses(std::move(newScrAddrMap), true);
+                     merged = true;
+                     break;
+                  }
+               }
+
                //run the side scan
                scannedHash = saf->applyBlockRangeToDB(
                   scanFromHeader->getBlockHeight(), batchPtr->walletIDs, true);
@@ -374,9 +397,7 @@ void ScrAddrFilter::run()
                   break;
                }
 
-               //lock the merge mutex and check the side scan top hash matches
-               //main scrAddr set top hash
-               std::unique_lock<std::mutex> lock(mergeLock_);
+               //check the side scan top hash matches main scrAddr set top hash
                auto sdbi = getSDBI();
                if (!sdbi.topScannedBlkHash.valid() && !sdbi.metaHash.valid()) {
                   //edge case: main scrAddr db is varying, set top hash to
@@ -387,6 +408,7 @@ void ScrAddrFilter::run()
                }
                if (sdbi.topScannedBlkHash == scannedHash) {
                   mergeAddresses(std::move(newScrAddrMap), true);
+                  merged = true;
                   break;
                } else {
                   //main scrAddr set is scanned up to a different block,
@@ -399,15 +421,22 @@ void ScrAddrFilter::run()
                      throw std::runtime_error("reorg during side scan, implement me!");
                   }
                }
+
+               //yield mergeLock_ so a concurrent Builder::update() that already
+               //advanced blockchain()->top() can finish scanHistory() before we retry
+               lock.unlock();
+               std::this_thread::yield();
             }
 
             //cleanup side scan context
             saf->cleanUpSdbis();
 
-            //was the scan successful?
-            if (!scannedHash.valid()) {
-               //no, fire callback and exit thread
-               batchPtr->callback(false);
+            //was the scan successful and merged?
+            if (!merged) {
+               //halt() already fired the callback of halted batches
+               if (batchPtr->keepTrying.load(std::memory_order_relaxed)) {
+                  batchPtr->callback(false);
+               }
                break;
             }
 

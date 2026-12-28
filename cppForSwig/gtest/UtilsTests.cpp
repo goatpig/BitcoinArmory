@@ -5899,6 +5899,215 @@ TEST_F(ScrAddrFilterTests, BDMInitFailed)
    }
 }
 
+////
+TEST_F(ScrAddrFilterTests, SideScanSerializesWithMergeLock)
+{
+   /*
+   ScrAddrFilter::run() must hold mergeLock_ while running its side scan so
+   that applyBlockRangeToDB() cannot execute concurrently with
+   Builder::scanHistory().
+   */
+   std::vector<uint8_t> rawGenesis(80, 0);
+   rawGenesis[36] = 1; //non-zero merkle root so organize() accepts genesis
+   rawGenesis[72] = 0xff;
+   rawGenesis[73] = 0xff;
+   rawGenesis[74] = 0x00;
+   rawGenesis[75] = 0x1d;
+   auto genesisHdr = std::make_shared<BlockHeader>(
+      rawGenesis.data(), rawGenesis.size());
+   genesisHdr->setBlockHeight(0);
+   auto bc = std::make_shared<Blockchain>(
+      genesisHdr->getThisHash().toBinaryData());
+   bc->stageNewHeaders({genesisHdr});
+   bc->organize(true, false);
+   ASSERT_TRUE(bc->getGenesisHeader()->isMainBranch());
+
+   class ScrAddrFilter_LockCheck : public ScrAddrFilter
+   {
+   private:
+      LMDBBlockDatabase* db_;
+      const std::shared_ptr<Blockchain> blockchain_;
+      std::atomic<bool>& scanStarted_;
+      const Hash32 scanResult_;
+
+   public:
+      ScrAddrFilter_LockCheck(LMDBBlockDatabase* db, uint16_t sdbiId,
+         std::shared_ptr<Blockchain> bc, std::atomic<bool>& scanStarted,
+         Hash32 scanResult) :
+         ScrAddrFilter(db, sdbiId), db_(db), blockchain_(bc),
+         scanStarted_(scanStarted), scanResult_(scanResult)
+      {}
+
+      ~ScrAddrFilter_LockCheck() override
+      {
+         shutdown();
+      }
+
+   protected:
+      bool bdmIsRunning() const override { return true; }
+
+      BDMState waitOnBDMReady(std::chrono::milliseconds) const override
+      {
+         return BDMState::Ready;
+      }
+
+      Hash32 applyBlockRangeToDB(
+         uint32_t, const std::vector<std::string>&, bool) override
+      {
+         scanStarted_.store(true, std::memory_order_relaxed);
+         return scanResult_;
+      }
+
+      std::shared_ptr<Blockchain> blockchain() const override
+      {
+         return blockchain_;
+      }
+
+      std::shared_ptr<ScrAddrFilter> getNew(unsigned sdbiId) override
+      {
+         return std::make_shared<ScrAddrFilter_LockCheck>(
+            db_, sdbiId, blockchain_, scanStarted_, scanResult_);
+      }
+   };
+
+   std::atomic<bool> scanStarted{false};
+   BatchCallbackTracker tracker;
+   Types::ScrAddr testAddr{
+      std::vector<uint8_t>(21, 0x42)};
+   auto batch = std::make_shared<RegistrationBatch>(
+      std::vector<std::string>{"wlt"},
+      std::vector<Types::ScrAddr>{testAddr},
+      false, tracker.get());
+
+   {
+      ScrAddrFilter_LockCheck saf{
+         iface_, 0, bc, scanStarted, genesisHdr->getThisHash()};
+      saf.start();
+      ASSERT_TRUE(saf.empty());
+
+      //simulate Builder::scanHistory() holding mergeLock_
+      {
+         std::unique_lock<std::mutex> lock(saf.mergeLock_);
+         saf.pushAddressBatch(batch);
+         std::this_thread::sleep_for(200ms);
+         EXPECT_FALSE(scanStarted.load(std::memory_order_relaxed));
+      }
+
+      ASSERT_EQ(tracker.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_TRUE(tracker.firstCall.get());
+      EXPECT_TRUE(scanStarted.load(std::memory_order_relaxed));
+      EXPECT_EQ(saf.getScrAddrIds().count(testAddr), 1U);
+   }
+}
+
+////
+TEST_F(ScrAddrFilterTests, SideScanHaltedAfterMismatchDoesNotReportSuccess)
+{
+   /*
+   If a side scan finishes with a valid scannedHash that mismatches the main
+   SDBI topScannedBlkHash and the batch is halted before merging on retry,
+   the filter must neither merge the addresses nor invoke callback(true)
+   (and must not double-fire callback(false)).
+   */
+   std::vector<uint8_t> rawGenesis(80, 0);
+   rawGenesis[36] = 1; //non-zero merkle root so organize() accepts genesis
+   rawGenesis[72] = 0xff;
+   rawGenesis[73] = 0xff;
+   rawGenesis[74] = 0x00;
+   rawGenesis[75] = 0x1d;
+   auto genesisHdr = std::make_shared<BlockHeader>(
+      rawGenesis.data(), rawGenesis.size());
+   genesisHdr->setBlockHeight(0);
+   auto bc = std::make_shared<Blockchain>(
+      genesisHdr->getThisHash().toBinaryData());
+   bc->stageNewHeaders({genesisHdr});
+   bc->organize(true, false);
+   ASSERT_TRUE(bc->getGenesisHeader()->isMainBranch());
+
+   class ScrAddrFilter_HaltOnScan : public ScrAddrFilter
+   {
+   private:
+      LMDBBlockDatabase* db_;
+      const std::shared_ptr<Blockchain> blockchain_;
+      const Hash32 scanResult_;
+      std::function<void()> onScan_;
+
+   public:
+      ScrAddrFilter_HaltOnScan(LMDBBlockDatabase* db, uint16_t sdbiId,
+         std::shared_ptr<Blockchain> bc, Hash32 scanResult,
+         std::function<void()> onScan) :
+         ScrAddrFilter(db, sdbiId), db_(db), blockchain_(bc),
+         scanResult_(scanResult), onScan_(std::move(onScan))
+      {}
+
+      ~ScrAddrFilter_HaltOnScan() override
+      {
+         shutdown();
+      }
+
+   protected:
+      bool bdmIsRunning() const override { return true; }
+
+      BDMState waitOnBDMReady(std::chrono::milliseconds) const override
+      {
+         return BDMState::Ready;
+      }
+
+      Hash32 applyBlockRangeToDB(
+         uint32_t, const std::vector<std::string>&, bool) override
+      {
+         if (onScan_) {
+            onScan_();
+         }
+         return scanResult_;
+      }
+
+      std::shared_ptr<Blockchain> blockchain() const override
+      {
+         return blockchain_;
+      }
+
+      std::shared_ptr<ScrAddrFilter> getNew(unsigned sdbiId) override
+      {
+         return std::make_shared<ScrAddrFilter_HaltOnScan>(
+            db_, sdbiId, blockchain_, scanResult_, onScan_);
+      }
+   };
+
+   BatchCallbackTracker tracker;
+   Types::ScrAddr testAddr{std::vector<uint8_t>(21, 0x43)};
+   std::shared_ptr<RegistrationBatch> batch;
+   batch = std::make_shared<RegistrationBatch>(
+      std::vector<std::string>{"wlt"},
+      std::vector<Types::ScrAddr>{testAddr},
+      false, tracker.get());
+
+   {
+      ScrAddrFilter_HaltOnScan saf{
+         iface_, 0, bc, genesisHdr->getThisHash(),
+         [&batch]() { batch->halt(); }};
+      saf.start();
+      ASSERT_TRUE(saf.empty());
+
+      //seed SDBI with a different topScannedBlkHash so scannedHash mismatches
+      Hash32 otherHash;
+      otherHash.data[0] = 1;
+      saf.updateScannedHash(otherHash);
+
+      saf.pushAddressBatch(batch);
+      ASSERT_EQ(tracker.firstCall.wait_for(5s), std::future_status::ready);
+      EXPECT_FALSE(tracker.firstCall.get());
+
+      saf.shutdown();
+      EXPECT_TRUE(saf.empty());
+      EXPECT_EQ(saf.getScrAddrIds().count(testAddr), 0U);
+   }
+
+   //filter thread has joined; callback fired exactly once (from halt) and
+   //addresses were not merged
+   EXPECT_EQ(tracker.calls.load(), 1U);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 TEST(ConfigTests, ServerMode)
 {
