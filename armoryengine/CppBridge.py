@@ -50,6 +50,13 @@ def findCapnpSchemaDir() -> str:
 sys.path.append(findCapnpSchemaDir())
 
 import capnp
+
+#The schemas import capnp's own c++.capnp. The pycapnp wheels carry it, but when
+#pip builds pycapnp from source, it only looks for it in /usr/include and
+#/usr/local/include, and Homebrew uses another folder on Apple Silicon.
+if sys.platform == 'darwin':
+   sys.path.append('/opt/homebrew/include')
+
 import Bridge_capnp as Bridge
 import Types_capnp as Types
 
