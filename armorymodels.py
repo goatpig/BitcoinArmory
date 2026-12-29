@@ -96,7 +96,8 @@ class AllWalletsDispModel(QtCore.QAbstractTableModel):
                   dispStr = coin2str(bal, maxZeros=2)
                   return str(dispStr)
             else:
-               dispStr = 'Scanning: %d%%' % (mainWnd.walletSideScanProgress[wltID])
+               progress = mainWnd.walletSideScanProgress.get(wlt.dbId, 0)
+               dispStr = 'Scanning: %d%%' % progress
                return str(dispStr)
          elif col==COL.Account:
             acctName = getattr(wlt, 'accountName', '') or ''

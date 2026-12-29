@@ -13,6 +13,7 @@ from qtpy import QtCore, QtGui, QtWidgets
 
 from armoryengine.ArmoryUtils import USE_TESTNET, USE_REGTEST, \
    LOGINFO, LOGEXCEPT, hex_to_binary
+from armoryengine import ECCalc
 from armoryengine.Transaction import PyTx
 from armoryengine.CppBridge import TheBridge
 
@@ -209,6 +210,7 @@ class DlgECDSACalc(ArmoryDialog):
       eccLayout.addWidget(makeHorizFrame([lblDescr, btnClear]))
       eccLayout.addWidget(frmSS)
       eccLayout.addWidget(frmSP)
+      eccLayout.addWidget(frmPP)
       eccLayout.addWidget(frmBack)
       eccWidget.setLayout(eccLayout)
 
@@ -220,88 +222,92 @@ class DlgECDSACalc(ArmoryDialog):
       self.setWindowIcon(QtGui.QIcon(self.main.iconfile))
 
    #############################################################################
-   def getBinary(self, widget, name):
+   def getInput(self, widget, name):
+      hexVal = widget.text().strip()
       try:
-         hexVal = str(widget.text())
-         binVal = hex_to_binary(hexVal)
-      except:
+         binVal = bytes.fromhex(hexVal)
+      except ValueError:
+         binVal = b''
+      if len(binVal) != 32:
          QtWidgets.QMessageBox.critical(self,
             self.tr('Bad Input'),
-            self.tr(
-               f"Value \"{name}\" is invalid. "
-               "Make sure the value is specified in hex, big-endian."),
+            self.tr('Value "%s" is invalid. Make sure the value is specified '
+               'as 32 bytes in hex, big-endian.') % name,
             QtWidgets.QMessageBox.Ok)
-         return ''
-      return binVal
+         return None
+      return int.from_bytes(binVal, 'big')
+
+   ########
+   def getPoint(self, widgetX, widgetY, name):
+      x = self.getInput(widgetX, f'<b>{name}</b><font size=2>x</font>')
+      if x is None:
+         return None
+      y = self.getInput(widgetY, f'<b>{name}</b><font size=2>y</font>')
+      if y is None:
+         return None
+
+      if not ECCalc.isOnCurve((x, y)):
+         QtWidgets.QMessageBox.critical(self,
+            self.tr('Invalid EC Point'),
+            self.tr('The point you specified (<b>%s</b>) is not on the '
+               'elliptic curve used in Bitcoin (secp256k1).') % name,
+            QtWidgets.QMessageBox.Ok)
+         return None
+      return x, y
+
+   ########
+   def showPoint(self, point, widgetX, widgetY):
+      if point is None:
+         widgetX.setText(self.tr('Point at infinity'))
+         widgetY.setText('')
+         return
+      widgetX.setText(f'{point[0]:064x}')
+      widgetY.setText(f'{point[1]:064x}')
+      widgetX.setCursorPosition(0)
+      widgetY.setCursorPosition(0)
 
    ########
    def multss(self):
-      binA = self.getBinary(self.txtScalarScalarA, 'a')
-      binB = self.getBinary(self.txtScalarScalarB, 'b')
-      C = CryptoECDSA().ECMultiplyScalars(binA, binB)
-      self.txtScalarScalarC.setText(binary_to_hex(C))
+      self.txtScalarScalarC.setText('')
+      a = self.getInput(self.txtScalarScalarA, 'a')
+      if a is None:
+         return
+      b = self.getInput(self.txtScalarScalarB, 'b')
+      if b is None:
+         return
 
-      for txt in [
-         self.txtScalarScalarA,
-         self.txtScalarScalarB,
-         self.txtScalarScalarC]:
-         txt.setCursorPosition(0)
+      self.txtScalarScalarC.setText(f'{ECCalc.multiplyScalars(a, b):064x}')
+      self.txtScalarScalarC.setCursorPosition(0)
 
+   ########
    def multsp(self):
-      binA = self.getBinary(self.txtScalarPtA, 'a')
-      binBx = self.getBinary(self.txtScalarPtB_x, '<b>B</b><font size=2>x</font>')
-      binBy = self.getBinary(self.txtScalarPtB_y, '<b>B</b><font size=2>y</font>')
-
-      if not CryptoECDSA().ECVerifyPoint(binBx, binBy):
-         QtWidgets.QMessageBox.critical(self,
-            self.tr('Invalid EC Point'),
-            self.tr('The point you specified (<b>B</b>) is not on the '
-               'elliptic curve used in Bitcoin (secp256k1).'),
-            QtWidgets.QMessageBox.Ok)
+      self.txtScalarPtC_x.setText('')
+      self.txtScalarPtC_y.setText('')
+      a = self.getInput(self.txtScalarPtA, 'a')
+      if a is None:
+         return
+      ptB = self.getPoint(self.txtScalarPtB_x, self.txtScalarPtB_y, 'B')
+      if ptB is None:
          return
 
-      C = CryptoECDSA().ECMultiplyPoint(binA, binBx, binBy)
-      self.txtScalarPtC_x.setText(binary_to_hex(C[:32]))
-      self.txtScalarPtC_y.setText(binary_to_hex(C[32:]))
+      self.showPoint(ECCalc.multiplyPoint(a, ptB),
+         self.txtScalarPtC_x, self.txtScalarPtC_y)
 
-      for txt in [
-         self.txtScalarPtA,
-         self.txtScalarPtB_x, self.txtScalarPtB_y,
-         self.txtScalarPtC_x, self.txtScalarPtC_y]:
-         txt.setCursorPosition(0)
-
+   ########
    def addpp(self):
-      binAx = self.getBinary(self.txtPtPtA_x, '<b>A</b><font size=2>x</font>')
-      binAy = self.getBinary(self.txtPtPtA_y, '<b>A</b><font size=2>y</font>')
-      binBx = self.getBinary(self.txtPtPtB_x, '<b>B</b><font size=2>x</font>')
-      binBy = self.getBinary(self.txtPtPtB_y, '<b>B</b><font size=2>y</font>')
-
-      if not CryptoECDSA().ECVerifyPoint(binAx, binAy):
-         QtWidgets.QMessageBox.critical(self,
-            self.tr('Invalid EC Point'), \
-            self.tr('The point you specified (<b>A</b>) is not on the '
-               'elliptic curve used in Bitcoin (secp256k1).'),
-            QtWidgets.QMessageBox.Ok)
+      self.txtPtPtC_x.setText('')
+      self.txtPtPtC_y.setText('')
+      ptA = self.getPoint(self.txtPtPtA_x, self.txtPtPtA_y, 'A')
+      if ptA is None:
+         return
+      ptB = self.getPoint(self.txtPtPtB_x, self.txtPtPtB_y, 'B')
+      if ptB is None:
          return
 
-      if not CryptoECDSA().ECVerifyPoint(binBx, binBy):
-         QtWidgets.QMessageBox.critical(self,
-            self.tr('Invalid EC Point'),
-            self.tr('The point you specified (<b>B</b>) is not on the '
-               'elliptic curve used in Bitcoin (secp256k1).'),
-            QtWidgets.QMessageBox.Ok)
-         return
+      self.showPoint(ECCalc.addPoints(ptA, ptB),
+         self.txtPtPtC_x, self.txtPtPtC_y)
 
-      C = CryptoECDSA().ECAddPoints(binAx, binAy, binBx, binBy)
-      self.txtPtPtC_x.setText(binary_to_hex(C[:32]))
-      self.txtPtPtC_y.setText(binary_to_hex(C[32:]))
-
-      for txt in [
-         self.txtPtPtA_x, self.txtPtPtA_y,
-         self.txtPtPtB_x, self.txtPtPtB_y,
-         self.txtPtPtC_x, self.txtPtPtC_y]:
-         txt.setCursorPosition(0)
-
+   ########
    def eccClear(self):
       self.txtScalarScalarA.setText('')
       self.txtScalarScalarB.setText('')

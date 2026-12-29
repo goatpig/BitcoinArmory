@@ -10,12 +10,15 @@
 #                                                                            #
 ##############################################################################
 
-from qtpy import QtCore, QtWidgets
-from armoryengine.Transaction import getFeeForTx
-from armoryengine.CppBridge import TheBridge
+import csv
+
+from qtpy import QtWidgets
+
+from armoryengine.AddressUtils import script_to_scrAddr
+from armoryengine.Transaction import getTxsByHash
 from armoryengine.BDM import TheBDM
-from armoryengine.ArmoryUtils import str2coin, coin2str, unixTimeToFormatStr, \
-   IGNOREZC, RightNow, hex_to_binary, hex_switchEndian, FORMAT_SYMBOLS, \
+from armoryengine.ArmoryUtils import coin2str, unixTimeToFormatStr, \
+   LOGEXCEPT, RightNow, binary_to_hex, BIGENDIAN, FORMAT_SYMBOLS, \
    DEFAULT_DATE_FORMAT
 from armoryengine.WalletUtils import WalletTypes, determineWalletType
 
@@ -23,35 +26,34 @@ from qtdialogs.qtdefines import QRichLabel, HLINE, STRETCH, \
    makeHorizFrame, createToolTipWidget
 from qtdialogs.ArmoryDialog import ArmoryDialog
 
-from armorymodels import LEDGERCOLS
-
 
 ################################################################################
 class DlgExportTxHistory(ArmoryDialog):
    def __init__(self, parent=None, main=None):
       super(DlgExportTxHistory, self).__init__(parent, main)
 
-      self.reversedLBdict = {v:k for k,v in self.main.lockboxIDMap.items()}
+      # Lists the wallets of each choice
+      wallets = [self.main.wallets.get(dbId)
+         for dbId in self.main.wallets.getWalletIdList()]
+      mine, offline, others = [], [], []
+      for wlt in wallets:
+         wltType = determineWalletType(wlt)
+         if wltType == WalletTypes.WatchOnly:
+            others.append(wlt)
+            continue
+         mine.append(wlt)
+         if wltType == WalletTypes.Offline:
+            offline.append(wlt)
 
       self.cmbWltSelect = QtWidgets.QComboBox()
-      self.cmbWltSelect.clear()
-      self.cmbWltSelect.addItem(self.tr('My Wallets'))
-      self.cmbWltSelect.addItem(self.tr('Offline Wallets'))
-      self.cmbWltSelect.addItem(self.tr('Other Wallets'))
-
-      self.cmbWltSelect.insertSeparator(4)
-      self.cmbWltSelect.addItem(self.tr('All Wallets'))
-      self.cmbWltSelect.addItem(self.tr('All Lockboxes'))
-      self.cmbWltSelect.addItem(self.tr('All Wallets & Lockboxes'))
-
-      self.cmbWltSelect.insertSeparator(8)
-      for wltID in self.main.walletIDList:
-         self.cmbWltSelect.addItem(self.main.walletMap[wltID].getDisplayStr())
-
-      self.cmbWltSelect.insertSeparator(8 + len(self.main.walletIDList))
-      for idx in self.reversedLBdict:
-         self.cmbWltSelect.addItem(self.main.allLockboxes[idx].shortName)
-
+      self.cmbWltSelect.addItem(self.tr('My Wallets'), mine)
+      self.cmbWltSelect.addItem(self.tr('Offline Wallets'), offline)
+      self.cmbWltSelect.addItem(self.tr('Other Wallets'), others)
+      self.cmbWltSelect.insertSeparator(self.cmbWltSelect.count())
+      self.cmbWltSelect.addItem(self.tr('All Wallets'), wallets)
+      self.cmbWltSelect.insertSeparator(self.cmbWltSelect.count())
+      for wlt in wallets:
+         self.cmbWltSelect.addItem(wlt.getDisplayStr(), [wlt])
 
       self.cmbSortSelect = QtWidgets.QComboBox()
       self.cmbSortSelect.clear()
@@ -74,7 +76,7 @@ class DlgExportTxHistory(ArmoryDialog):
       self.ttipFormatDescr = createToolTipWidget(ttipStr)
 
       self.lblDateExample = QRichLabel('', doWrap=False)
-      self.edtDateForma.textEdited(self.doExampleDate)
+      self.edtDateFormat.textEdited.connect(self.doExampleDate)
       self.doExampleDate()
       self.btnResetFormat = QtWidgets.QPushButton(self.tr("Reset to Default"))
 
@@ -160,189 +162,123 @@ class DlgExportTxHistory(ArmoryDialog):
             'dates and times'), QtWidgets.QMessageBox.Ok)
          return False
 
-      COL = LEDGERCOLS
-
-      # This was pretty much copied from the createCombinedLedger method...
-      # I rarely do this, but modularizing this piece is a non-trivial
-      wltIDList = []
-      typelist = [[wid, determineWalletType(self.main.walletMap[wid])] \
-         for wid in self.main.walletIDList]
-      currIdx = self.cmbWltSelect.currentIndex()
-      if currIdx >= 8:
-         idx = currIdx - 8
-         if idx < len(self.main.walletIDList):
-            #picked a single wallet
-            wltIDList = [self.main.walletIDList[idx]]
-         else:
-            #picked a single lockbox
-            idx -= len(self.main.walletIDList) +1
-            wltIDList = [self.reversedLBdict[idx]]
-      else:
-         listOffline = [t[0] for t in filter(lambda x: x[1] == WalletTypes.Offline, typelist)]
-         listWatching = [t[0] for t in filter(lambda x: x[1] == WalletTypes.WatchOnly, typelist)]
-         listCrypt = [t[0] for t in filter(lambda x: x[1] == WalletTypes.Crypt, typelist)]
-         listPlain = [t[0] for t in filter(lambda x: x[1] == WalletTypes.Plain, typelist)]
-         lockboxIDList = [t for t in self.main.lockboxIDMap]
-
-         if currIdx == 0:
-            wltIDList = listOffline + listCrypt + listPlain
-         elif currIdx == 1:
-            wltIDList = listOffline
-         elif currIdx == 2:
-            wltIDList = listWatching
-         elif currIdx == 4:
-            wltIDList = self.main.walletIDList
-         elif currIdx == 5:
-            wltIDList = lockboxIDList
-         elif currIdx == 6:
-            wltIDList = self.main.walletIDList + lockboxIDList
-         else:
-            pass
-
-      order = "ascending"
-      sortTxt = str(self.cmbSortSelect.currentText())
-      if 'newest' in sortTxt:
-         order = "descending"
-
-      totalFunds, spendFunds, unconfFunds = 0, 0, 0
-      wltBalances = {}
-      for wltID in wltIDList:
-         if wltID in self.main.walletMap:
-            wlt = self.main.walletMap[wltID]
-
-            totalFunds += wlt.getBalance('Total')
-            spendFunds += wlt.getBalance('Spendable')
-            unconfFunds += wlt.getBalance('Unconfirmed')
-            if order == "ascending":
-               wltBalances[wltID] = 0   # will be accumulated
-            else:
-               wltBalances[wltID] = wlt.getBalance('Total')
-
-         else:
-            #lockbox
-            cppwlt = self.main.cppLockboxWltMap[wltID]
-            totalFunds += cppwlt.getFullBalance()
-            spendFunds += cppwlt.getSpendableBalance(TheBDM.getTopBlockHeight(), IGNOREZC)
-            unconfFunds += cppwlt.getUnconfirmedBalance(TheBDM.getTopBlockHeight(), IGNOREZC)
-            if order == "ascending":
-               wltBalances[wltID] = 0   # will be accumulated
-            else:
-               wltBalances[wltID] = cppwlt.getFullBalance()
-
-      if order == "ascending":
-         allBalances = 0
-      else:
-         allBalances = totalFunds
-
-
       #prepare csv file
-      wltSelectStr = str(self.cmbWltSelect.currentText()).replace(' ', '_')
+      wltSelectStr = self.cmbWltSelect.currentText()
+      wltSelectStr = ''.join(
+         c if c.isalnum() else '_' for c in wltSelectStr)
       timestampStr = unixTimeToFormatStr(RightNow(), '%Y%m%d_%H%M')
-      filenamePrefix = 'ArmoryTxHistory_%s_%s' % (wltSelectStr, timestampStr)
-      fmtstr = str(self.cmbFileFormat.currentText())
-      if 'csv' in fmtstr:
-         defaultName = filenamePrefix + '.csv'
-         fullpath = self.main.getFileSave('Save CSV File', \
-                                              ['Comma-Separated Values (*.csv)'], \
-                                              defaultName)
+      fullpath = self.main.getFileSave('Save CSV File',
+         ['Comma-Separated Values (*.csv)'],
+         f'ArmoryTxHistory_{wltSelectStr}_{timestampStr}.csv')
+      if not fullpath:
+         return False
 
-         if len(fullpath) == 0:
-            return
-
-         f = open(fullpath, 'w')
-
-         f.write(self.tr('Export Date: %s\n' % unixTimeToFormatStr(RightNow())))
-         f.write(self.tr('Total Funds: %s\n' % coin2str(totalFunds, maxZeros=0).strip()))
-         f.write(self.tr('Spendable Funds: %s\n' % coin2str(spendFunds, maxZeros=0).strip()))
-         f.write(self.tr('Unconfirmed Funds: %s\n' % coin2str(unconfFunds, maxZeros=0).strip()))
-         f.write('\n')
-
-         f.write(self.tr('Included Wallets:\n'))
-         for wltID in wltIDList:
-            if wltID in self.main.walletMap:
-               wlt = self.main.walletMap[wltID]
-               f.write('%s,%s\n' % (wltID, wlt.labelName.replace(',', ';')))
-            else:
-               wlt = self.main.allLockboxes[self.main.lockboxIDMap[wltID]]
-               f.write(self.tr('%s (lockbox),%s\n' % (wltID, wlt.shortName.replace(',', ';'))))
-         f.write('\n')
-
-
-         headerRow = [self.tr('Date'), self.tr('Transaction ID'),
-                      self.tr('Number of Confirmations'), self.tr('Wallet ID'),
-                      self.tr('Wallet Name'), self.tr('Credit'), self.tr('Debit'),
-                      self.tr('Fee (paid by this wallet)'), self.tr('Wallet Balance'),
-                      self.tr('Total Balance'), self.tr('Label')]
-
-         f.write(','.join(str(header) for header in headerRow) + '\n')
-
-         #get history
-         historyLedger = TheBridge.getHistoryForWalletSelection(wltIDList, order)
-
-         # Each value in COL.Amount will be exactly how much the wallet balance
-         # increased or decreased as a result of this transaction.
-         ledgerTable = self.main.convertLedgerToTable(historyLedger,
-                                                         showSentToSelfAmt=True)
-
-         # Sort the data chronologically first, compute the running balance for
-         # each row, then sort it the way that was requested by the user.
-         for row in ledgerTable:
-            if row[COL.toSelf] == False:
-               rawAmt = str2coin(row[COL.Amount])
-            else:
-               #if SentToSelf, balance and total rolling balance should only
-               #take fee in account
-               rawAmt, fee_byte = getFeeForTx(hex_to_binary(row[COL.TxHash]))
-               rawAmt = -1 * rawAmt
-
-            if order == "ascending":
-               wltBalances[row[COL.WltID]] += rawAmt
-               allBalances += rawAmt
-
-            row.append(wltBalances[row[COL.WltID]])
-            row.append(allBalances)
-
-            if order == "descending":
-               wltBalances[row[COL.WltID]] -= rawAmt
-               allBalances -= rawAmt
-
-
-         for row in ledgerTable:
-            vals = []
-
-            fmtstr = str(self.edtDateFormat.text())
-            unixTime = row[COL.UnixTime]
-            vals.append(unixTimeToFormatStr(unixTime, fmtstr))
-            vals.append(hex_switchEndian(row[COL.TxHash]))
-            vals.append(row[COL.NumConf])
-            vals.append(row[COL.WltID])
-            if row[COL.WltID] in self.main.walletMap:
-               vals.append(self.main.walletMap[row[COL.WltID]].labelName.replace(',', ';'))
-            else:
-               lbId = self.main.lockboxIDMap[row[COL.WltID]]
-               vals.append(self.main.allLockboxes[lbId].shortName.replace(',', ';'))
-
-            wltEffect = row[COL.Amount]
-            txFee, fee_byte = getFeeForTx(hex_to_binary(row[COL.TxHash]))
-            if float(wltEffect) >= 0:
-               if row[COL.toSelf] == False:
-                  vals.append(wltEffect.strip())
-                  vals.append('')
-                  vals.append('')
-               else:
-                  vals.append(wltEffect.strip() + ' (STS)')
-                  vals.append('')
-                  vals.append(coin2str(txFee).strip())
-            else:
-               vals.append('')
-               vals.append(wltEffect.strip()[1:]) # remove negative sign
-               vals.append(coin2str(txFee).strip())
-
-            vals.append(coin2str(row[-2]))
-            vals.append(coin2str(row[-1]))
-            vals.append(row[COL.Comment])
-
-            f.write('%s,%s,%d,%s,%s,%s,%s,%s,%s,%s,"%s"\n' % tuple(vals))
-
-      f.close()
+      try:
+         rows = self.getRows()
+         with open(fullpath, 'w', newline='', encoding='utf-8-sig') as f:
+            csv.writer(f).writerows(rows)
+      except Exception as e:
+         LOGEXCEPT('Failed to export the transaction history')
+         QtWidgets.QMessageBox.warning(self, self.tr('Export Failed'),
+            self.tr('The transaction history could not be exported:') +
+            f' {e}', QtWidgets.QMessageBox.Ok)
+         return False
       return True
+
+   #############################################################################
+   def getSpentOutputs(self, txHashes):
+      # The outputs spent by each tx, and its fee. The db can miss the parents
+      # that have nothing to do with the wallets: their outputs are left out,
+      # and the fee is None
+      result = {}
+      txHashes = list(txHashes)
+      for i in range(0, len(txHashes), 100):
+         batch = txHashes[i:i+100]
+         txs = getTxsByHash(batch)
+         if any(txHash not in txs for txHash in batch):
+            raise Exception('missing transactions')
+         parents = getTxsByHash(list({txIn.getOutPoint().txHash
+            for tx in txs.values() for txIn in tx.pytx.inputs}))
+         for txHash, tx in txs.items():
+            outPoints = [txIn.getOutPoint() for txIn in tx.pytx.inputs]
+            spent = [parents[op.txHash].pytx.outputs[op.txOutIndex]
+               for op in outPoints if op.txHash in parents]
+            fee = None
+            if len(spent) == len(outPoints):
+               fee = sum(txOut.getValue() for txOut in spent) - \
+                  sum(txOut.getValue() for txOut in tx.pytx.outputs)
+            result[txHash] = (spent, fee)
+      return result
+
+   #############################################################################
+   def getRows(self):
+      wallets = self.cmbWltSelect.currentData()
+
+      def getFunds(balType):
+         funds = sum(wlt.getBalance(balType) for wlt in wallets)
+         return coin2str(funds, maxZeros=0).strip()
+
+      rows = [
+         [self.tr('Export Date: %s') % unixTimeToFormatStr(RightNow())],
+         [self.tr('Total Funds: %s') % getFunds('Total')],
+         [self.tr('Spendable Funds: %s') % getFunds('Spendable')],
+         [self.tr('Unconfirmed Funds: %s') % getFunds('Unconfirmed')],
+         [],
+         [self.tr('Included Wallets:')]]
+      rows += [[wlt.walletId, wlt.labelName] for wlt in wallets]
+      rows += [[], [self.tr('Date'), self.tr('Transaction ID'),
+         self.tr('Number of Confirmations'), self.tr('Wallet ID'),
+         self.tr('Wallet Name'), self.tr('Credit'), self.tr('Debit'),
+         self.tr('Fee (paid by this wallet)'), self.tr('Wallet Balance'),
+         self.tr('Total Balance'), self.tr('Label')]]
+
+      # Oldest first, to compute the balances after each transaction. Those
+      # without a block yet come last
+      history = [(wlt, le) for wlt in wallets
+         for le in reversed(wlt.getHistory())]
+      history.sort(key=lambda entry: (entry[1].txHeight, entry[1].txOutIndex))
+      spentOutputs = self.getSpentOutputs({bytes(le.txHash)
+         for _, le in history if le.balance < 0 or le.isSTS})
+
+      dateFmt = self.edtDateFormat.text()
+      topHeight = TheBDM.getTopBlockHeight()
+      wltBalances = {wlt.dbId: 0 for wlt in wallets}
+      scrAddrs = {} # by script, to ask the bridge only once for each
+      txRows = []
+      for wlt, le in history:
+         credit, debit, fee = '', '', ''
+         change = le.balance
+         spent, txFee = spentOutputs.get(bytes(le.txHash), ([], None))
+         if txFee is not None and (le.balance < 0 or le.isSTS):
+            fee = coin2str(txFee).strip()
+         if le.isSTS:
+            # The amount is what came back to the wallet, all outputs are its
+            # own. Usually only the fee left, unless it shared the inputs
+            credit = f'{coin2str(le.balance).strip()} (STS)'
+            ownAddrs = {bytes(scrAddr) for scrAddr in le.scrAddrs}
+            for txOut in spent:
+               script = txOut.getScript()
+               if script not in scrAddrs:
+                  scrAddrs[script] = script_to_scrAddr(script)
+               if scrAddrs[script] in ownAddrs:
+                  change -= txOut.getValue()
+         elif le.balance < 0:
+            debit = coin2str(-le.balance).strip()
+         else:
+            credit = coin2str(le.balance).strip()
+         wltBalances[wlt.dbId] += change
+
+         nConf = 0
+         if le.txHeight < 0xffffffff:
+            nConf = topHeight - le.txHeight + 1
+
+         txRows.append([unixTimeToFormatStr(le.txTime, dateFmt),
+            binary_to_hex(le.txHash, BIGENDIAN), nConf, wlt.walletId,
+            wlt.labelName, credit, debit, fee,
+            coin2str(wltBalances[wlt.dbId]).strip(),
+            coin2str(sum(wltBalances.values())).strip(),
+            wlt.getCommentForLE(le)])
+
+      if self.cmbSortSelect.currentIndex() == 0:
+         txRows.reverse()
+      return rows + txRows
