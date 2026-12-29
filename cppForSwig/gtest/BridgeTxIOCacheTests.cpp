@@ -1086,6 +1086,33 @@ TEST_F(ChainDataTests, GetZcUTXOs_TxNotCached)
       UINT64_MAX, false, true, allAddresses_).empty());
 }
 
+TEST_F(ChainDataTests, Update_ZcReplacedBeforeFetch)
+{
+   ASSERT_EQ(goOnline(), 5U);
+
+   auto zcTx = signTx(TestChain::scrAddrC,
+      TestChain::scrAddrA, 11 * COIN, TestChain::scrAddrC, true);
+   auto rbfTx = signTx(TestChain::scrAddrC,
+      TestChain::scrAddrA, 12 * COIN, TestChain::scrAddrA, true);
+   ASSERT_FALSE(broadcastZc(zcTx).empty());
+
+   /* test starts here */
+
+   //an update takes the lock to set the txios, then gets their txs from the
+   //db: the zc is replaced in between
+   HookedTxIOCache txioCache(1, [&](Bridge::TxIOCache&) {
+      EXPECT_FALSE(broadcastZc(rbfTx).empty());
+   });
+   auto result = txioCache.update(bdv_, refreshPush());
+   EXPECT_EQ(result.first, Bridge::TxIOCache::PurgeStatus::NoPurge);
+
+   //no zc txio is left without its txs
+   auto zcTxios = txioCache.getZcTxios(allAddresses_);
+   EXPECT_TRUE(zcTxios.empty());
+   EXPECT_NO_THROW(
+      Ledgers::prepareContext(zcTxios, txioCache.getDBCache(), {}));
+}
+
 TEST_F(ChainDataTests, FetchTxs_ZcAcrossPurge)
 {
    ASSERT_EQ(goOnline(), 5U);
