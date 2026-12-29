@@ -6,6 +6,16 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
+#ifndef _WIN32
+   #include <arpa/inet.h>
+   #include <poll.h>
+   #include <signal.h>
+   #include <spawn.h>
+   #include <sys/socket.h>
+   #include <sys/wait.h>
+   #include <unistd.h>
+#endif
+
 #include "BridgeTestUtils.h"
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -421,3 +431,161 @@ TEST_F(BridgeSocketTests, EstablishConnection)
    client->shutdown();
    server.shutdown();
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// BridgeInstanceTests - one bridge per datadir
+class BridgeInstanceTests : public ::testing::Test
+{
+protected:
+   const std::filesystem::path dirA_{"./instancetestA"};
+   const std::filesystem::path dirB_{"./instancetestB"};
+
+   void SetUp() override
+   {
+      TearDown();
+      FileUtils::createDirectory(dirA_);
+      FileUtils::createDirectory(dirB_);
+   }
+
+   void TearDown() override
+   {
+      FileUtils::removeDirectory(dirA_);
+      FileUtils::removeDirectory(dirB_);
+   }
+};
+
+TEST_F(BridgeInstanceTests, DirLock)
+{
+   auto lock = std::make_unique<FileUtils::DirLock>(dirA_, 0ms);
+   EXPECT_FALSE(lock->isTaken());
+
+   //same folder, however it's spelled
+   EXPECT_TRUE(FileUtils::DirLock(dirA_, 0ms).isTaken());
+   EXPECT_TRUE(FileUtils::DirLock(
+      std::filesystem::absolute(dirB_) / ".." / dirA_, 0ms).isTaken());
+
+   //another folder
+   EXPECT_FALSE(FileUtils::DirLock(dirB_, 0ms).isTaken());
+
+   //a folder that can't be locked doesn't hold anybody back
+   EXPECT_FALSE(FileUtils::DirLock(dirA_ / "missing", 0ms).isTaken());
+
+   //let go while someone waits
+   auto waiting = std::async(std::launch::async, [this]() {
+      return FileUtils::DirLock(dirA_, 30s).isTaken();
+   });
+   EXPECT_EQ(waiting.wait_for(500ms), std::future_status::timeout);
+   lock.reset();
+   EXPECT_FALSE(waiting.get());
+}
+
+#ifndef _WIN32
+TEST_F(BridgeInstanceTests, ChildOutlivesHolder)
+{
+   //the bridge starts ArmoryDB, which may still run when the bridge is gone
+   auto lock = std::make_unique<FileUtils::DirLock>(dirA_, 0ms);
+   pid_t pid = -1;
+   char* argv[] = { (char*)"/bin/sleep", (char*)"30", nullptr };
+   char* envp[] = { nullptr };
+   ASSERT_EQ(posix_spawn(&pid, argv[0], nullptr, nullptr, argv, envp), 0);
+
+   lock.reset();
+   EXPECT_FALSE(FileUtils::DirLock(dirA_, 0ms).isTaken());
+   kill(pid, SIGKILL);
+   waitpid(pid, nullptr, 0);
+}
+
+TEST_F(BridgeInstanceTests, TwoProcesses)
+{
+   //next to this binary with cmake, one folder up with autotools
+   auto binDir = fullBinPath.lexically_normal().parent_path();
+   auto bridgePath = binDir / "CppBridge";
+   if (!std::filesystem::exists(bridgePath)) {
+      bridgePath = binDir.parent_path() / "CppBridge";
+   }
+   ASSERT_TRUE(std::filesystem::exists(bridgePath)) << "build CppBridge first";
+
+   //stand in for the GUI: takes connections, never talks
+   auto listenFd = socket(AF_INET, SOCK_STREAM, 0);
+   sockaddr_in addr{};
+   addr.sin_family = AF_INET;
+   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   socklen_t addrLen = sizeof(addr);
+   ASSERT_EQ(::bind(listenFd, (sockaddr*)&addr, addrLen), 0);
+   ASSERT_EQ(getsockname(listenFd, (sockaddr*)&addr, &addrLen), 0);
+   ASSERT_EQ(::listen(listenFd, 10), 0);
+
+   auto start = [&](const std::filesystem::path& dir)->pid_t
+   {
+      auto bin = bridgePath.string();
+      auto datadir = "--datadir=" + dir.string();
+      auto port = std::format("BRIDGE_PORT={}", ntohs(addr.sin_port));
+      auto key = "SERVER_PUBKEY=" + Cryptography::ECDSA::computePublicKey(
+         Cryptography::ECDSA::createNewPrivateKey(), true).toHexStr();
+      char* argv[] = { bin.data(), datadir.data(),
+         (char*)"--regtest", (char*)"--offline", nullptr };
+      char* envp[] = { port.data(), key.data(), nullptr };
+
+      pid_t pid = -1;
+      posix_spawn(&pid, argv[0], nullptr, nullptr, argv, envp);
+      return pid;
+   };
+
+   //a bridge connects once it has the folder
+   auto connects = [listenFd]()->bool
+   {
+      pollfd pfd{listenFd, POLLIN, 0};
+      if (poll(&pfd, 1, 20000) != 1) {
+         return false;
+      }
+      //left open, the bridge quits when its GUI is gone
+      return accept(listenFd, nullptr, nullptr) != -1;
+   };
+
+   auto exitCode = [](pid_t pid)->int
+   {
+      int status = 0;
+      for (unsigned i=0; i<200; i++) {
+         if (waitpid(pid, &status, WNOHANG) == pid) {
+            return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+         }
+         std::this_thread::sleep_for(100ms);
+      }
+      kill(pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      return -1;
+   };
+
+   auto first = start(dirA_);
+   ASSERT_NE(first, -1);
+   ASSERT_TRUE(connects());
+
+   //a second one on the same folder quits and leaves the first one's files be
+   auto cookiePath = dirA_ / "client_cookie";
+   auto cookie = std::filesystem::last_write_time(cookiePath);
+   auto second = start(dirA_);
+   ASSERT_NE(second, -1);
+   EXPECT_EQ(exitCode(second), 17);
+   EXPECT_EQ(std::filesystem::last_write_time(cookiePath), cookie);
+
+   //another folder is fine
+   auto other = start(dirB_);
+   ASSERT_NE(other, -1);
+   EXPECT_TRUE(connects());
+
+   //the lock goes with the process, however it ends. The new bridge is
+   //already waiting when that happens.
+   auto third = start(dirA_);
+   ASSERT_NE(third, -1);
+   std::this_thread::sleep_for(500ms);
+   kill(first, SIGKILL);
+   exitCode(first);
+   EXPECT_TRUE(connects());
+
+   for (auto pid : {other, third}) {
+      kill(pid, SIGKILL);
+      exitCode(pid);
+   }
+   close(listenFd);
+}
+#endif

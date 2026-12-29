@@ -10,6 +10,7 @@
 
 #include <vector>
 #include <string>
+#include <chrono>
 #include <filesystem>
 
 namespace Armory
@@ -67,6 +68,34 @@ namespace Armory
          bool valid(void) const;
          const uint8_t* data(void) const;
          size_t size(void) const;
+      };
+
+      //lets a single process use a folder. The OS drops the lock when the
+      //process ends, however it ends, so the file it leaves behind is inert.
+      class DirLock
+      {
+      private:
+#ifdef _WIN32
+         void* handle_ = nullptr;
+#else
+         int fd_ = -1;
+#endif
+         bool taken_ = false;
+
+      private:
+         bool tryLock(const std::filesystem::path&);
+
+      public:
+         //waits this long for another holder to let go
+         DirLock(const std::filesystem::path&, std::chrono::milliseconds);
+         ~DirLock(void);
+
+         DirLock(const DirLock&) = delete;
+         DirLock& operator=(const DirLock&) = delete;
+
+         //true if someone else has the lock. A folder that can't be locked
+         //(read only, no support in the file system) isn't taken.
+         bool isTaken(void) const;
       };
 
       ////
