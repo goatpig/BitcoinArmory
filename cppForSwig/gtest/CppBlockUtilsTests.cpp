@@ -2546,6 +2546,116 @@ TEST_F(BlockUtilsBareWithZC, SpenderKnownHashes)
 }
 
 ////////
+TEST_F(BlockUtilsBareWithZC, PaidAgainFromChange)
+{
+   /*
+   The payer isn't one of our addresses, but we know of the tx that made its
+   change, since that one paid us too. Its next payment has a resolved input
+   that comes without a txio.
+   */
+   theBDMt_->start(Config::DBSettings::initMode());
+   ASSERT_EQ(theBDMt_->bdm()->waitUntilReady(5s), BDMState::Ready);
+   clients_->init();
+   auto bdvID = DBTestUtils::registerBDV(
+      clients_, Config::BitcoinSettings::getMagicBytes());
+   DBTestUtils::registerWallet(clients_, bdvID,
+      { TestChain::scrAddrC, TestChain::scrAddrE }, "wallet1", false);
+   auto bdvPtr = DBTestUtils::getBDV(clients_, bdvID);
+
+   DBTestUtils::goOnline(clients_, bdvID);
+   DBTestUtils::waitOnBDVReady(clients_, bdvID);
+
+   auto bdm = theBDMt_->bdm();
+   auto getBal = [bdm](const BinaryData& scrAddr)->uint64_t
+   { return DBTestUtils::getScrAddrBalance(scrAddr, bdm); };
+   auto countUtxos = [bdm]()->size_t
+   {
+      return DBTestUtils::getUTXOsForScrAddrs(
+         bdm, { TestChain::scrAddrE }).size();
+   };
+   auto isZc = [bdm](const BinaryData& hash)->bool
+   { return bdm->zeroConfCont()->getSnapshot()->hasHash(hash); };
+
+   ASSERT_EQ(getBal(TestChain::scrAddrC), 20 * COIN);
+   ASSERT_EQ(getBal(TestChain::scrAddrE), 30 * COIN);
+   auto utxoCount = countUtxos();
+
+   auto payerKey = Cryptography::PRNG::fortuna.generateRandom(32);
+   auto payerHash = BtcUtils::getHash160(
+      Cryptography::ECDSA::computePublicKey(payerKey, true));
+
+   //pays E, the change goes to the payer; returns the change
+   auto pay = [&](const UTXO& utxo, uint64_t val, uint64_t fee)->UTXO
+   {
+      auto feed = std::make_shared<ResolverUtils::TestResolverFeed>();
+      feed->addPrivKey(TestChain::privKeyAddrC.getRef());
+      feed->addPrivKey(payerKey, true);
+
+      Signing::Signer signer;
+      signer.addSpender(std::make_shared<Signing::ScriptSpender>(utxo));
+      signer.addRecipient(std::make_shared<Signing::Recipient_P2PKH>(
+         TestChain::scrAddrE.getSliceCopy(1, 20), val));
+
+      auto change = utxo.getAmount() - val - fee;
+      auto recipient = std::make_shared<Signing::Recipient_P2PKH>(
+         payerHash, change);
+      signer.addRecipient(recipient);
+      signer.setFeed(feed);
+      signer.sign();
+      EXPECT_TRUE(signer.verify());
+
+      DBTestUtils::ZcVector zcVec;
+      auto rawTx = signer.serializeSignedTx();
+      zcVec.push_back(rawTx, 14000000);
+      DBTestUtils::pushNewZc(theBDMt_, zcVec);
+      DBTestUtils::waitOnNewZcSignal(clients_, bdvID);
+
+      return UTXO(change, UINT32_MAX, UINT16_MAX, 1, Tx{rawTx}.getThisHash(),
+         BtcUtils::getP2PKHScript(payerHash));
+   };
+   auto mine = [&]()
+   {
+      DBTestUtils::mineNewBlock(theBDMt_, TestChain::addrA, 1);
+      DBTestUtils::waitOnNewBlockSignal(clients_, bdvID);
+   };
+
+   //our coin funds the payer
+   auto utxos = DBTestUtils::getUTXOsForScrAddrs(bdm, { TestChain::scrAddrC });
+   ASSERT_FALSE(utxos.empty());
+   ASSERT_EQ(utxos[0].amount, 10 * COIN);
+   auto change1 = pay(utxos[0], 1 * COIN, 0);
+   mine();
+   EXPECT_FALSE(isZc(change1.txHash));
+   EXPECT_EQ(getBal(TestChain::scrAddrC), 10 * COIN);
+   EXPECT_EQ(getBal(TestChain::scrAddrE), 31 * COIN);
+
+   //paid from the change, then mined
+   auto change2 = pay(change1, 2 * COIN, 0);
+   EXPECT_TRUE(isZc(change2.txHash));
+   EXPECT_EQ(getBal(TestChain::scrAddrE), 33 * COIN);
+   mine();
+   EXPECT_FALSE(isZc(change2.txHash));
+   EXPECT_EQ(getBal(TestChain::scrAddrE), 33 * COIN);
+   EXPECT_EQ(countUtxos(), utxoCount + 2);
+
+   //once more, this one is replaced before it's mined
+   auto replaced = pay(change2, 3 * COIN, 0);
+   EXPECT_EQ(getBal(TestChain::scrAddrE), 36 * COIN);
+   auto change3 = pay(change2, 3 * COIN, 10000);
+   EXPECT_FALSE(isZc(replaced.txHash));
+   EXPECT_TRUE(isZc(change3.txHash));
+   EXPECT_EQ(getBal(TestChain::scrAddrE), 36 * COIN);
+   mine();
+   EXPECT_FALSE(isZc(change3.txHash));
+   EXPECT_EQ(getBal(TestChain::scrAddrE), 36 * COIN);
+   EXPECT_EQ(getBal(TestChain::scrAddrC), 10 * COIN);
+   EXPECT_EQ(countUtxos(), utxoCount + 3);
+
+   //cleanup
+   bdvPtr.reset();
+}
+
+////////
 TEST_F(BlockUtilsBareWithZC, ReloadMempool_ZcIdAbove255)
 {
    std::vector<BinaryData> scrAddrVec {

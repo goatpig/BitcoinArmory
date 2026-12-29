@@ -909,7 +909,8 @@ void MempoolData::dropTxioInputs(Types::TxKey zcKey,
       //look up the spendee by key
       auto txioPtr = getTxio(spentTxoutKey);
       if (txioPtr == nullptr) {
-         throw std::range_error("");
+         //resolved input from an address that isn't ours, it has no txio
+         continue;
       }
 
       //does this txio have a spender and is it our tx?
