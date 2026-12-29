@@ -271,14 +271,17 @@ const Hash32& BlockHeader::getPrevHash() const
    return prevHash_;
 }
 
+////////
+// no guarantee the next* members are set, this is something done at
+// Blockchain::organize
 const Hash32* BlockHeader::getNextHash() const
 {
    return nextHash_;
 }
 
-const Hash32& BlockHeader::getMerkleRoot() const
+HeaderPtr BlockHeader::getNextHeader() const
 {
-   return merkleRoot_;
+   return nextPtr_;
 }
 
 ////////
@@ -379,6 +382,11 @@ void BlockHeader::setUniqueID(Types::BlockId ID)
 }
 
 ////////
+const Hash32& BlockHeader::getMerkleRoot() const
+{
+   return merkleRoot_;
+}
+
 void BlockHeader::checkMerkleRoot(const BinaryData& merkleRoot)
 {
    if (merkleRoot_ == merkleRoot) {
@@ -446,7 +454,6 @@ std::size_t BlockHeader::Hasher::operator()(const BinaryDataRef& bdr) const
 
 ////////////////////////////////////////////////////////////////////////////////
 // IsEqual
-
 bool BlockHeader::IsEqual::operator()(
    const HeaderPtr& lhs, const HeaderPtr& rhs) const
 {

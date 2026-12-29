@@ -323,6 +323,7 @@ HeaderPtr Blockchain::organizeChain(
    // Also set headersByHeight_;
    bool prevChainStillValid = (newTopBlock == prevTopBlock);
    newTopBlock->nextHash_ = nullptr;
+   newTopBlock->nextPtr_ = nullptr;
    auto thisHeaderPtr = newTopBlock;
    if (headersByHeight_.size() <= newTopBlock->getBlockHeight()) {
       if (headersByHeight_.capacity() <= newTopBlock->getBlockHeight()) {
@@ -345,6 +346,7 @@ HeaderPtr Blockchain::organizeChain(
       }
 
       (*childIter)->nextHash_ = &thisHeaderPtr->getThisHash();
+      (*childIter)->nextPtr_ = thisHeaderPtr;
       thisHeaderPtr = *childIter;
       if (thisHeaderPtr == prevTopBlock) {
          prevChainStillValid = true;
@@ -398,6 +400,16 @@ void Blockchain::traceChainDown(std::shared_ptr<BlockHeader> bhpStart)
       auto iter = headerSet_.find(thisPtr->getPrevHash());
       if (iter != headerSet_.end()) {
          auto hPtr = *iter;
+
+         /***
+         NOTE: We use nextPtr_ to run forward through this newly discovered
+            branch, but at the cost of replacing a possibly already set
+            nextPtr_.
+            We do not which of these 2 branches will be longest until all
+            headers are traced, so this nextPtr_ overwriting could be either
+            correct or wrong.
+            For now we assume this has no consequences.
+         ***/
          hPtr->nextPtr_ = thisPtr;
          thisPtr = hPtr;
       } else {

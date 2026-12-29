@@ -648,10 +648,12 @@ void LMDBBlockDatabase::resetHistoryDatabases()
    if (Config::DBSettings::getDbType() != ARMORY_DB_TYPE::Super) {
       auto dbTxouts = getDbPtr(DB_SELECT::TXOUTS);
       auto dbTxins = getDbPtr(DB_SELECT::TXINS);
+      auto dbHashes = getDbPtr(DB_SELECT::KNOWNHASHES);
       closeDatabases();
 
       dbTxouts->eraseOnDisk();
       dbTxins->eraseOnDisk();
+      dbHashes->eraseOnDisk();
    }
    openDatabases();
 }
