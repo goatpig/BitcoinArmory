@@ -8,6 +8,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 #include <Utils/BtcUtils.h>
 #include <Utils/DBUtils.h>
@@ -30,6 +31,117 @@ using namespace Armory::Wallets::Encryption;
 namespace
 {
    Cryptography::PRNG::Fortuna fortuna;
+
+   /////////////////////////////////////////////////////////////////////////////
+   bool isCutShort(const std::filesystem::path& path)
+   {
+      /*
+      LMDB maps the file and trusts its meta page, reading a page that is past
+      the end of the file kills the process with a SIGBUS.
+
+      The size alone doesn't tell: LMDB doesn't write the pages a transaction
+      added and freed, so a good file can miss a few at its end. When it's
+      short, go over the pages in use and look for one that isn't there.
+
+      This is the layout from mdb.c, page numbers are size_t:
+       - page: number, 2 bytes, flags(2), end of node offsets(2), 2 bytes
+       - meta: magic(4), version(4), address, map size, free db, main db,
+               last page, txn id
+       - db:   page size(4), flags(2), depth(2), 4 counters, root page
+       - node: data size or child page(4), flags(2), key size(2), key, data
+      */
+      constexpr size_t word = sizeof(size_t);
+      constexpr size_t pageHeader = word + 8;
+      constexpr size_t freeDb = pageHeader + 8 + word * 2;
+      constexpr size_t dbSize = 8 + word * 5;
+      constexpr size_t rootPos = 8 + word * 4;
+      constexpr size_t lastPagePos = freeDb + dbSize * 2;
+
+      std::ifstream file(path, std::ios::binary);
+      std::vector<char> page(lastPagePos + word * 2);
+      auto load = [&file, &page](size_t pos)->bool
+      {
+         file.seekg(pos);
+         return (bool)file.read(page.data(), page.size());
+      };
+      auto get = [&page]<typename T>(size_t pos, T val)->T
+      {
+         if (pos + sizeof(T) > page.size()) {
+            throw WalletInterfaceException("invalid page in wallet file");
+         }
+         std::memcpy(&val, page.data() + pos, sizeof(T));
+         return val;
+      };
+
+      //2 meta pages, the one with the highest txn id is in use
+      size_t pageSize = 0, lastPage = 0, txnId = 0;
+      std::vector<size_t> toVisit;
+      for (unsigned i = 0; i < 2; i++) {
+         if (!load(i * pageSize) || get(pageHeader, 0U) != 0xBEEFC0DEU) {
+            //new file or not from LMDB, mdb_env_open deals with these
+            return false;
+         }
+         if (i == 0 || get(lastPagePos + word, txnId) > txnId) {
+            lastPage = get(lastPagePos, lastPage);
+            txnId = get(lastPagePos + word, txnId);
+            toVisit = {
+               get(freeDb + rootPos, size_t{}),
+               get(freeDb + dbSize + rootPos, size_t{})
+            };
+         }
+         pageSize = get(freeDb, 0U);
+      }
+
+      //LMDB pages are 64kB at most
+      if (pageSize < page.size() || pageSize > 0x10000) {
+         return false;
+      }
+      const size_t pageCount = std::filesystem::file_size(path) / pageSize;
+      if (lastPage < pageCount) {
+         return false;
+      }
+
+      page.resize(pageSize);
+      size_t visited = 0;
+      while (!toVisit.empty()) {
+         auto pageId = toVisit.back();
+         toVisit.pop_back();
+         if (pageId == SIZE_MAX) {
+            //empty db
+            continue;
+         }
+         if (pageId >= pageCount || ++visited > pageCount ||
+            !load(pageId * pageSize)) {
+            return true;
+         }
+
+         bool isBranch = get(word + 2, uint16_t{}) & 1;
+         size_t nodesEnd = get(word + 4, uint16_t{});
+         for (size_t i = pageHeader; i < nodesEnd; i += 2) {
+            size_t node = get(i, uint16_t{});
+            size_t value = get(node, uint32_t{});
+            size_t flags = get(node + 4, uint16_t{});
+            size_t data = node + 8 + get(node + 6, uint16_t{});
+
+            if (isBranch) {
+               //the flags are the high bits of the child page, on 64 bits
+               toVisit.emplace_back(
+                  word == 8 ? value | (uint64_t)flags << 32 : value);
+            } else if (flags & 1) {
+               //large value, in its own run of pages
+               size_t first = get(data, size_t{});
+               size_t count = (pageHeader - 1 + value) / pageSize + 1;
+               if (first >= pageCount || count > pageCount - first) {
+                  return true;
+               }
+            } else if (flags & 2) {
+               //named db
+               toVisit.emplace_back(get(data + rootPos, size_t{}));
+            }
+         }
+      }
+      return false;
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -66,6 +178,12 @@ void WalletDBInterface::setupEnv(const ReadOnlyFileParams& params)
    if (dbEnv_ == nullptr) {
       path_ = params.filePath;
       dbCount_ = 2;
+
+      if (isCutShort(path_)) {
+         LOGERR << "this wallet file is cut short, can't load it: "
+            << path_.string();
+         throw WalletInterfaceException("wallet file is cut short");
+      }
 
       //open env for control and meta dbs
       openDbEnv(true);

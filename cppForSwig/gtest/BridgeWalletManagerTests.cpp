@@ -213,6 +213,106 @@ TEST_F(WalletManagerTests, ListStageLoad)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, CutShort)
+{
+   std::vector<std::filesystem::path> paths;
+   for (unsigned i=0; i<3; i++) {
+      Wallets::IO::CreateWalletParams params{
+         homedir_, {1ms, 0, {}}, {1ms, 0, {}}, nullptr, 50
+      };
+      auto wlt = Wallets::AssetWallet_Single::createFromSeed(
+         std::make_unique<Seeds::ClearTextSeed_Armory>(), params);
+      paths.emplace_back(wlt->getDbFilename());
+   }
+   const auto cutPath = paths[0];
+   const auto cutName = cutPath.filename().string();
+   const auto fullSize = std::filesystem::file_size(cutPath);
+   const auto backup = homedir_ / "full.txt";
+   std::filesystem::copy_file(cutPath, backup);
+
+   //cut one of the 3 wallets, the other 2 still load
+   for (size_t size = 0; size < fullSize; size += 4096) {
+      std::filesystem::copy_file(backup, cutPath,
+         std::filesystem::copy_options::overwrite_existing);
+      std::filesystem::resize_file(cutPath, size);
+
+      Bridge::WalletManager mgr{homedir_, nullptr};
+      auto theList = mgr.listWallets();
+      EXPECT_EQ(theList.size(), 2) << size;
+      EXPECT_EQ(theList.count(cutName), 0) << size;
+      EXPECT_THROW(mgr.importFile(cutPath), std::runtime_error) << size;
+   }
+
+   //put the whole file back
+   std::filesystem::copy_file(backup, cutPath,
+      std::filesystem::copy_options::overwrite_existing);
+   Bridge::WalletManager mgr{homedir_, nullptr};
+   EXPECT_EQ(mgr.listWallets().size(), 3);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletManagerTests, ShortButComplete)
+{
+   Wallets::IO::CreateWalletParams params{
+      homedir_, {1ms, 0, {}}, {1ms, 0, {}}, nullptr, 50
+   };
+   auto path = Wallets::AssetWallet_Single::createFromSeed(
+      std::make_unique<Seeds::ClearTextSeed_Armory>(), params)->getDbFilename();
+
+   //LMDB doesn't write the pages that are added and freed in the same
+   //transaction, the file ends up shorter than its page count
+   bool isShort = false;
+   {
+      LMDB::Env env{8};
+      env.open(path, MDB_NOTLS);
+      env.setMapSize(100*1024*1024ULL);
+      LMDB::DB db;
+      db.open(&env, "junk");
+
+      for (unsigned i=0; i<20 && !isShort; i++) {
+         {
+            LMDB::Transaction tx{&env, db.dbi(), LMDB::Mode::ReadWrite};
+            auto val = Cryptography::PRNG::generateRandomStrong(1000);
+            for (unsigned y=0; y<200; y++) {
+               auto key = WRITE_UINT32_BE(y);
+               tx.insert({key.getSize(), key.getPtr()},
+                  {val.getSize(), val.getPtr()});
+            }
+            for (unsigned y=200; y>100; y--) {
+               auto key = WRITE_UINT32_BE(y - 1);
+               tx.erase({key.getSize(), key.getPtr()});
+            }
+         }
+
+         //the last page is in the meta page with the highest txn id
+         std::ifstream file(path, std::ios::binary);
+         size_t last = 0, txnId = 0;
+         uint32_t pageSize = 0;
+         for (unsigned y=0; y<2; y++) {
+            size_t meta[2];
+            const size_t metaPos = y * pageSize + sizeof(size_t) * 13 + 32;
+            file.seekg(metaPos);
+            file.read((char*)meta, sizeof(meta));
+            if (meta[1] >= txnId) {
+               last = meta[0];
+               txnId = meta[1];
+            }
+            file.seekg(sizeof(size_t) * 3 + 16);
+            file.read((char*)&pageSize, sizeof(pageSize));
+         }
+         isShort = std::filesystem::file_size(path) < (last + 1) * pageSize;
+      }
+   }
+#ifndef _WIN32
+   //on Windows, LMDB grows the file before it writes the pages
+   ASSERT_TRUE(isShort);
+#endif
+
+   Bridge::WalletManager mgr{homedir_, nullptr};
+   EXPECT_EQ(mgr.listWallets().size(), 1);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(WalletManagerTests, ListWO)
 {
    std::vector<std::filesystem::path> wltPaths;
