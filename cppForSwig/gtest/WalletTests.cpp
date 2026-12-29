@@ -7342,6 +7342,12 @@ TEST_F(WalletsTest, CompactFile_SwapFolder)
    ASSERT_TRUE(std::filesystem::is_directory(swapFolder));
    EXPECT_TRUE(std::filesystem::is_empty(swapFolder));
 
+#ifndef _WIN32
+   //only its owner can read the file
+   EXPECT_EQ(std::filesystem::status(filename).permissions(),
+      std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+#endif
+
    //reload with the new control passphrase
    auto newPassLbd = [&newPass](const std::set<EncryptionKeyId>&)
    ->Passphrase::Result

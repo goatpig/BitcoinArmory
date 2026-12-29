@@ -5406,6 +5406,25 @@ TEST_F(TypesTests, keys)
    EXPECT_EQ(Types::getBlockIDFromScrAddrKey(scrAddrKey3), blockId2);
 }
 
+////////////////////////////////////////////////////////////////////////////////
+TEST(FileUtilsTests, SyncToDisk)
+{
+   auto folder = std::filesystem::temp_directory_path() / std::format(
+      "sync_{}", Cryptography::PRNG::fortuna.generateRandom(6).toHexStr());
+   ASSERT_TRUE(std::filesystem::create_directory(folder));
+
+   auto path = folder / "file";
+   EXPECT_FALSE(FileUtils::syncToDisk(path));
+   {
+      std::ofstream file(path);
+      file << "content";
+   }
+   EXPECT_TRUE(FileUtils::syncToDisk(path));
+   EXPECT_TRUE(FileUtils::syncToDisk(folder));
+   EXPECT_EQ(FileUtils::getFileSize(path), 7U);
+   std::filesystem::remove_all(folder);
+}
+
 #ifndef _WIN32
 ////////////////////////////////////////////////////////////////////////////////
 TEST(FileUtilsTests, UserHomePath_NoHome)

@@ -15,6 +15,8 @@
 #include "lmdb.h"
 
 #include <unistd.h>
+#include <fcntl.h>
+#include <cerrno>
 #include <sstream>
 #include <cstring>
 #include <algorithm>
@@ -620,7 +622,23 @@ void Env::setMapSize(size_t sz)
 
 void Env::compactCopy(const std::filesystem::path& fname)
 {
+#ifdef _WIN32
    auto rc = mdb_env_copy2(mdbEnv_, fname.string().c_str(), MDB_CP_COMPACT);
+#else
+   //mdb_env_copy2 creates a file that everyone can read, use the same mode as
+   //Env::open instead
+   int rc = MDB_SUCCESS;
+   auto fd = ::open(fname.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+      0600);
+   if (fd == -1) {
+      rc = errno;
+   } else {
+      rc = mdb_env_copyfd2(mdbEnv_, fd, MDB_CP_COMPACT);
+      if (::close(fd) != 0 && rc == MDB_SUCCESS) {
+         rc = errno;
+      }
+   }
+#endif
    if (rc != MDB_SUCCESS) {
       std::string errStr{
          "failed to copy env, returned following error string: " +

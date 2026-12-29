@@ -75,6 +75,10 @@ namespace Armory
       bool isDir(const std::filesystem::path&, int);
       size_t getFileSize(const std::filesystem::path&);
 
+      //returns once the content of a file, or the entries of a folder, are on
+      //the disk. Folders are skipped on Windows
+      bool syncToDisk(const std::filesystem::path&);
+
       //core blk file naming pattern
       std::filesystem::path getBlkFilename(
          const std::filesystem::path&, uint32_t);

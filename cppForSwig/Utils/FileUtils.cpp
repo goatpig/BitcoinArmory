@@ -447,6 +447,42 @@ size_t FileUtils::getFileSize(const std::filesystem::path& path)
    }
 }
 
+////
+bool FileUtils::syncToDisk(const std::filesystem::path& path)
+{
+#ifdef _WIN32
+   if (std::filesystem::is_directory(path)) {
+      return true;
+   }
+   auto fd = _wopen(path.c_str(), _O_RDWR | _O_BINARY);
+   if (fd == -1) {
+      return false;
+   }
+   auto rc = _commit(fd);
+   _close(fd);
+   return rc == 0;
+#else
+   auto fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+   if (fd == -1) {
+      return false;
+   }
+   int rc = -1;
+#ifdef F_FULLFSYNC
+   //on macOS, fsync leaves the data in the cache of the drive
+   do {
+      rc = ::fcntl(fd, F_FULLFSYNC);
+   } while (rc == -1 && errno == EINTR);
+#endif
+   if (rc == -1) {
+      do {
+         rc = ::fsync(fd);
+      } while (rc == -1 && errno == EINTR);
+   }
+   ::close(fd);
+   return rc == 0;
+#endif
+}
+
 ////////////////////
 // Simple method for copying files (works in all OS, probably not efficient)
 // This only used in tests so far

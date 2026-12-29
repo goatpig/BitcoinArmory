@@ -780,6 +780,16 @@ void WalletDBInterface::compactFile()
    //copy
    dbEnv_->compactCopy(copyName);
 
+   //the old file gets wiped, the copy has to be on the disk by then
+   if (!FileUtils::syncToDisk(copyName)) {
+      try {
+         wipeAndDeleteFile(copyName);
+      } catch (const std::exception&) {
+         LOGWARN << "failed to delete the compacted copy";
+      }
+      throw WalletInterfaceException("failed to sync the compacted copy");
+   }
+
    //close current env
    closeEnv();
 
@@ -845,8 +855,18 @@ void WalletDBInterface::compactFile()
    //reset dbEnv to new file
    openEnv();
 
-   //wipe old file
-   wipeAndDeleteFile(swapPath);
+   /*
+   Wipe the old file, once the disk has the new one under the wallet's name.
+   If that can't be told, only remove it: after a power cut, the wallet's name
+   could still lead to it.
+   */
+   auto folder = fullDbPath.parent_path();
+   if (FileUtils::syncToDisk(folder.empty() ? "." : folder)) {
+      wipeAndDeleteFile(swapPath);
+   } else {
+      LOGWARN << "failed to sync the wallet folder, old file isn't wiped";
+      std::filesystem::remove(swapPath);
+   }
 
    //TODO: lock sharing rights on wallet files
 }
