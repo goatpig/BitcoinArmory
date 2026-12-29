@@ -666,6 +666,11 @@ void WalletDBInterface::closeEnv()
 }
 
 ////////
+bool WalletDBInterface::isControlEncrypted() const
+{
+   return decryptedData_->isMasterKeyEncrypted();
+}
+
 SingleLock WalletDBInterface::lockControlContainer(
    const Passphrase::UnlockFunc& passLbd)
 {

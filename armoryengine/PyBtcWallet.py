@@ -773,6 +773,10 @@ class PyBtcWallet(object):
       self.bridgeWalletObj.changePassphrase(isPriv, promptId, callback)
 
    ####
+   def forkWatchingOnly(self):
+      return self.bridgeWalletObj.forkWatchingOnly()
+
+   ####
    def createAddressBook(self):
       return self.bridgeWalletObj.createAddressBook()
 

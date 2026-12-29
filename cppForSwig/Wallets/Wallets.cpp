@@ -1882,6 +1882,13 @@ void AssetWallet_Single::importPublicData(const WalletPublicData& wpd,
                "Address account data missing outer account");
          }
 
+         //accounts for imported keys have no derivation scheme, and the public
+         //data doesn't carry their keys
+         if (outerAccIter->second.derivationData_.empty()) {
+            throw WalletException("[importPublicData] "
+               "imported keys can't be copied");
+         }
+
          //reconstruct derivation scheme object
          auto derData = DBUtils::getDataRefForPacket(
             outerAccIter->second.derivationData_);
@@ -2380,8 +2387,32 @@ std::filesystem::path AssetWallet_Single::forkWatchingOnly(
 
    //check file does not exist
    if (FileUtils::pathExists(newPath, 0)) {
-      throw WalletException("WO wallet filename already exists");
+      throw WalletException(
+         "WO wallet file already exists: " + newPath.string());
    }
+
+   //a commit that fails on a full disk is fatal for the process. The copy is
+   //smaller than the wallet, leave some room for what else is written.
+   std::error_code ec;
+   auto space = std::filesystem::space(newPath.parent_path(), ec);
+   if (!ec && space.available <
+      FileUtils::getFileSize(wpd.path) + 1024 * 1024) {
+      throw WalletException("not enough disk space for the WO wallet");
+   }
+
+   //drop the partial file if any of this throws. This has to be set before the
+   //iface, so that the file is closed by then.
+   struct PartialFile
+   {
+      std::filesystem::path path;
+      ~PartialFile()
+      {
+         std::error_code ec;
+         if (!path.empty()) {
+            std::filesystem::remove(path, ec);
+         }
+      }
+   } partialFile{newPath};
 
    //init wallet db interface
    auto woIface = createIface(IO::CreateFileParams{newPath, woCtrlPassObj});
@@ -2403,6 +2434,7 @@ std::filesystem::path AssetWallet_Single::forkWatchingOnly(
 
    //close dbs
    woIface.reset();
+   partialFile.path.clear();
 
    //return the file name of the wo wallet
    return newPath;
