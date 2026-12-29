@@ -16,6 +16,7 @@ from armoryengine.ArmoryUtils import toUnicode, USE_TESTNET, \
    USE_REGTEST, LOGEXCEPT, LOGINFO, LOGERROR, LOGWARN
 from armoryengine.AddressUtils import binary_to_base58, \
    encodePrivKeyBase58, hash160_to_addrStr
+from armoryengine.ArmoryUtils import makePrivateFile
 from armorycolors import htmlColor, Colors
 
 from ui.WalletFrames import WalletBackupFrame
@@ -624,6 +625,9 @@ class DlgPrintBackup(ArmoryDialog):
       self.printer.setPageSize(QtGui.QPageSize.PageSizeId.Letter)
 
       if QtPrintSupport.QPrintDialog(self.printer).exec_():
+         # "Print to file": Qt keeps the mode of a file that exists
+         if self.printer.outputFileName():
+            makePrivateFile(self.printer.outputFileName())
          painter = QtGui.QPainter(self.printer)
          painter.setRenderHint(QtGui.QPainter.TextAntialiasing)
 
@@ -1253,6 +1257,7 @@ class DlgFragBackup(ArmoryDialog):
       if len(toUnicode(savepath)) == 0:
          return
 
+      makePrivateFile(savepath)
       fout = open(savepath, 'w')
       fout.write('Wallet ID:     %s\n' % wid)
       fout.write('Create Date:   %s\n' % unixTimeToFormatStr(RightNow()))

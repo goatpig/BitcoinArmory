@@ -112,6 +112,12 @@ class CoinControlDlg(ArmoryDialog):
 
    #############################################################################
    def accept(self):
+      # Send takes an empty list for "no coin control" and uses all coins
+      if len(self.getCustomUtxoList()) == 0:
+         QtWidgets.QMessageBox.warning(self, self.tr('Nothing selected'),
+            self.tr('Select at least one output to spend from.'),
+            QtWidgets.QMessageBox.Ok)
+         return
       self.saveGeometrySettings()
       super(CoinControlDlg, self).accept()
 

@@ -29,6 +29,7 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
       BridgePrompt.__init__(self)
       self.wallet = wallet
       self.passphrase = None
+      self.newPassphrase = None
 
       layout = QtWidgets.QGridLayout()
 
@@ -152,13 +153,32 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
       if self.wallet.useEncryption:
          self.passphrase = str(self.edtPasswdOrig.text())
 
+      #what was confirmed, the boxes can change while the bridge works
+      disableCrypt = self.chkDisableCrypt.isChecked()
+      self.newPassphrase = None
+      if not disableCrypt:
+         self.newPassphrase = str(self.edtPasswd1.text())
+
       def callback(packet):
-         if packet.success == False:
+         if self.bridgeSocket.bridgeGone:
+            #the main window says so
+            self.reject()
+            return
+         if packet.success == False and disableCrypt:
+            QtWidgets.QMessageBox.critical(self, self.tr('Still Encrypted'),
+               self.tr('The encryption was not removed, the wallet keeps '
+               'its passphrase.'), QtWidgets.QMessageBox.Ok)
+         elif packet.success == False:
             QtWidgets.QMessageBox.critical(self, self.tr('Invalid Passphrase'),
                self.tr('Previous passphrase is not correct!  Could not unlock wallet.'),
                QtWidgets.QMessageBox.Ok
             )
          else:
+            #all the accounts of a wallet share its passphrase
+            accounts = self.main.wallets.getAccountsForWallet(
+               self.wallet.walletId)
+            for wlt in accounts.values():
+               wlt.syncData()
             QtWidgets.QMessageBox.information(self, self.tr('Success'),
                self.tr('Passphrase was changed successfully!'),
                QtWidgets.QMessageBox.Ok
@@ -166,6 +186,9 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
             self.accept()
       def callbackWrapper(packet):
          TheSignalExecution.executeMethod(callback, packet)
+      #one attempt at a time, and its prompt is gone once it's over
+      self.btnAccept.setEnabled(False)
+      self.bridgeSocket.setPrompt(self.promptId, self)
       self.wallet.changePassphrase(True, self.promptId, callbackWrapper)
 
    def updateProgress(self, verbose: str):
@@ -179,6 +202,8 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
       if payload.which() == 'cleanup':
          self.updateProgress("done")
          TheBDM.unregisterPrompt(self.promptId)
+         #the prompt is free now, not before
+         TheSignalExecution.executeMethod(self.btnAccept.setEnabled, True)
 
       elif payload.which() == 'unlockRequest':
          packet = self.getNewPacket()
@@ -193,13 +218,14 @@ class DlgChangePassphrase(ArmoryDialog, BridgePrompt):
 
       elif payload.which() == 'setPassphrase':
          packet = self.getNewPacket()
-         if self.chkDisableCrypt.isChecked():
+         if self.newPassphrase is None:
             packet.success = False
          else:
             self.updateProgress("encrypting wallet")
             packet.success = True
             setPassReply = packet.init('setPassphrase')
-            setPassReply.passphrase = str(self.edtPasswd1.text())
+            setPassReply.passphrase = self.newPassphrase
+            self.newPassphrase = None
 
             if not self.wallet.useEncryption:
                setPassReply.kdfTargetMs = 2000

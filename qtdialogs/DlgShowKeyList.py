@@ -22,7 +22,7 @@ from qtdialogs.qtdefines import (
 )
 from armoryengine.AddressUtils import encodePrivKeyBase58
 from armoryengine.ArmoryUtils import (
-   RightNow, binary_to_hex, getNameForAddrType, hash160,
+   RightNow, binary_to_hex, getNameForAddrType, hash160, makePrivateFile,
    unixTimeToFormatStr, LOGERROR,
 )
 from armoryengine.Settings import TheSettings
@@ -88,8 +88,12 @@ class DlgShowKeyList(ArmoryDialog):
       self._privKeysLoaded = False
       self._privateExportInProgress = False
       self._omitAccountId = False
-      self._accountDisplayNames = self._buildAccountDisplayNames()
+      self._accounts = {}
+      if self.main is not None:
+         self._accounts = self.main.wallets.getAccountsForWallet(
+            self.wlt.walletId)
       self._exportCancelled = False
+      self._copiedKeys = None
 
       self.strDescrReg = (self.tr(
          'The textbox below shows all keys that are part of this wallet, '
@@ -215,18 +219,24 @@ class DlgShowKeyList(ArmoryDialog):
          self._startPublicExport()
 
    #############################################################################
-   def _buildAccountDisplayNames(self):
-      names = {}
-      if self.main is None:
-         return names
-      for accId, siblingWlt in self.main.wallets.getAccountsForWallet(
-            self.wlt.walletId).items():
-         names[accId] = getattr(siblingWlt, 'accountName', '') or accId
-      return names
+   def _accountLabel(self, accountId):
+      wlt = self._accounts.get(accountId)
+      return wlt.accountName if wlt and wlt.accountName else accountId
 
    #############################################################################
-   def _accountLabel(self, accountId):
-      return self._accountDisplayNames.get(accountId, accountId)
+   def _accountDetails(self, wlt):
+      lines = []
+      if wlt.derivationScheme:
+         lines.append(f'Derivation:    {wlt.derivationScheme}')
+      addrTypes = wlt.getAddressTypes()
+      if addrTypes:
+         typeNames = [getNameForAddrType(t) for t in addrTypes]
+         lines.append(f"Eligible address type: {', '.join(typeNames)}")
+      defaultType = wlt.getDefaultAddressType()
+      if defaultType:
+         lines.append(
+            f'Default address types: {getNameForAddrType(defaultType)}')
+      return lines
 
    #############################################################################
    def _promptExportScope(self):
@@ -393,22 +403,17 @@ class DlgShowKeyList(ArmoryDialog):
       seedType = getattr(self.wlt, 'seedTypeName', '') or ''
       if seedType:
          L.append('Seed type:     ' + seedType)
-      derivation = getattr(self.wlt, 'derivationScheme', '') or ''
-      if derivation:
-         L.append('Derivation:    ' + derivation)
       acctName = getattr(self.wlt, 'accountName', '') or ''
       if acctName and not self._omitAccountId:
          L.append('Account type:  ' + acctName)
       elif self._omitAccountId:
          L.append('Account type:  ' + self.tr('(all accounts)'))
-      addrTypes = self.wlt.getAddressTypes()
-      if addrTypes:
-         typeNames = [getNameForAddrType(t) for t in addrTypes]
-         L.append('Eligible address type:' + ' ' + ', '.join(typeNames))
-      defaultType = self.wlt.getDefaultAddressType()
-      if defaultType:
-         L.append('Default address types: ' + getNameForAddrType(defaultType))
+      if not self._omitAccountId:
+         L += self._accountDetails(self.wlt)
       L.append('')
+
+      # the path of an account is that of its receive chain
+      derivation = self.wlt.derivationScheme
 
       hideUnused = self.chkHideUnused.isChecked()
       lastAccountId = None
@@ -425,6 +430,11 @@ class DlgShowKeyList(ArmoryDialog):
                L.append('')
             L.append('--- Account: ' + self._accountLabel(entryAccountId) +
                ' ---')
+            account = self._accounts.get(entryAccountId)
+            derivation = ''
+            if account is not None:
+               L += self._accountDetails(account)
+               derivation = account.derivationScheme
             lastAccountId = entryAccountId
             lastChainRole = None
 
@@ -434,6 +444,8 @@ class DlgShowKeyList(ArmoryDialog):
                   (self._omitAccountId and entryAccountId):
                L.append('')
             L.append('--- ' + chainRole + ' ---')
+            if chainRole == 'Change' and derivation.endswith('/0'):
+               L.append(f'Derivation:    {derivation[:-1]}1')
             lastChainRole = chainRole
 
          privKey = entry['privKey']
@@ -448,7 +460,9 @@ class DlgShowKeyList(ArmoryDialog):
          if self.chkList['PubKeyHash'].isChecked() and pubKey:
             L.append('   Hash160   : ' + fmtBin(hash160(pubKey)))
          if self.chkList['PrivB58'].isChecked() and privKey:
-            pB58 = encodePrivKeyBase58(privKey)
+            # 33 byte public key: compressed, flagged by a trailing 01
+            comprByte = b'\x01' if len(pubKey) == 33 else b''
+            pB58 = encodePrivKeyBase58(privKey + comprByte)
             pB58Stretch = whitespace.join(
                [pB58[i:i + 6] for i in range(0, len(pB58), 6)])
             L.append('   PrivBase58: ' + pB58Stretch)
@@ -494,6 +508,7 @@ class DlgShowKeyList(ArmoryDialog):
                                  ffilter=[self.tr('Text Files (*.txt)')],
                                  defaultFilename=('keylist_%s_.txt' % wltID))
       if len(fn) > 0:
+         makePrivateFile(fn)
          with open(fn, 'w') as fileobj:
             fileobj.write(str(self.txtBox.toPlainText()))
 
@@ -502,10 +517,17 @@ class DlgShowKeyList(ArmoryDialog):
       clipb = QtWidgets.QApplication.clipboard()
       clipb.clear()
       clipb.setText(str(self.txtBox.toPlainText()))
+      self._copiedKeys = clipb.text() if self.havePriv else None
       self.lblCopied.setText(self.tr('<i>Copied!</i>'))
 
    #############################################################################
    def cleanup(self):
+      # Don't leave private keys behind, unless something else was copied since
+      clipb = QtWidgets.QApplication.clipboard()
+      if self._copiedKeys and clipb.text() == self._copiedKeys:
+         clipb.clear()
+      self._copiedKeys = None
+
       for entry in self._entries:
          if entry.get('privKey'):
             entry['privKey'] = b''

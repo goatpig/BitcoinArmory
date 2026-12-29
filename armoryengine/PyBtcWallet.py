@@ -21,10 +21,13 @@ from armoryengine.BinaryPacker import *
 from armoryengine.BinaryUnpacker import *
 from armoryengine.Timer import Timer, TimeThisFunction
 from armoryengine.Decorators import singleEntrantMethod
-from armoryengine.CppBridge import TheBridge, BridgeWalletWrapper
+from armoryengine.CppBridge import TheBridge, BridgeWalletWrapper, \
+   PyPromFut
 from armoryengine.PyBtcAddress import PyBtcAddress
 from armoryengine.AddressUtils import Balances, addrStr_to_hash160, \
-   scrAddr_to_addrStr, AddressEntryType_Default, binary_to_base58
+   scrAddr_to_addrStr, script_to_scrAddr, AddressEntryType_Default, \
+   binary_to_base58
+from armoryengine.ArmoryUtils import CPP_TXOUT_HAS_ADDRSTR
 from armoryengine.Settings import TheSettings
 
 BLOCKCHAIN_READONLY   = 0
@@ -145,11 +148,19 @@ class PyBtcWallet(object):
    #############################################################################
    ## setup routines
    @staticmethod
-   def loadFromBridge(walletId):
-      wallet = PyBtcWallet(wltId=walletId)
+   def loadFromBridge(walletId, accountId=None):
+      wallet = PyBtcWallet(wltId=walletId, accId=accountId)
       walletProto = wallet.bridgeWalletObj.getData()
       wallet.loadFromProto(walletProto)
       return wallet
+
+   def loadOtherAccounts(self):
+      '''
+      A PyBtcWallet is one account, the wallet it belongs to can have more
+      '''
+      return [PyBtcWallet.loadFromBridge(self.walletId, accId)
+         for accId in self.bridgeWalletObj.getAccountIds()
+         if accId != self.accountId]
 
    def loadFromProto(self, payload):
       self._walletId       = payload.walletId
@@ -191,22 +202,24 @@ class PyBtcWallet(object):
       dataProto = self.bridgeWalletObj.getData()
       self.lastComputedChainIndex = dataProto.lookupCount
       self._highestUsedChainIndex = dataProto.useCount
+      self.useEncryption = dataProto.usesEncryption
+      self.kdfMemoryReq = dataProto.kdfMemReq * (1024**2)
 
+      #go by the list: findPooledAddresses only adds to the map
+      listed = set(self.linearAddr160List)
       for addr in dataProto.addressData:
          addrObj = PyBtcAddress(self)
          addrObj.loadFromProto(addr)
-         self.addAddress(addrObj, updateOnly=True)
+         if addrObj.getPrefixedAddr() not in listed:
+            self.addAddress(addrObj)
 
    def updateBalancesAndCount(self):
       result = self.bridgeWalletObj.getBalanceAndCount()
       self.balance = Balances.fromProto(result)
 
    ####
-   def addAddress(self, addrObj, updateOnly: bool=False):
+   def addAddress(self, addrObj):
       prefixedHash = addrObj.getPrefixedAddr()
-      if prefixedHash in self.addrMap and updateOnly:
-         return
-
       if addrObj.parentWallet == None:
          addrObj.parentWallet = self
       self.addrMap[prefixedHash] = addrObj
@@ -406,6 +419,48 @@ class PyBtcWallet(object):
 
    def hasAddrHash(self, addrHash):
       return addrHash in self.addrMap
+
+   def findPooledAddresses(self, scripts):
+      """
+      The wallet map only has the addresses that were given out from this copy
+      of the wallet. An offline wallet didn't give out the addresses in the
+      transactions it signs, its online copy did. Look for the scripts in the
+      whole address chain and add those we have to the map.
+      """
+      missing = {}
+      for script in scripts:
+         scrType = TheBridge.scriptUtils.getTxOutScriptType(script)
+         if scrType not in CPP_TXOUT_HAS_ADDRSTR:
+            continue
+         scrAddr = script_to_scrAddr(script)
+         if not self.hasAddrHash(scrAddr):
+            missing[scrAddr_to_addrStr(scrAddr)] = scrAddr
+      if not missing:
+         return
+
+      fut = PyPromFut()
+      self.exportPublicKeys(fut.setVal)
+      reply = fut.getVal(nothrow=True)
+      if not reply.success:
+         LOGWARN(f"can't look up the address chain: {reply.error}")
+         return
+
+      for key in reply.wallet.exportKeys:
+         scrAddr = missing.get(key.addressString)
+         if scrAddr is None:
+            continue
+         addrObj = PyBtcAddress(self)
+         addrObj.prefixedHash = scrAddr
+         addrObj.binPublicKey = bytes(key.publicKey)
+         addrObj.chainIndex = key.index
+         addrObj.assetId = bytes(key.assetId)
+         addrObj.addrType = key.addrType
+         addrObj.addressString = key.addressString
+         addrObj.isUsed = key.isUsed
+         addrObj.isChange = key.chainRole == 'Change'
+         addrObj.isInitialized = True
+         self.addrMap[scrAddr] = addrObj
+         self.addrByString[key.addressString] = scrAddr
 
    def getAddrByString(self, addrStr):
       if addrStr not in self.addrByString:

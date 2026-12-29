@@ -1204,8 +1204,9 @@ class TxInDispModel(QtCore.QAbstractTableModel):
          self.dispTable.append([])
          wltID = ''
          scrType = getTxInScriptType(txin)
-         if txinListFromBDM and len(txinListFromBDM[i][0])>0:
+         if txinListFromBDM and len(txinListFromBDM[i][3])>0:
             # We had a BDM to help us get info on each input -- use it
+            # (no parent tx hash means that the parent isn't known)
             scrAddr,val,blk,hsh,idx,script = txinListFromBDM[i]
             dispInfo = self.main.getDisplayStringForScript(script, 60)
             addrStr = dispInfo['String']

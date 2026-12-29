@@ -289,6 +289,10 @@ class SignBroadcastOfflineTxFrame(ArmoryFrame):
       data = extractTxInfo(self.ustxObj, -1)
 
       # Collect the input wallets (hopefully just one of them)
+      inputScripts = [ustxi.txoScript for ustxi in self.ustxObj.ustxInputs]
+      for wltId in self.main.wallets.getWalletIdList():
+         self.main.wallets.get(wltId).findPooledAddresses(inputScripts)
+
       fromWlts = set()
       for ustxi in self.ustxObj.ustxInputs:
          wlt = self.main.wallets.getWltForScrAddr(
@@ -314,6 +318,8 @@ class SignBroadcastOfflineTxFrame(ArmoryFrame):
 
       spendWltID = fromWlts.pop()
       self.wlt = self.main.wallets.get(spendWltID)
+      self.wlt.findPooledAddresses(
+         [output[2] for output in data[FIELDS.OutList]])
 
       myOutSum = 0
       theirOutSum = 0

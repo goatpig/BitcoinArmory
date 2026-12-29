@@ -159,9 +159,16 @@ DONATION       = int(5000000)
 CENT          = int(1000000)
 UNINITIALIZED = None
 UNKNOWN       = -2
-MIN_TX_FEE    = 20000
+MIN_TX_FEE    = 2000 #default flat fee, 10 sat/B for a 200 bytes tx
 MIN_RELAY_TX_FEE = 20000
-MIN_FEE_BYTE = 200
+#fee rates, in sat/B
+MIN_FEE_BYTE = 1 #a lower rate may not be relayed
+DEFAULT_FEE_BYTE = 10 #manual rate, when the node has no estimate
+#Send asks about a fee over one of these
+HIGH_FEE_NODE_RATIO = 10 #times the node's fastest estimate, but
+HIGH_FEE_FLOOR = 50 #not under this rate
+HIGH_FEE_BYTE = 100 #when the node has no estimate
+HIGH_FEE_AMOUNT_RATIO = 0.1 #part of the amount sent
 MT_WAIT_TIMEOUT_SEC = 20
 DEFAULT_FEE_TYPE = "Auto"
 DEFAULT_CHANGE_TYPE = 'P2PKH'
@@ -761,6 +768,24 @@ def LOGEXCEPT(msg, *a):
       traceback.print_stack()
       raise
 
+def makePrivateFile(path):
+   """
+   Creates the file if needed and leaves it readable by its owner only. Call
+   it before writing. Windows has no such modes: its files get their access
+   from the folder.
+   """
+   if OS_WINDOWS or (os.path.exists(path) and not os.path.isfile(path)):
+      return
+
+   fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+   try:
+      os.fchmod(fd, 0o600)
+   except OSError as e:
+      #not our file, or a file system without modes (USB drives)
+      print(f'Cannot restrict access to {path}: {e}')
+   finally:
+      os.close(fd)
+
 def chopLogFile(filename, size):
    if not os.path.exists(filename):
       print('Log file doesn\'t exist [yet]')
@@ -814,6 +839,7 @@ DateFormat = '%Y-%m-%d %H:%M:%S'
 logging.getLogger('').setLevel(logging.DEBUG)
 fileFormatter  = logging.Formatter('%(asctime)s (%(levelname)s) -- %(message)s', \
                                      datefmt=DateFormat)
+makePrivateFile(ARMORY_LOG_FILE)
 fileHandler = logging.FileHandler(ARMORY_LOG_FILE)
 fileHandler.setLevel(DEFAULT_FILE_LOGTHRESH)
 fileHandler.setFormatter(fileFormatter)
@@ -1319,7 +1345,7 @@ def hash160_to_p2pkhash_script(binStr20):
       raise InvalidHashError('Tried to convert non-20-byte str to p2pkh script')
 
    from armoryengine.Script import scriptPushData, getOpCode
-   outScript = ''.join([  getOpCode('OP_DUP'        ), \
+   outScript = b''.join([ getOpCode('OP_DUP'        ), \
                           getOpCode('OP_HASH160'    ), \
                           scriptPushData(binStr20),
                           getOpCode('OP_EQUALVERIFY'), \
@@ -1334,7 +1360,7 @@ def hash160_to_p2sh_script(binStr20):
       raise InvalidHashError('Tried to convert non-20-byte str to p2sh script')
 
    from armoryengine.Script import scriptPushData, getOpCode
-   outScript = ''.join([  getOpCode('OP_HASH160'),
+   outScript = b''.join([ getOpCode('OP_HASH160'),
                           scriptPushData(binStr20),
                           getOpCode('OP_EQUAL')])
    return outScript
