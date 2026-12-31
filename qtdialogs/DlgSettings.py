@@ -156,7 +156,7 @@ class DlgSettings(ArmoryDialog):
       self.chkAskURIAtStartup.setChecked(not askuriDNAA)
 
       def clickRegURI():
-         self.main.setupUriRegistration(justDoIt=True)
+         self.main.uriHandler.setupUriRegistration(justDoIt=True)
          QtWidgets.QMessageBox.information(self, self.tr('Registered'), self.tr(
             'Armory just attempted to register itself to handle "bitcoin:" '
             'links, but this does not work on all operating systems.'),
