@@ -59,6 +59,6 @@ class DlgUriCopyAndPaste(ArmoryDialog):
 
    def clickedOkay(self):
       uriStr = str(self.txtUriString.text())
-      self.uriDict = self.main.parseUriLink(uriStr, click=False)
+      self.uriDict = self.main.uriHandler.parseUriLink(uriStr, click=False)
       if len(self.uriDict.keys()) > 0:
          self.accept()
