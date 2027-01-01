@@ -79,16 +79,15 @@ class DlgSimpleBackup(ArmoryDialog):
 
       # ## Digital
       lblDigital = QRichLabel(self.tr(
-         'Create an unencrypted copy of your wallet file, including imported '
-         'addresses.'))
+         'Create a copy of your wallet file, including imported addresses. '
+         'If your wallet has a passphrase, so does the copy.'))
       btnDigital = QtWidgets.QPushButton(self.tr('Make Digital Backup'))
 
       # ## Other
       btnOther = QtWidgets.QPushButton(self.tr('See Other Backup Options'))
 
       def backupDigital():
-         if self.main.digitalBackupWarning():
-            self.main.makeWalletCopy(self, self.wlt, 'Decrypt', 'decrypt')
+         if self.main.makeWalletCopy(self, self.wlt):
             self.accept()
 
       def backupPaper():
@@ -655,7 +654,7 @@ class DlgPrintBackup(ArmoryDialog):
                'Write it in the red box in upper-right corner '
                u'of each printed page. <br><br>SecurePrint\u200b\u2122 code: '
                f'<font color="{textBlue}" '
-               f'size=5><b>{self.randpass.toBinStr()}</b></font> <br><br> '
+               f'size=5><b>{self.backupData.spPass}</b></font> <br><br> '
                '<b>NOTE: the above code <u>is</u> case-sensitive!</b>'),
                QtWidgets.QMessageBox.Ok)
          if self.chkSecurePrint.isChecked():
