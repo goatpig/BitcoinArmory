@@ -9,9 +9,9 @@
 #include "Utils/BtcUtils.h"
 #include "Utils/Cryptography.h"
 #include "Utils/BitcoinSettings.h"
+#include "Utils/BIP32.h"
 #include "Assets.h"
 #include "ScriptRecipient.h"
-#include "BIP32_Node.h"
 #include "Seeds/Seeds.h"
 
 #define ASSET_VERSION                  0x00000001
@@ -866,7 +866,7 @@ std::shared_ptr<AssetEntry_Single> AssetEntry_BIP32Root::getPublicCopy()
 std::string AssetEntry_BIP32Root::getXPub() const
 {
    auto pubkey = getPubKey();
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromPublicKey(
       depth_, leafID_, parentFingerprint_,
       pubkey->getCompressedKey(), chaincode_);

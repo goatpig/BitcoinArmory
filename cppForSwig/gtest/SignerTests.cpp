@@ -1214,7 +1214,7 @@ TEST_F(SignerTest, SpendTest_MixedInputTypes)
    };
 
    auto rawEntropy = Cryptography::PRNG::generateRandomStrong(32);
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromSeed(rawEntropy);
 
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -4844,7 +4844,7 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH_WOResolution_fromXPub)
 
    //derive public root
    std::vector<unsigned> derPath = { 0x800061a5, 0x80000000 };
-   BIP32_Node seedNode;
+   BIP32::Node seedNode;
    seedNode.initFromSeed(rawEntropy);
    auto seedFingerprint = seedNode.getThisFingerprint();
    for (auto& derId : derPath) {
@@ -8935,7 +8935,7 @@ TEST_F(ExtrasTest, PSBT)
       params);
 
    //create node
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromBase58(b58seed);
    auto masterFingerprint = node.getThisFingerprint();
 
@@ -9590,7 +9590,7 @@ TEST_F(ExtrasTest, PSBT_Bip32PathMustMatchPubkey)
       Seeds::ClearTextSeed_BIP32::fromBase58(b58seed),
       params);
 
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromBase58(b58seed);
    auto masterFingerprint = node.getThisFingerprint();
    node.derivePrivate(0x80000000);
@@ -10140,7 +10140,7 @@ TEST_F(ExtrasTest_Mainnet, Bip32PathDiscovery)
 {
    auto rawEntropy = Cryptography::PRNG::generateRandomStrong(32);
 
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromSeed(rawEntropy);
    auto masterFingerprint = node.getThisFingerprint();
 
@@ -10385,7 +10385,7 @@ protected:
       ExtrasTest::SetUp();
 
       //keys 0' to 3' under m/0'/0' of the BIP174 test vector's seed
-      BIP32_Node node;
+      BIP32::Node node;
       node.initFromBase58(SecureBinaryData::fromString(
          "tprv8ZgxMBicQKsPd9TeAdPADNnSyH9SSUUbTVeFszDE23Ki6TBB5nCefAdHkK8Fm3qMQR6sHwA56zqRmKmxnHk37JkiFzvncDqoKmPWubu7hDF"));
       node.derivePrivate(0x80000000);

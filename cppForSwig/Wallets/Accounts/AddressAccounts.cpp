@@ -9,6 +9,7 @@
 #include <Utils/BinaryData.h>
 #include <Utils/SecureBinaryData.h>
 #include <Utils/Cryptography.h>
+#include <Utils/BIP32.h>
 #include <Signer/ResolverFeed.h>
 #include "AccountTypes.h"
 #include "Assets.h"
@@ -16,7 +17,6 @@
 #include "../EncryptedDB.h"
 #include "../WalletFileInterface.h"
 #include "../DecryptedDataContainer.h"
-#include "../BIP32_Node.h"
 
 using namespace Armory::Assets;
 using namespace Armory::Accounts;
@@ -67,7 +67,7 @@ std::unique_ptr<AddressAccount> AddressAccount::make_new(
       std::shared_ptr<AssetEntry_BIP32Root> rootAsset;
 
       //setup bip32 root object from base58 string
-      BIP32_Node node;
+      BIP32::Node node;
       node.initFromBase58(nodeRoot.b58Root);
 
       auto chaincode = node.moveChaincode();

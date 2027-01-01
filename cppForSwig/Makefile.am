@@ -95,6 +95,7 @@ LIBTREZORCRYPTO_SOURCE_FILES = $(LIBBTC_LIBDIR)/src/trezor-crypto/bip39.c \
 ARMORYUTILS_SOURCE_FILES = Utils/ArmoryConfig.cpp \
 	Utils/BinaryData.cpp \
 	Utils/Types.cpp \
+	Utils/BIP32.cpp \
 	Utils/BIP150_151.cpp \
 	Utils/BIP15x_Handshake.cpp \
 	Utils/BitcoinSettings.cpp \
@@ -113,8 +114,7 @@ ARMORYUTILS_SOURCE_FILES = Utils/ArmoryConfig.cpp \
 	Utils/SecureBinaryData.cpp \
 	Utils/UniversalTimer.cpp
 
-ARMORYWALLETS_SOURCE_FILES = Wallets/BIP32_Node.cpp \
-	capnp/Types.capnp.c++ \
+ARMORYWALLETS_SOURCE_FILES = capnp/Types.capnp.c++ \
 	capnp/Bridge.capnp.c++ \
 	Wallets/Addresses.cpp \
 	Wallets/DecryptedDataContainer.cpp \

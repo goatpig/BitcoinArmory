@@ -6,15 +6,17 @@
 //                                                                            //
 ////////////////////////////////////////////////////////////////////////////////
 
-#include "BIP32_Node.h"
+#include "BIP32.h"
 #include <btc/memory.h>
 #include <Utils/BtcUtils.h>
 #include <Utils/BitcoinSettings.h>
 
 using namespace Armory;
 
+std::mutex BIP32::hdnodeMutex;
+
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::init()
+void BIP32::Node::init()
 {
    if (!privkey_.empty()) {
       privkey_.clear();
@@ -36,10 +38,10 @@ void BIP32_Node::init()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-btc_hdnode BIP32_Node::toNode() const
+btc_hdnode BIP32::Node::toHdnode() const
 {
    //a single named return: the node is built in the caller's variable, so
-   //no copy of the keys is left behind for wipeNode to miss
+   //no copy of the keys is left behind for wipeHdNode to miss
    btc_hdnode node{};
    if (!chaincode_.empty()) {
       memcpy(node.chain_code, chaincode_.getPtr(), BTC_BIP32_CHAINCODE_SIZE);
@@ -57,7 +59,7 @@ btc_hdnode BIP32_Node::toNode() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::wipeNode(btc_hdnode& node)
+void BIP32::wipeHdNode(btc_hdnode& node)
 {
    //not memset: the compiler can drop it on a node about to go out of
    //scope, btc_mem_zero's volatile writes stay
@@ -65,7 +67,7 @@ void BIP32_Node::wipeNode(btc_hdnode& node)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::setupFromNode(btc_hdnode& node)
+void BIP32::Node::setupFromHdNode(btc_hdnode& node)
 {
    init();
    memcpy(chaincode_.getPtr(), node.chain_code, BTC_BIP32_CHAINCODE_SIZE);
@@ -77,11 +79,11 @@ void BIP32_Node::setupFromNode(btc_hdnode& node)
    parentFingerprint_ = node.fingerprint;
 
    //the keys live in this object now, wipe the node
-   wipeNode(node);
+   wipeHdNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-SecureBinaryData BIP32_Node::encodeBase58() const
+SecureBinaryData BIP32::Node::encodeBase58() const
 {
    if (chaincode_.getSize() != BTC_BIP32_CHAINCODE_SIZE) {
       throw std::runtime_error("invalid chaincode for BIP32 ser");
@@ -89,7 +91,7 @@ SecureBinaryData BIP32_Node::encodeBase58() const
 
    size_t result_len = 200;
    SecureBinaryData result(result_len);
-   auto node = toNode();
+   auto node = toHdnode();
 
    if (!isPublic()) {
       btc_hdnode_serialize_private(
@@ -102,10 +104,10 @@ SecureBinaryData BIP32_Node::encodeBase58() const
          Armory::Config::BitcoinSettings::getChainParams(),
          (char*)result.getPtr(), result_len);
    } else {
-      wipeNode(node);
+      wipeHdNode(node);
       throw std::runtime_error("uninitialized BIP32 object, cannot encode");
    }
-   wipeNode(node);
+   wipeHdNode(node);
 
    auto finalLen = strnlen(result.getCharPtr(), result_len);
    if (finalLen == 0 || finalLen == result_len) {
@@ -116,32 +118,33 @@ SecureBinaryData BIP32_Node::encodeBase58() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::decodeBase58(const char* str)
+void BIP32::Node::decodeBase58(const char* str)
 {
    btc_hdnode node;
 
    //b58 decode
    if (!btc_hdnode_deserialize(
       str, Armory::Config::BitcoinSettings::getChainParams(), &node)) {
-      wipeNode(node);
+      wipeHdNode(node);
       throw std::runtime_error("invalid bip32 serialized string");
    }
-   setupFromNode(node);
+   setupFromHdNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::initFromSeed(const SecureBinaryData& seed)
+void BIP32::Node::initFromSeed(const SecureBinaryData& seed)
 {
    btc_hdnode node;
+   auto lock = std::unique_lock<std::mutex>(hdnodeMutex);
    if (!btc_hdnode_from_seed(seed.getPtr(), seed.getSize(), &node)) {
-      wipeNode(node);
+      wipeHdNode(node);
       throw std::runtime_error("failed to setup seed");
    }
-   setupFromNode(node);
+   setupFromHdNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::initFromBase58(BinaryDataRef b58)
+void BIP32::Node::initFromBase58(BinaryDataRef b58)
 {
    //sbd doesnt 0 terminate strings as it is not specialized for char strings,
    //have to set it manually since libbtc b58 code derives string length from
@@ -153,7 +156,7 @@ void BIP32_Node::initFromBase58(BinaryDataRef b58)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-btc_hdnode BIP32_Node::getHDNodeFromPrivateKey(
+btc_hdnode BIP32::getHDNodeFromPrivateKey(
    uint8_t depth, unsigned leaf_id, unsigned fingerPrint,
    const SecureBinaryData& privKey, const SecureBinaryData& chaincode)
 {
@@ -177,18 +180,18 @@ btc_hdnode BIP32_Node::getHDNodeFromPrivateKey(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::initFromPrivateKey(
+void BIP32::Node::initFromPrivateKey(
    uint8_t depth, unsigned leaf_id, unsigned fingerPrint,
    const SecureBinaryData& privKey, const SecureBinaryData& chaincode)
 {
    auto node = getHDNodeFromPrivateKey(
       depth, leaf_id, fingerPrint,
       privKey, chaincode);
-   setupFromNode(node);
+   setupFromHdNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::initFromPublicKey(
+void BIP32::Node::initFromPublicKey(
    uint8_t depth, unsigned leaf_id, unsigned fingerPrint,
    const SecureBinaryData& pubKey, const SecureBinaryData& chaincode)
 {
@@ -209,73 +212,75 @@ void BIP32_Node::initFromPublicKey(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-SecureBinaryData BIP32_Node::getBase58() const
+SecureBinaryData BIP32::Node::getBase58() const
 {
    return encodeBase58();
 }
 
 ////
-uint8_t BIP32_Node::getDepth() const
+uint8_t BIP32::Node::getDepth() const
 {
    return depth_;
 }
 
 ////
-uint32_t BIP32_Node::getParentFingerprint() const
+uint32_t BIP32::Node::getParentFingerprint() const
 {
    return parentFingerprint_;
 }
 
 ////
-unsigned BIP32_Node::getLeafID() const
+unsigned BIP32::Node::getLeafID() const
 {
    return child_num_;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-const SecureBinaryData& BIP32_Node::getChaincode() const
+const SecureBinaryData& BIP32::Node::getChaincode() const
 {
    return chaincode_;
 }
 
 ////
-const SecureBinaryData& BIP32_Node::getPrivateKey() const
+const SecureBinaryData& BIP32::Node::getPrivateKey() const
 {
    return privkey_;
 }
 
 ////
-const SecureBinaryData& BIP32_Node::getPublicKey() const
+const SecureBinaryData& BIP32::Node::getPublicKey() const
 {
    return pubkey_;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::derivePrivate(unsigned id)
+void BIP32::Node::derivePrivate(unsigned id)
 {
-   auto node = toNode();
+   auto node = toHdnode();
+   auto lock = std::unique_lock<std::mutex>(hdnodeMutex);
    if (!btc_hdnode_private_ckd(&node, id)) {
-      wipeNode(node);
+      wipeHdNode(node);
       throw std::runtime_error("failed to derive bip32 private key");
    }
-   setupFromNode(node);
+   setupFromHdNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void BIP32_Node::derivePublic(unsigned id)
+void BIP32::Node::derivePublic(unsigned id)
 {
-   auto node = toNode();
+   auto node = toHdnode();
+   auto lock = std::unique_lock<std::mutex>(hdnodeMutex);
    if (!btc_hdnode_public_ckd(&node, id)) {
-      wipeNode(node);
+      wipeHdNode(node);
       throw std::runtime_error("failed to derive bip32 public key");
    }
-   setupFromNode(node);
+   setupFromHdNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-BIP32_Node BIP32_Node::getPublicCopy() const
+BIP32::Node BIP32::Node::getPublicCopy() const
 {
-   BIP32_Node copy;
+   BIP32::Node copy;
    copy.initFromPublicKey(
       getDepth(), getLeafID(), getParentFingerprint(),
       getPublicKey(), getChaincode());
@@ -283,7 +288,7 @@ BIP32_Node BIP32_Node::getPublicCopy() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-bool BIP32_Node::isPublic() const
+bool BIP32::Node::isPublic() const
 {
    if (privkey_.empty() || privkey_ == BtcUtils::EmptyHash) {
       return true;
@@ -292,7 +297,7 @@ bool BIP32_Node::isPublic() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-uint32_t BIP32_Node::getThisFingerprint() const
+uint32_t BIP32::Node::getThisFingerprint() const
 {
    if (pubkey_.empty()) {
       throw std::runtime_error("missing public key");
@@ -303,19 +308,19 @@ uint32_t BIP32_Node::getThisFingerprint() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-SecureBinaryData&& BIP32_Node::moveChaincode()
+SecureBinaryData&& BIP32::Node::moveChaincode()
 {
    return std::move(chaincode_);
 }
 
 ////
-SecureBinaryData&& BIP32_Node::movePrivateKey()
+SecureBinaryData&& BIP32::Node::movePrivateKey()
 {
    return std::move(privkey_);
 }
 
 ////
-SecureBinaryData&& BIP32_Node::movePublicKey()
+SecureBinaryData&& BIP32::Node::movePublicKey()
 {
    return std::move(pubkey_);
 }

@@ -19,11 +19,11 @@
 
 #include "Utils/ReentrantLock.h"
 #include "Utils/BinaryData.h"
+#include "Utils/BIP32.h"
 #include "WalletIdTypes.h"
 #include "Progress.h"
 
 #include "DecryptedDataContainer.h"
-#include "BIP32_Node.h"
 #include "ResolverFeed.h"
 #include "WalletHeader.h"
 #include "Addresses.h"

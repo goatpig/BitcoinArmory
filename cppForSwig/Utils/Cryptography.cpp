@@ -20,9 +20,9 @@
 #include <btc/hash.h>
 #include <btc/ripemd160.h>
 #include <btc/ctaes.h>
-#include <btc/hmac.h>
 #include <btc/random.h>
 #include <btc/aes256_cbc.h>
+#include <hkdf.h>
 
 std::once_flag contexFlag;
 
@@ -750,7 +750,7 @@ void Hash::getSha256(BinaryDataRef bdr, uint8_t* digest)
 
 void Hash::getHMAC256(BinaryDataRef data, BinaryDataRef msg, uint8_t* digest)
 {
-   hmac_sha256(
+   hmac_sha256_mt(
       data.getPtr(), data.getSize(),
       msg.getPtr(), msg.getSize(),
       digest);
@@ -763,7 +763,7 @@ void Hash::getSha512(BinaryDataRef bdr, uint8_t* digest)
 
 void Hash::getHMAC512(BinaryDataRef data, BinaryDataRef msg, uint8_t* digest)
 {
-   hmac_sha512(
+   hmac_sha512_mt(
       data.getPtr(), data.getSize(),
       msg.getPtr(), msg.getSize(),
       digest);

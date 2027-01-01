@@ -33,7 +33,7 @@ uint32_t BIP32_PublicDerivedRoot::getSeedFingerprint() const
 uint32_t BIP32_PublicDerivedRoot::getThisFingerprint() const
 {
    if (thisFingerprint_ == UINT32_MAX) {
-      BIP32_Node node;
+      BIP32::Node node;
       BinaryDataRef xpubRef;
       xpubRef.setRef(xpub_);
       node.initFromBase58(xpubRef);

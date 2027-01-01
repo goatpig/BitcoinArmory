@@ -1007,12 +1007,12 @@ TEST_F(DerivationTests, BIP32_Tests)
             "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi");
 
          //ser
-         BIP32_Node serObj;
+         BIP32::Node serObj;
          serObj.initFromSeed(seed_);
          EXPECT_EQ(serObj.getBase58(), ext_prv);
    
          //deser
-         BIP32_Node deserObj;
+         BIP32::Node deserObj;
          deserObj.initFromBase58(ext_prv);
          EXPECT_EQ(deserObj.getDepth(), 0);
          EXPECT_EQ(deserObj.getLeafID(), 0ULL);
@@ -1029,7 +1029,7 @@ TEST_F(DerivationTests, BIP32_Tests)
             "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8");
 
          //deser
-         BIP32_Node deserObj;
+         BIP32::Node deserObj;
          deserObj.initFromBase58(ext_pub);
          EXPECT_EQ(deserObj.getDepth(), 0);
          EXPECT_EQ(deserObj.getLeafID(), 0ULL);
@@ -1041,7 +1041,7 @@ TEST_F(DerivationTests, BIP32_Tests)
    
    //m/0'
    {
-      BIP32_Node serObj;
+      BIP32::Node serObj;
       serObj.initFromSeed(seed_);
       serObj.derivePrivate(0x80000000);
 
@@ -1054,7 +1054,7 @@ TEST_F(DerivationTests, BIP32_Tests)
          EXPECT_EQ(serObj.getBase58(), ext_prv);
 
          //deser
-         BIP32_Node deserObj;
+         BIP32::Node deserObj;
          deserObj.initFromBase58(ext_prv);
          EXPECT_EQ(deserObj.getDepth(), 1);
          EXPECT_EQ(deserObj.getLeafID(), 0x80000000);
@@ -1068,11 +1068,11 @@ TEST_F(DerivationTests, BIP32_Tests)
          auto ext_pub = SecureBinaryData::fromString(
             "xpub68Gmy5EdvgibQVfPdqkBBCHxA5htiqg55crXYuXoQRKfDBFA1WEjWgP6LHhwBZeNK1VTsfTFUHCdrfp1bgwQ9xv5ski8PX9rL2dZXvgGDnw");
 
-         BIP32_Node publicCopy = serObj.getPublicCopy();
+         BIP32::Node publicCopy = serObj.getPublicCopy();
          EXPECT_EQ(publicCopy.getBase58(), ext_pub);
 
          //deser
-         BIP32_Node deserObj;
+         BIP32::Node deserObj;
          deserObj.initFromBase58(ext_pub);
          EXPECT_EQ(deserObj.getDepth(), 1);
          EXPECT_EQ(deserObj.getLeafID(), 0x80000000);
@@ -1081,6 +1081,55 @@ TEST_F(DerivationTests, BIP32_Tests)
          EXPECT_EQ(deserObj.getPublicKey(), publicCopy.getPublicKey());
       }
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(DerivationTests, BIP32_SeveralThreads)
+{
+   //derive from the seed, hardened and soft, private and public
+   auto derive = [this](unsigned id)->SecureBinaryData
+   {
+      BIP32::Node node;
+      node.initFromSeed(seed_);
+      node.derivePrivate(0x80000000 + id);
+      auto pubNode = node.getPublicCopy();
+      node.derivePrivate(id);
+      pubNode.derivePublic(id);
+      if (pubNode.getPublicKey() != node.getPublicKey()) {
+         return {};
+      }
+      return node.getBase58();
+   };
+
+   const unsigned count = 200;
+   std::vector<SecureBinaryData> expected;
+   for (unsigned i=0; i<count; i++) {
+      expected.emplace_back(derive(i));
+      ASSERT_FALSE(expected.back().empty());
+   }
+
+   std::atomic<unsigned> bad{0};
+   auto run = [&]()
+   {
+      for (unsigned i=0; i<count * 10; i++) {
+         try {
+            if (derive(i % count) != expected[i % count]) {
+               ++bad;
+            }
+         } catch (const std::exception&) {
+            ++bad;
+         }
+      }
+   };
+
+   std::vector<std::thread> threads;
+   for (unsigned i=0; i<4; i++) {
+      threads.emplace_back(run);
+   }
+   for (auto& thr : threads) {
+      thr.join();
+   }
+   EXPECT_EQ(bad, 0U);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1285,7 +1334,7 @@ TEST_F(DerivationTests, DerivationTree_FromSeed)
    };
 
    auto seed = Cryptography::PRNG::generateRandomStrong(32);
-   BIP32_Node rootNode;
+   BIP32::Node rootNode;
    rootNode.initFromSeed(seed);
 
    Accounts::DerivationTree tree(rootNode.getThisFingerprint());
@@ -1401,7 +1450,7 @@ TEST_F(DerivationTests, DerivationTree_FromRoots)
    };
 
    auto seed = Cryptography::PRNG::generateRandomStrong(32);
-   BIP32_Node rootNode;
+   BIP32::Node rootNode;
    rootNode.initFromSeed(seed);
 
    Accounts::DerivationTree tree(rootNode.getThisFingerprint());
@@ -1530,7 +1579,7 @@ TEST_F(DerivationTests, DerivationTree_FromPublicRoots)
    };
 
    auto seed = Cryptography::PRNG::generateRandomStrong(32);
-   BIP32_Node rootNode;
+   BIP32::Node rootNode;
    rootNode.initFromSeed(seed);
 
    Accounts::DerivationTree tree(rootNode.getThisFingerprint());
@@ -1715,7 +1764,7 @@ TEST_F(DerivationTests, DerivationTree_FromWalletRoot)
    };
 
    auto seed = Cryptography::PRNG::generateRandomStrong(32);
-   BIP32_Node rootNode;
+   BIP32::Node rootNode;
    rootNode.initFromSeed(seed);
 
    std::shared_ptr<Assets::AssetEntry_BIP32Root> rootPtr;
@@ -2657,6 +2706,73 @@ TEST_F(WalletInterfaceTest, WalletIfaceTransaction_Concurrency_Test)
    //final check
    IO::WalletIfaceTransaction tx{nullptr, dbIface.get(), false};
    EXPECT_EQ(checkDbValues(&tx, finalMap2), 0U);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(WalletInterfaceTest, WriteWhileAnotherLoads)
+{
+   //2 wallet files, one is written to while the other is loaded
+   auto rawRoot = Cryptography::PRNG::generateRandomStrong(32);
+   auto controlSalt = Cryptography::PRNG::generateRandomStrong(32);
+   std::string dbName{"test"};
+
+   auto open = [&](LMDB::Env& dbEnv)->std::unique_ptr<IO::DBInterface>
+   {
+      auto dbIface = std::make_unique<IO::DBInterface>(
+         &dbEnv, dbName, controlSalt, ENCRYPTION_TOPLAYER_VERSION);
+      dbIface->loadAllEntries(rawRoot);
+      return dbIface;
+   };
+   auto write = [](IO::DBInterface* dbIface, unsigned count)
+   {
+      auto val = Cryptography::PRNG::generateRandomStrong(2000);
+      for (unsigned i=0; i<count; i++) {
+         IO::WalletIfaceTransaction tx{nullptr, dbIface, true};
+         for (unsigned y=0; y<20; y++) {
+            tx.insert(WRITE_UINT32_BE(i * 20 + y), val.getRef().copy());
+         }
+      }
+   };
+
+   LMDB::Env written{3}, loaded{3};
+   written.open(dbPath_, MDB_NOSYNC);
+   written.setMapSize(100*1024*1024ULL);
+   loaded.open(homedir_ / "other.wallet", MDB_NOSYNC);
+   loaded.setMapSize(100*1024*1024ULL);
+   {
+      auto dbIface = open(loaded);
+      write(dbIface.get(), 10);
+   }
+
+   std::atomic<bool> done{false};
+   unsigned failedLoads = 0;
+   std::thread loadThr([&]()
+   {
+      while (!done) {
+         try {
+            auto dbIface = open(loaded);
+            if (dbIface->getEntryCount() != 200) {
+               ++failedLoads;
+            }
+         } catch (const std::exception&) {
+            ++failedLoads;
+         }
+      }
+   });
+   {
+      auto dbIface = open(written);
+      write(dbIface.get(), 200);
+   }
+   done = true;
+   loadThr.join();
+   EXPECT_EQ(failedLoads, 0U);
+
+   //what was written has to be readable
+   try {
+      EXPECT_EQ(open(written)->getEntryCount(), 4000U);
+   } catch (const std::exception& e) {
+      ADD_FAILURE() << "can't load the written file: " << e.what();
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -4638,7 +4754,7 @@ TEST_F(WalletsTest, IDs)
          std::move(seed), params);
 
       //wallet id
-      BIP32_Node node;
+      BIP32::Node node;
       node.initFromSeed(rawEntropy);
 
       auto idBip32 = generateWalletId(node.getPublicKey(), node.getChaincode(),
@@ -4780,7 +4896,7 @@ TEST_F(WalletsTest, ID_fromSeeds)
 
    //xpriv
    {
-      BIP32_Node node;
+      BIP32::Node node;
       node.initFromSeed(rawSBD.getRef());
       auto xpriv = node.getBase58();
 
@@ -5211,7 +5327,7 @@ TEST_F(WalletsTest, LockAndExtend_BIP32)
    };
 
    //derive private chain from root
-   BIP32_Node seedNode;
+   BIP32::Node seedNode;
    seedNode.initFromSeed(rawEntropy);
    seedNode.derivePrivate(0x8000002C);
    seedNode.derivePrivate(0x80000000);
@@ -5862,7 +5978,7 @@ TEST_F(WalletsTest, WrongPassphrase_BIP32)
       auto& privkey = assetWlt->getDecryptedValue(asset_single->getPrivKey());
 
       //make sure decrypted privkey is valid
-      BIP32_Node node;
+      BIP32::Node node;
       node.initFromSeed(rawEntropy);
       node.derivePrivate(0x8000002C);
       node.derivePrivate(0x80000000);
@@ -5925,7 +6041,7 @@ TEST_F(WalletsTest, WrongPassphrase_BIP32)
       auto& privkey = assetWlt->getDecryptedValue(asset_single->getPrivKey());
 
       //make sure decrypted privkey is valid
-      BIP32_Node node;
+      BIP32::Node node;
       node.initFromSeed(rawEntropy);
       for (auto& der : derPath2) {
          node.derivePrivate(der);
@@ -7670,7 +7786,7 @@ TEST_F(WalletsTest, BIP32_Chain)
 {
    //BIP32 test 1 seed
    SecureBinaryData wltSeed = READHEX("000102030405060708090a0b0c0d0e0f");
-   BIP32_Node seedNode;
+   BIP32::Node seedNode;
    seedNode.initFromSeed(wltSeed);
 
    //0'/1/2'/2
@@ -7718,7 +7834,7 @@ TEST_F(WalletsTest, BIP32_Chain)
    auto& decryptedKey =
       assetWlt->getDecryptedValue(assetSingle->getPrivKey());
 
-   BIP32_Node privNode;
+   BIP32::Node privNode;
    auto priv_b58 =
       SecureBinaryData::fromString("xprvA2JDeKCSNNZky6uBCviVfJSKyQ1mDYahRjijr5idH2WwLsEd4Hsb2Tyh8RfQMuPh7f7RtyzTtdrbdqqsunu5Mm3wDvUAKRHSC34sJ7in334");
    privNode.initFromBase58(priv_b58);
@@ -7733,7 +7849,7 @@ TEST_F(WalletsTest, BIP32_Public_Chain)
 
    //BIP32 test 1 seed
    SecureBinaryData wltSeed = READHEX("000102030405060708090a0b0c0d0e0f");
-   BIP32_Node seedNode;
+   BIP32::Node seedNode;
    seedNode.initFromSeed(wltSeed);
    auto seedFingerprint = seedNode.getThisFingerprint();
    for (auto& derId : derivationPath) {
@@ -7768,7 +7884,7 @@ TEST_F(WalletsTest, BIP32_Public_Chain)
       outerAcc->getRoot());
    ASSERT_NE(assetSingle, nullptr);
 
-   BIP32_Node pubNode;
+   BIP32::Node pubNode;
    auto pub_b58 = SecureBinaryData::fromString(
       "xpub6FHa3pjLCk84BayeJxFW2SP4XRrFd1JYnxeLeU8EqN3vDfZmbqBqaGJAyiLjTAwm6ZLRQUMv1ZACTj37sR62cfN7fe5JnJ7dh8zL4fiyLHV");
    pubNode.initFromBase58(pub_b58);
@@ -7806,7 +7922,7 @@ TEST_F(WalletsTest, BIP32_ArmoryDefault)
    auto accRootPtr = std::dynamic_pointer_cast<Assets::AssetEntry_BIP32Root>(
       outerAcc->getRoot());
 
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromSeed(rawEntropy);
    for (auto id : derivationPath) {
       node.derivePrivate(id);
@@ -7877,7 +7993,7 @@ TEST_F(WalletsTest, BIP32_Chain_AddAccount)
    }
 
    //derive bip32 node
-   BIP32_Node seedNode;
+   BIP32::Node seedNode;
    seedNode.initFromSeed(rawEntropy);
    for (auto& derId : derivationPath1) {
       seedNode.derivePrivate(derId);
@@ -7942,7 +8058,7 @@ TEST_F(WalletsTest, BIP32_Chain_AddAccount)
       accountID2 = assetWlt->createBIP32Account(accountTypePtr);
    }
 
-   BIP32_Node seedNode2;
+   BIP32::Node seedNode2;
    seedNode2.initFromSeed(rawEntropy);
    for (auto& derId : derivationPath2) {
       seedNode2.derivePrivate(derId);
@@ -8186,7 +8302,7 @@ TEST_F(WalletsTest, BIP32_WatchingOnly_FromXPub)
       std::move(seed), params);
 
    //get xpub for main account
-   BIP32_Node seedNode;
+   BIP32::Node seedNode;
    seedNode.initFromSeed(rawEntropy);
    auto seedFingerprint = seedNode.getThisFingerprint();
    for (auto& derId : derPath) {
@@ -8392,7 +8508,7 @@ TEST_F(WalletsTest, LegacyUncompressedAddressTypes)
       AddressEntryType(AddressEntryType::P2PK | AddressEntryType::P2SH));
 
    //derive the keys locally and reproduce the addresses
-   BIP32_Node bip32Node;
+   BIP32::Node bip32Node;
    bip32Node.initFromSeed(rawEntropy);
    for (auto& der : derPath) {
       bip32Node.derivePrivate(der);
@@ -8530,7 +8646,7 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
 
       //derive from seed
       {
-         BIP32_Node seedNode;
+         BIP32::Node seedNode;
          seedNode.initFromSeed(rawEntropy);
          for (auto& derId : derivationPath1) {
             seedNode.derivePrivate(derId);
@@ -8547,7 +8663,7 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
       }
 
       {
-         BIP32_Node seedNode;
+         BIP32::Node seedNode;
          seedNode.initFromSeed(rawEntropy);
          for (auto& derId : derivationPath2) {
             seedNode.derivePrivate(derId);
@@ -8586,7 +8702,7 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
 
       //derive from seed
       {
-         BIP32_Node seedNode;
+         BIP32::Node seedNode;
          seedNode.initFromSeed(rawEntropy);
          for (auto& derId : derivationPath1) {
             seedNode.derivePrivate(derId);
@@ -8602,7 +8718,7 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
       }
 
       {
-         BIP32_Node seedNode;
+         BIP32::Node seedNode;
          seedNode.initFromSeed(rawEntropy);
          for (auto& derId : derivationPath2) {
             seedNode.derivePrivate(derId);
@@ -8647,7 +8763,7 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
 
       //derive from seed
       {
-         BIP32_Node seedNode;
+         BIP32::Node seedNode;
          seedNode.initFromSeed(rawEntropy);
          for (auto& derId : derivationPath1) {
             seedNode.derivePrivate(derId);
@@ -8663,7 +8779,7 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
       }
 
       {
-         BIP32_Node seedNode;
+         BIP32::Node seedNode;
          seedNode.initFromSeed(rawEntropy);
          for (auto& derId : derivationPath2) {
             seedNode.derivePrivate(derId);
@@ -8968,7 +9084,7 @@ TEST_F(WalletsTest, AssetPathResolution)
       0x80050000
    };
 
-   BIP32_Node node;
+   BIP32::Node node;
    node.initFromSeed(rawEntropy);
    auto seedFingerprint = node.getThisFingerprint();
 
@@ -12377,6 +12493,51 @@ TEST_F(BackupTests, BIP39_EntropyLength)
             std::move(seedPtr)), std::runtime_error) << len;
       }
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BackupTests, BIP39_SeveralThreads)
+{
+   using namespace Seeds;
+   auto run = [](const SecureBinaryData& entropy)->std::string
+   {
+      auto dict = ClearTextSeed_BIP39::Dictionnary::English_Trezor;
+      auto seed = std::make_unique<ClearTextSeed_BIP39>(entropy, dict);
+      std::string result{seed->getRootNode()->getBase58().toHexStr()};
+
+      auto backup = Helpers::getBIP39BackupString(std::move(seed));
+      auto bip39 = dynamic_cast<Backup_BIP39*>(backup.get());
+      result += bip39->getMnemonicString();
+      return result;
+   };
+
+   std::vector<SecureBinaryData> entropies;
+   std::vector<std::string> expected;
+   for (unsigned i=0; i<4; i++) {
+      entropies.emplace_back(Cryptography::PRNG::generateRandomStrong(32));
+      expected.emplace_back(run(entropies.back()));
+   }
+
+   std::atomic<unsigned> bad{0};
+   std::vector<std::thread> threads;
+   for (unsigned i=0; i<4; i++) {
+      threads.emplace_back([&, i]()
+      {
+         for (unsigned y=0; y<50; y++) {
+            try {
+               if (run(entropies[i]) != expected[i]) {
+                  ++bad;
+               }
+            } catch (const std::exception&) {
+               ++bad;
+            }
+         }
+      });
+   }
+   for (auto& thr : threads) {
+      thr.join();
+   }
+   EXPECT_EQ(bad, 0U);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
