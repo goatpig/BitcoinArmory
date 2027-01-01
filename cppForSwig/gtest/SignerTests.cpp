@@ -9773,6 +9773,54 @@ TEST_F(ExtrasTest, BitcoinMessage)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest, BitcoinMessage_WalletAddresses)
+{
+   //sign with the resolver of a wallet, for each of its address types
+   Wallets::IO::CreateWalletParams params{
+      homedir_,
+      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{1ms, 0, {}},
+      nullptr, 5
+   };
+   std::unique_ptr<Seeds::ClearTextSeed> seed(
+      new Seeds::ClearTextSeed_Armory());
+   auto wlt = Wallets::AssetWallet_Single::createFromSeed(
+      std::move(seed), params);
+   auto feed = std::make_shared<Signing::ResolverFeed_AssetWalletSingle>(wlt);
+   auto msg = BinaryData::fromString(std::string{"abcd"});
+
+   const auto addrTypes = wlt->getAccountForID(
+      wlt->getMainAccountID())->getAddressTypeSet();
+   EXPECT_GE(addrTypes.size(), 3ULL);
+   for (const auto& addrType : addrTypes) {
+      SCOPED_TRACE(uint32_t(addrType));
+      auto scrAddr = wlt->getNewAddress(addrType)->getPrefixedHash();
+
+      auto lock = wlt->lockDecryptedContainer(nullptr);
+      auto sig = Signing::signMessage(msg, scrAddr, feed);
+      EXPECT_EQ(sig.getSize(), 65ULL);
+      EXPECT_TRUE(Signing::verifyMessageSignature(msg, scrAddr, sig));
+
+      //other message, other address
+      EXPECT_FALSE(Signing::verifyMessageSignature(
+         BinaryData::fromString(std::string{"abce"}), scrAddr, sig));
+      EXPECT_FALSE(Signing::verifyMessageSignature(
+         msg, wlt->getNewAddress(addrType)->getPrefixedHash(), sig));
+
+      //bad sizes and headers
+      EXPECT_FALSE(Signing::verifyMessageSignature(msg, scrAddr, {}));
+      EXPECT_FALSE(Signing::verifyMessageSignature(
+         msg, scrAddr, sig.getSliceCopy(0, 64)));
+      auto longSig = sig;
+      longSig.append(0);
+      EXPECT_FALSE(Signing::verifyMessageSignature(msg, scrAddr, longSig));
+      auto badHeader = sig;
+      *badHeader.getPtr() += 8;
+      EXPECT_FALSE(Signing::verifyMessageSignature(msg, scrAddr, badHeader));
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest, LegacySigner_SkippedSpenderKeepsInputIndex)
 {
    auto sig = READHEX("3006020101020101");
@@ -10134,6 +10182,44 @@ protected:
    std::string wallet1id;
    std::string wallet2id;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(ExtrasTest_Mainnet, BitcoinMessage_Armory092)
+{
+   //announcement signed by Armory 0.92.3 with an uncompressed key,
+   //same data as in pytest/testJasvet.py
+   auto msg = READHEX(
+      "6368616e67656c6f672020202068747470733a2f2f73332e616d617a6f6e6177"
+      "732e636f6d2f626974636f696e61726d6f72792d6d656469612f6368616e6765"
+      "6c6f672e74787420202020202020202020202032313636396331376236323035"
+      "3033633035353830303533353935646265646461316139633231343662336664"
+      "613839313232653234343434613435646336620d0a626f6f7473747261702020"
+      "202068747470733a2f2f73332e616d617a6f6e6177732e636f6d2f626974636f"
+      "696e61726d6f72792d6d656469612f626f6f7473747261702e6461742e746f72"
+      "72656e7420202020623632633038393332363638636531363264353132323631"
+      "3335393430373234653930663463373137303461633933366637346363313533"
+      "62333463633235310d0a646f776e6c6f6164732020202068747470733a2f2f73"
+      "332e616d617a6f6e6177732e636f6d2f626974636f696e61726d6f72792d6d65"
+      "6469612f646c6c696e6b732e7478742020202020202020202020202020366335"
+      "3065386338643862663938303063663533326434623230626634396461376331"
+      "33343336313839663663316230326661386232386233383832396238330d0a6e"
+      "6f746966792020202020202068747470733a2f2f73332e616d617a6f6e617773"
+      "2e636f6d2f626974636f696e61726d6f72792d6d656469612f6e6f746966792e"
+      "7478742020202020202020202020202020206562613439313339366365316439"
+      "3636373137376136653239386165333438356331646233356431306438346638"
+      "3965633963643838326261633266616139610d0a");
+   auto sig = READHEX(
+      "1bff0cd780510fa194f7acbaa35c7ef7149fa1605dcd9a7ca757bfbc067ce7b0"
+      "f897dfa8cccd3c0939f3aacc64bf518036cb0d8753049adaa0ae011f48f457e6"
+      "05");
+   auto scrAddr = BtcUtils::base58toScrAddr(
+      "1NWvhByxfTXPYNT4zMBmEY3VL8QJQtQoei");
+   EXPECT_TRUE(Signing::verifyMessageSignature(msg, scrAddr, sig));
+
+   //same key with the compressed flag: another address
+   *sig.getPtr() += 4;
+   EXPECT_FALSE(Signing::verifyMessageSignature(msg, scrAddr, sig));
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(ExtrasTest_Mainnet, Bip32PathDiscovery)

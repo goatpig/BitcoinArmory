@@ -702,6 +702,14 @@ BinaryData ECDSA::verifyBitcoinMessage(
    const BinaryDataRef& msg,
    const BinaryDataRef& sig)
 {
+   //1 byte header (27 to 34) followed by the 64 bytes compact sig
+   if (sig.getSize() != 65) {
+      throw std::runtime_error("invalid message signature size");
+   }
+   if (*sig.getPtr() < 27 || *sig.getPtr() > 34) {
+      throw std::runtime_error("invalid message signature header");
+   }
+
    //prepend message
    BinaryWriter msgToSign;
    msgToSign.put_var_int(bitcoinMessageMagic.size());
@@ -721,8 +729,8 @@ BinaryData ECDSA::verifyBitcoinMessage(
    bool compressed = ((*sig.getPtr() - 27) & 4) != 0;
    int recid = (*sig.getPtr() - 27) & 3;
 
-   size_t outlen;
-   outlen = compressed ? 33 : 65;
+   //libbtc always returns the compressed pubkey
+   size_t outlen = 33;
    BinaryData pubkey;
    pubkey.resize(outlen);
 
@@ -732,6 +740,9 @@ BinaryData ECDSA::verifyBitcoinMessage(
    }
 
    //return the pubkey, caller will check vs expected address
+   if (!compressed) {
+      return uncompressPoint(pubkey.getRef());
+   }
    return pubkey;
 }
 

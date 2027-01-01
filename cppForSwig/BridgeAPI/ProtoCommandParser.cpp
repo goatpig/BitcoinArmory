@@ -846,6 +846,18 @@ namespace
             break;
          }
 
+         case WalletRequest::SIGN_MESSAGE:
+         {
+            auto args = request.getSignMessage();
+            auto scrAddr = args.getScrAddr();
+            auto msg = args.getMessage();
+            bridge->signMessage(walletId,
+               BinaryData{scrAddr.begin(), scrAddr.size()},
+               BinaryData{msg.begin(), msg.size()},
+               args.getPromptId(), referenceId);
+            break;
+         }
+
          case WalletRequest::EXPORT_KEYS:
          {
             auto exportRequest = request.getExportKeys();
@@ -1550,6 +1562,19 @@ namespace
             auto capnData = request.getGetHash160();
             BinaryDataRef dataRef(capnData.begin(), capnData.end());
             response = bridge->getHash160(dataRef, referenceId);
+            break;
+         }
+
+         case UtilsRequest::VERIFY_MESSAGE:
+         {
+            auto args = request.getVerifyMessage();
+            auto scrAddr = args.getScrAddr();
+            auto msg = args.getMessage();
+            auto sig = args.getSignature();
+            response = bridge->verifyMessage(
+               BinaryData{scrAddr.begin(), scrAddr.size()},
+               BinaryData{msg.begin(), msg.size()},
+               BinaryData{sig.begin(), sig.size()}, referenceId);
             break;
          }
 
