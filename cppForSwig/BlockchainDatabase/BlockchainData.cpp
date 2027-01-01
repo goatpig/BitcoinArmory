@@ -184,9 +184,10 @@ std::pair<std::vector<uint8_t>, size_t> BlockchainData::getRawBlockForHeader(
    return getRawBlockData(header);
 }
 
-bool BlockchainData::getStoredHeader(
-   StoredHeader& sbh, std::shared_ptr<BlockHeader> bh, bool withTx) const
+StoredHeader BlockchainData::getStoredHeader(std::shared_ptr<BlockHeader> bh,
+   bool withTx) const
 {
+   StoredHeader sbh{bh->getUniqueID()};
    try {
       //open block file
       auto rawBlock = getRawBlockForHeader(bh);
@@ -196,12 +197,12 @@ bool BlockchainData::getStoredHeader(
       };
 
       if (withTx) {
-         sbh.unserializeFullBlock(brr, false, false);
+         sbh.unserializeFullBlock(brr, false);
       } else {
-         sbh.unserializeSimple(brr);
+         sbh.unserializeHeader(brr);
       }
-   } catch (...) {
-      return false;
+   } catch (const std::exception& e) {
+      LOGWARN << "failed to grab stored header for id " << bh->getUniqueID();
    }
-   return true;
+   return sbh;
 }

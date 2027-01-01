@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2018-2025, goatpig                                          //
+//  Copyright (C) 2018-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -15,8 +15,7 @@ uint8_t BitcoinSettings::pubkeyHashPrefix_;
 uint8_t BitcoinSettings::scriptHashPrefix_;
 uint8_t BitcoinSettings::privKeyPrefix_;
 
-BinaryData BitcoinSettings::genesisBlockHash_;
-BinaryData BitcoinSettings::genesisTxHash_;
+BinaryData BitcoinSettings::genesisHeader_;
 BinaryData BitcoinSettings::magicBytes_;
 
 NETWORK_MODE BitcoinSettings::mode_;
@@ -31,8 +30,7 @@ void BitcoinSettings::selectNetwork(NETWORK_MODE mode)
    {
       case NETWORK_MODE_MAINNET:
       {
-         genesisBlockHash_ = READHEX(MAINNET_GENESIS_HASH_HEX);
-         genesisTxHash_ = READHEX(MAINNET_GENESIS_TX_HASH_HEX);
+         genesisHeader_ = READHEX(MAINNET_GENESIS_HEADER);
          magicBytes_ = READHEX(MAINNET_MAGIC_BYTES);
          pubkeyHashPrefix_ = (uint8_t)ScriptPrefix::HASH160;
          scriptHashPrefix_ = (uint8_t)ScriptPrefix::P2SH;
@@ -46,8 +44,7 @@ void BitcoinSettings::selectNetwork(NETWORK_MODE mode)
 
       case NETWORK_MODE_TESTNET:
       {
-         genesisBlockHash_ = READHEX(TESTNET_GENESIS_HASH_HEX);
-         genesisTxHash_ = READHEX(TESTNET_GENESIS_TX_HASH_HEX);
+         genesisHeader_ = READHEX(TESTNET_GENESIS_HEADER);
          magicBytes_ = READHEX(TESTNET_MAGIC_BYTES);
          pubkeyHashPrefix_ = (uint8_t)ScriptPrefix::HASH160_TESTNET;
          scriptHashPrefix_ = (uint8_t)ScriptPrefix::P2SH_TESTNET;
@@ -61,8 +58,7 @@ void BitcoinSettings::selectNetwork(NETWORK_MODE mode)
 
       case NETWORK_MODE_REGTEST:
       {
-         genesisBlockHash_ = READHEX(REGTEST_GENESIS_HASH_HEX);
-         genesisTxHash_ = READHEX(REGTEST_GENESIS_TX_HASH_HEX);
+         genesisHeader_ = READHEX(REGTEST_GENESIS_HEADER);
          magicBytes_ = READHEX(REGTEST_MAGIC_BYTES);
          pubkeyHashPrefix_ = (uint8_t)ScriptPrefix::HASH160_TESTNET;
          scriptHashPrefix_ = (uint8_t)ScriptPrefix::P2SH_TESTNET;
@@ -125,23 +121,13 @@ uint8_t BitcoinSettings::getPrivKeyPrefix()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-const BinaryData& BitcoinSettings::getGenesisBlockHash()
+const BinaryData& BitcoinSettings::getGenesisHeader()
 {
    if (!isInitialized()) {
       LOGERR << "BitcoinSettings is uninitialized!";
       throw std::runtime_error("BitcoinSettings is uninitialized!");
    }
-   return genesisBlockHash_;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-const BinaryData& BitcoinSettings::getGenesisTxHash()
-{
-   if (!isInitialized()) {
-      LOGERR << "BitcoinSettings is uninitialized!";
-      throw std::runtime_error("BitcoinSettings is uninitialized!");
-   }
-   return genesisTxHash_;
+   return genesisHeader_;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

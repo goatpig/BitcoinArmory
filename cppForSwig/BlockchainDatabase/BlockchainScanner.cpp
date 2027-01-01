@@ -908,7 +908,7 @@ void BlockchainScanner::commitBatches()
       if (progress_) {
          progress_({BDMProgress::Phase::ScanBlocks, calc});
       }
-      topScannedBlockHash_ = topheader->getThisHash();
+      topScannedBlockHash_ = topheader->thisHash;
 
       completedBatches_.fetch_add(1, std::memory_order_relaxed);
       batch->completedPromise.set_value(true);

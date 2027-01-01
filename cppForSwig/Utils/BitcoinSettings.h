@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //                                                                            //
-//  Copyright (C) 2018-2021, goatpig                                          //
+//  Copyright (C) 2018-2026, goatpig                                          //
 //  Distributed under the MIT license                                         //
 //  See LICENSE-MIT or https://opensource.org/licenses/MIT                    //
 //                                                                            //
@@ -16,16 +16,25 @@
 #include "BinaryData.h"
 
 #define TESTNET_MAGIC_BYTES "0b110907"
-#define TESTNET_GENESIS_HASH_HEX    "43497fd7f826957108f4a30fd9cec3aeba79972084e90ead01ea330900000000"
-#define TESTNET_GENESIS_TX_HASH_HEX "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a"
+#define TESTNET_GENESIS_HEADER \
+   "01000000" \
+   "0000000000000000000000000000000000000000000000000000000000000000" \
+   "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a" \
+   "dae5494d" "ffff001d" "1aa4ae18"
 
 #define REGTEST_MAGIC_BYTES "fabfb5da"
-#define REGTEST_GENESIS_HASH_HEX    "06226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f"
-#define REGTEST_GENESIS_TX_HASH_HEX "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a"
+#define REGTEST_GENESIS_HEADER \
+   "01000000" \
+   "0000000000000000000000000000000000000000000000000000000000000000" \
+   "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a" \
+   "dae5494d" "ffff7f20" "02000000"
 
 #define MAINNET_MAGIC_BYTES "f9beb4d9"
-#define MAINNET_GENESIS_HASH_HEX    "6fe28c0ab6f1b372c1a6a246ae63f74f931e8365e15a089c68d6190000000000"
-#define MAINNET_GENESIS_TX_HASH_HEX "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a"
+#define MAINNET_GENESIS_HEADER \
+   "01000000" \
+   "0000000000000000000000000000000000000000000000000000000000000000" \
+   "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a" \
+   "29ab5f49" "ffff001d" "1dac2b7c"
 
 #define SEGWIT_ADDRESS_MAINNET_HEADER "bc"
 #define SEGWIT_ADDRESS_TESTNET_HEADER "tb"
@@ -62,8 +71,7 @@ namespace Armory
       class BitcoinSettings
       {
       private:
-         static BinaryData genesisBlockHash_;
-         static BinaryData genesisTxHash_;
+         static BinaryData genesisHeader_;
          static BinaryData magicBytes_;
 
          static uint8_t pubkeyHashPrefix_;
@@ -85,8 +93,7 @@ namespace Armory
          static uint8_t getScriptHashPrefix(void);
          static uint8_t getPrivKeyPrefix(void);
 
-         static const BinaryData& getGenesisBlockHash(void);
-         static const BinaryData& getGenesisTxHash(void);
+         static const BinaryData& getGenesisHeader(void);
          static const BinaryData& getMagicBytes(void);
          static BinaryData getMainnetMagicBytes(void);
 
