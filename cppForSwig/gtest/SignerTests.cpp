@@ -403,8 +403,8 @@ TEST_F(SignerTest, SpendTest_SizeEstimates)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 5
    };
 
@@ -765,8 +765,8 @@ TEST_F(SignerTest, SpendTest_SizeEstimates_P2SH_P2PK)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 5
    };
 
@@ -974,8 +974,8 @@ TEST_F(SignerTest, SpendTest_P2WPKH)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 5
    };
 
@@ -1208,8 +1208,8 @@ TEST_F(SignerTest, SpendTest_MixedInputTypes)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 5
    };
 
@@ -1455,8 +1455,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_1of3)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -1725,8 +1725,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_2of3_NativeP2WSH)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -2095,8 +2095,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_DifferentInputs)
    };
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -2364,8 +2364,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_DifferentInputs_Strings)
    };
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -2632,8 +2632,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_DifferentInputs_StringsLegacy)
    };
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -2917,8 +2917,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_ParallelSigning)
    };
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -3216,8 +3216,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_ParallelSigning_GetUnsignedTx)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -3555,8 +3555,8 @@ TEST_F(SignerTest, SpendTest_MultipleSigners_ParallelSigning_GetUnsignedTx_Neste
    };
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -3949,8 +3949,8 @@ TEST_F(SignerTest, GetUnsignedTxId)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -4303,8 +4303,8 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
 
@@ -4552,8 +4552,8 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH_WOResolution_fromWOCopy)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
 
@@ -4590,7 +4590,7 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH_WOResolution_fromWOCopy)
       wltPath = assetWlt->getDbFilename();
       woPath = Wallets::AssetWallet::forkWatchingOnly(
          Wallets::IO::ReadOnlyFileParams{wltPath, nullptr},
-         Passphrase::SetNew{1ms, 0, {}}
+         Passphrase::SetNew{0ms, 1, {}}
       );
    }
    std::filesystem::remove(wltPath);
@@ -4828,8 +4828,8 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2WPKH_WOResolution_fromXPub)
    //create empty bip32 wallet
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
 
@@ -5081,8 +5081,8 @@ TEST_F(SignerTest, Wallet_SpendTest_Nested_P2PK)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -5294,8 +5294,8 @@ TEST_F(SignerTest, SpendTest_FromAccount_Reload)
    //// create assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -5642,8 +5642,8 @@ TEST_F(SignerTest, SpendTest_BIP32_Accounts)
    auto passphrase = SecureBinaryData::fromString("test");
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -5904,8 +5904,8 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_Armory135)
    auto passphrase = SecureBinaryData::fromString("test");
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 5
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -6132,8 +6132,8 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_BIP32)
    auto passphrase = SecureBinaryData::fromString("test");
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 5
    };
 
@@ -6360,8 +6360,8 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_Salted)
    auto passphrase = SecureBinaryData::fromString("test");
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 0
    };
 
@@ -6621,8 +6621,8 @@ TEST_F(SignerTest, SpendTest_FromExtendedAddress_ECDH)
    auto passphrase = SecureBinaryData::fromString("test");
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 0
    };
 
@@ -6874,8 +6874,8 @@ TEST_F(SignerTest, SpendTest_InjectSignature)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 5
    };
 
@@ -7221,8 +7221,8 @@ TEST_F(SignerTest, SpendTest_InjectSignature_Multisig)
    //// create 3 assetWlt ////
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 3
    };
 
@@ -8926,8 +8926,8 @@ TEST_F(ExtrasTest, PSBT)
    //create a wallet from that seed to test bip32 on the fly derivation
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
    auto wallet = Wallets::AssetWallet_Single::createFromSeed(
@@ -9582,8 +9582,8 @@ TEST_F(ExtrasTest, PSBT_Bip32PathMustMatchPubkey)
 
    Wallets::IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
    auto wallet = Wallets::AssetWallet_Single::createFromSeed(
@@ -10167,8 +10167,8 @@ TEST_F(ExtrasTest_Mainnet, Bip32PathDiscovery)
    {
       Wallets::IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, {}},
-         Passphrase::SetNew{1ms, 0, {}},
+         Passphrase::SetNew{0ms, 1, {}},
+         Passphrase::SetNew{0ms, 1, {}},
          nullptr, 10
       };
       std::unique_ptr<Seeds::ClearTextSeed> seed(

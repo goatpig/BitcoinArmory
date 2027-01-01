@@ -1028,8 +1028,9 @@ void BdvClient::processNotification(
    std::shared_ptr<BDV_Notification> notifPtr)
 {
    auto action = notifPtr->actionType();
-   if (action < BDV_Progress) {
-      //skip all but progress notifications if BDV isn't ready
+   if (action < BDV_Progress && !notifPtr->fatal()) {
+      //skip all but progress notifications if BDV isn't ready. Fatal errors
+      //go through, the BDV won't be ready if the db failed to start
       auto sharedFut = isReadyFuture_;
       if (sharedFut.wait_for(0s) != std::future_status::ready) {
          return;
@@ -1675,7 +1676,11 @@ void Clients::bdmNotificationLoop()
 
       //is this a fatal error notif?
       if (aType == BDV_Error && fatal) {
-         std::thread shutdownThr([]{ WebSocketServer::shutdown(); });
+         std::thread shutdownThr([]{
+            //what isn't sent yet gets dropped, and nothing tells when it's out
+            std::this_thread::sleep_for(1s);
+            WebSocketServer::shutdown();
+         });
          shutdownThr.detach();
          return;
       }

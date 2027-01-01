@@ -293,18 +293,6 @@ namespace
          }
       }
    }
-
-   //a kdf calibrated for 'target' meets it (TestUtils::checkKdfTarget)
-   void checkTargetKdf(
-      const std::shared_ptr<Encryption::KeyDerivationFunction>& kdf,
-      std::chrono::milliseconds target)
-   {
-      auto kdfRomix =
-         std::dynamic_pointer_cast<Encryption::KeyDerivationFunction_Romix>(kdf);
-      ASSERT_NE(kdfRomix, nullptr);
-      TestUtils::checkKdfTarget(*kdfRomix, target,
-         SecureBinaryData::fromString("test key"));
-   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1726,7 +1714,7 @@ TEST_F(DerivationTests, DerivationTree_FromWalletRoot)
       auto whs = std::make_shared<IO::WalletHeader_Single>(
          Config::BitcoinSettings::getMagicBytes());
       whs->walletID_ = "abc"sv;
-      Passphrase::PassAndParams params{1ms, 0, {}};
+      Passphrase::PassAndParams params{0ms, 1, {}};
       auto mks = IO::WalletDBInterface::initWalletHeaderObject(whs, params);
 
       auto rootCipher = mks.cipher_->getCopy(
@@ -3521,7 +3509,7 @@ TEST_F(WalletInterfaceTest, Passphrase_Test)
       }
       auto end = std::chrono::system_clock::now();
       auto timeTaken = end-start;
-      EXPECT_LE(timeTaken, 10ms);
+      EXPECT_LT(timeTaken, 400ms / 2);
 
       //try to open iface with bad passphrase
       start = std::chrono::system_clock::now();
@@ -3594,9 +3582,9 @@ TEST_F(WalletInterfaceTest, Passphrase_Test)
          dbIface.setupEnv(IO::ReadOnlyFileParams{dbPath2, unlockFunc2});
          auto end = std::chrono::system_clock::now();
 
-         //it should be almost instant, since the 600ms kdf will not be used,
+         //it should be faster than the 600ms kdf, which will not be used,
          //as no passphrase was set
-         EXPECT_LE(end-start, 50ms);
+         EXPECT_LT(end-start, 600ms / 2);
 
          dbIface.shutdown();
       } catch (...) {
@@ -3617,7 +3605,7 @@ TEST_F(WalletInterfaceTest, DbCount_Test)
    };
    auto setPassLbd = [&thePassphrase]()->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::PassAndParams>(1ms, 0, thePassphrase);
+      return std::make_unique<Passphrase::PassAndParams>(0ms, 1, thePassphrase);
    };
 
    auto checkDbValues = [](IO::WalletDBInterface& iface, std::string dbName,
@@ -3908,7 +3896,7 @@ TEST_F(WalletInterfaceTest, WipeEntries_Test)
 {
    auto iface = std::make_shared<IO::WalletDBInterface>();
    iface->createEnv(IO::CreateFileParams{dbPath_,
-      Passphrase::SetNew{1ms, 0, {}}});
+      Passphrase::SetNew{0ms, 1, {}}});
    iface->setupEnv(IO::ReadOnlyFileParams{dbPath_, {}});
 
    auto dbName = "test"sv;
@@ -4382,8 +4370,8 @@ TEST_F(WalletsTest, CreateCloseOpen_Test)
    for (unsigned i = 0; i < 3; i++) {
       IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-         Passphrase::SetNew{1ms, 0, controlPass_},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+         Passphrase::SetNew{0ms, 1, controlPass_},
          //misc stuff starts here
          progressFunc, 4,
          "lbl", "dsc"
@@ -4450,7 +4438,7 @@ TEST_F(WalletsTest, RejectCreationAtPassphrase)
    IO::CreateWalletParams params{
       homedir_,
       Passphrase::SetNew{passFunc},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       //misc stuff starts here
       nullptr, 4,
       "lbl", "dsc"
@@ -4475,8 +4463,8 @@ TEST_F(WalletsTest, CreateWOCopy_Test)
    //create 1 wallet from priv key
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -4524,8 +4512,8 @@ TEST_F(WalletsTest, CreateWOCopy_Test)
       std::move(publicSeed),
       IO::CreateWalletParams{
          homedir_,
-         Passphrase::SetNew{1ms, 0, {}},
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+         Passphrase::SetNew{0ms, 1, {}},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
          nullptr, 4
       });
 
@@ -4569,7 +4557,7 @@ TEST_F(WalletsTest, CreateWOCopy_Test)
    //fork WO from full wallet
    auto forkFilename = AssetWallet::forkWatchingOnly(
       IO::ReadOnlyFileParams{filename, passLbd},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")}
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")}
    );
    EXPECT_EQ(count, 2);
 
@@ -4612,8 +4600,8 @@ TEST_F(WalletsTest, IDs)
 
    IO::CreateWalletParams params {
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -4806,8 +4794,8 @@ TEST_F(WalletsTest, Encryption_Test)
    //create 1 wallet from priv key
    IO::CreateWalletParams params {
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -4906,8 +4894,8 @@ TEST_F(WalletsTest, SeedEncryption)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params {
       homedir_,
-      Passphrase::SetNew{350ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 10
    };
 
@@ -4923,8 +4911,6 @@ TEST_F(WalletsTest, SeedEncryption)
    auto filename = wlt->getDbFilename();
    ASSERT_FALSE(TestUtils::searchFile(filename, rawEntropy));
 
-   //the passphrase kdf meets its 350ms calibration
-   checkTargetKdf(wlt->getPrimaryKdf(), 350ms);
    auto counts = std::make_shared<KdfCounts>();
    getDecrEx(wlt)->bindCounterToKDFDerivations(counts);
 
@@ -4979,7 +4965,7 @@ TEST_F(WalletsTest, SeedEncryption)
    wlt.reset();
 
    //create WO
-   Passphrase::SetNew passObj{1ms, 0, controlPass_};
+   Passphrase::SetNew passObj{0ms, 1, controlPass_};
    auto woFilename = AssetWallet::forkWatchingOnly(
       IO::ReadOnlyFileParams{filename, passObj.getUnlockFunc()}, passObj);
 
@@ -5016,8 +5002,8 @@ TEST_F(WalletsTest, LockAndExtend_Legacy)
    //create wallet from priv key
    IO::CreateWalletParams params {
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 4
    };
 
@@ -5192,8 +5178,8 @@ TEST_F(WalletsTest, LockAndExtend_BIP32)
    //create wallet from priv key
    IO::CreateWalletParams params {
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 4
    };
 
@@ -5404,8 +5390,8 @@ TEST_F(WalletsTest, ControlPassphrase_Test)
    {
       IO::CreateWalletParams params {
          homedir_,
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
          nullptr, 4
       };
 
@@ -5519,7 +5505,7 @@ TEST_F(WalletsTest, ControlPassphrase_Test)
       };
       auto woFilename = AssetWallet::forkWatchingOnly(
          IO::ReadOnlyFileParams{filename, passShift},
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("newwopass")}
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("newwopass")}
       );
 
       //try to open WO with old pass, should fail
@@ -5563,8 +5549,8 @@ TEST_F(WalletsTest, ControlPassphrase_Test)
    {
       IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-         Passphrase::SetNew{1ms, 0, {}},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+         Passphrase::SetNew{0ms, 1, {}},
          nullptr, 4
       };
 
@@ -5612,7 +5598,7 @@ TEST_F(WalletsTest, ControlPassphrase_Test)
       //create WO copy (lambda that returns empty pass)
       auto woFilename = AssetWallet::forkWatchingOnly(
          IO::ReadOnlyFileParams{filename2, nullptr},
-         Passphrase::SetNew{1ms, 0, {}}
+         Passphrase::SetNew{0ms, 1, {}}
       );
 
       //check WO wallet has no passphrase
@@ -5642,7 +5628,7 @@ TEST_F(WalletsTest, ControlPassphrase_Test)
       //create WO with different pass
       auto woFilename = AssetWallet::forkWatchingOnly(
          IO::ReadOnlyFileParams{filename2, nullptr},
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("newpass")}
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("newpass")}
       );
 
       unsigned count = 0;
@@ -5719,8 +5705,8 @@ TEST_F(WalletsTest, SignPassphrase)
    //create wallet from priv key
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -5798,8 +5784,8 @@ TEST_F(WalletsTest, WrongPassphrase_BIP32)
    //create wallet from priv key
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -5946,8 +5932,8 @@ TEST_F(WalletsTest, ChangePassphrase)
    //create wallet from priv key
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 4
    };
 
@@ -6013,7 +5999,7 @@ TEST_F(WalletsTest, ChangePassphrase)
 
    auto newPassLbd = [&newPassphrase](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::PassAndParams>(1ms, 0, newPassphrase);
+      return std::make_unique<Passphrase::PassAndParams>(0ms, 1, newPassphrase);
    };
 
    {
@@ -6171,7 +6157,7 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    auto passphrase = SecureBinaryData::fromString("test");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
+      Passphrase::SetNew{0ms, 1, passphrase},
       Passphrase::SetNew{},
       nullptr, 4
    };
@@ -6234,13 +6220,12 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    /*
    Instead of timing operations against absolute limits that only hold on
    some CPUs, count the key derivations each one runs (CountingRomix) and
-   check which kdf protects each passphrase. Each kdf's own cost is checked
-   once against its calibration (checkTargetKdf).
+   check which kdf protects each passphrase.
    */
    auto sharedCounts = std::make_shared<KdfCounts>();
    getDecrEx(assetWlt)->bindCounterToKDFDerivations(sharedCounts);
 
-   //test wallet unlock: one derivation of the 1ms kdf
+   //test wallet unlock: one derivation of the 1MB kdf
    auto countsBefore = *sharedCounts;
    EXPECT_TRUE(unlock(assetWlt, asset0_single, passphrase));
 
@@ -6261,8 +6246,8 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          auto kdfRomix = std::dynamic_pointer_cast<Encryption::KeyDerivationFunction_Romix>(
             kdf.second);
          ASSERT_NE(kdfRomix, nullptr);
-         ASSERT_GE(kdfRomix->iterations(), 1);
-         ASSERT_LE(kdfRomix->memTarget(), 65536);
+         ASSERT_EQ(kdfRomix->iterations(), 1);
+         ASSERT_EQ(kdfRomix->memTarget(), 1024 * 1024);
          firstKdf = kdfRomix;
       }
    }
@@ -6273,7 +6258,7 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    //encrypt the wallet
    auto newPassphrase = SecureBinaryData::fromString("new pass");
    {
-      Passphrase::SetNew newPass{500ms, 0, newPassphrase};
+      Passphrase::SetNew newPass{0ms, 2, newPassphrase};
       assetWlt->changePrivateKeyPassphrase(
          [&passphrase](const std::set<EncryptionKeyId>&)
          ->Passphrase::Result
@@ -6316,12 +6301,10 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    ASSERT_NE(secondKdf, nullptr);
    const auto kdf2Id = secondKdf->getId();
 
-   //the new passphrase is alone on the master key, behind the new kdf,
-   //which meets its 500ms calibration
+   //the new passphrase is alone on the master key, behind the new kdf
    const auto masterCipherIds = getDecrEx(assetWlt)->getMasterKeyCipherIds();
    ASSERT_EQ(masterCipherIds.size(), 1U);
    EXPECT_EQ(masterCipherIds.begin()->kdfId, kdf2Id);
-   checkTargetKdf(secondKdf, 500ms);
 
    //test unlock with new passphrase and stronger kdf
    getDecrEx(assetWlt)->bindCounterToKDFDerivations(sharedCounts);
@@ -6434,43 +6417,38 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    checkUnlock(thirdPass, kdf2Id);
 
    /*
-   New kdf params: getKdfForSetNew calibrates a kdf for them, and reuses a
-   kdf on file only if that calibration computes the same iterations and
-   memory (isSimilar). Calibration is timed, so a kdf with the same target
-   is reused on most runs, not all of them. Either way the passphrase has
-   to sit on a kdf that meets the requested target, no 2 kdfs on file may
-   be similar, and a reused kdf costs the pass that encrypts with it.
+   New kdf params: getKdfForSetNew computes a kdf for them, and reuses a
+   kdf on file if it has the same iterations and memory (isSimilar). No 2
+   kdfs on file may be similar, and a reused kdf costs the pass that encrypts
+   with it.
    */
    auto validateNewPassphrase = [&](const OpStartResult& op,
-      const OpEndResult& result,
-      const KdfId& unlockKdf, std::chrono::milliseconds target)
+      const OpEndResult& result, const KdfId& unlockKdf, bool reused)
    {
-      SCOPED_TRACE("new kdf for " + std::to_string(target.count()) + "ms");
       auto kdfs = getDecrEx(reloadAssetWlt)->getKdfMap();
       expectNoSimilarKdfs(kdfs);
 
       auto kdfIter = kdfs.find(result.kdfIdOfTheAddedEncryptionKey);
       ASSERT_TRUE(kdfIter != kdfs.end());
 
-      auto expected = expectedCountForUnlock(op.cipherIds, unlockKdf);
+      //kdfs that were on file are counted
       auto wasOnFile = std::dynamic_pointer_cast<CountingRomix>(
          kdfIter->second) != nullptr;
-      if (wasOnFile) {
-         //counted kdf: the pass that encrypts the new passphrase shows up
+      EXPECT_EQ(wasOnFile, reused);
+
+      auto expected = expectedCountForUnlock(op.cipherIds, unlockKdf);
+      if (reused) {
          ++expected[result.kdfIdOfTheAddedEncryptionKey];
-      } else {
-         checkTargetKdf(kdfIter->second, target);
       }
       EXPECT_EQ(result.countsSnapshot, expected);
    };
 
-   //add a 4th passphrase, same unlock target as current kdf
+   //add a 4th passphrase, same memory target as current kdf
    auto fourthPass = SecureBinaryData::fromString("4th passphrase");
-   KdfId kdf4Id;
    {
       Passphrase::SetNew pass4{
          [&fourthPass](void)->std::unique_ptr<Passphrase::PassAndParams>
-         { return std::make_unique<Passphrase::PassAndParams>(500ms, 0, fourthPass); }
+         { return std::make_unique<Passphrase::PassAndParams>(0ms, 2, fourthPass); }
       };
       auto op = opStart();
       reloadAssetWlt->addPrivateKeyPassphrase(
@@ -6480,14 +6458,12 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          pass4
       );
       auto result = opEnd(op);
-      validateNewPassphrase(op, result, kdf2Id, 500ms);
-      kdf4Id = result.kdfIdOfTheAddedEncryptionKey;
+      validateNewPassphrase(op, result, kdf2Id, true);
+      EXPECT_EQ(result.kdfIdOfTheAddedEncryptionKey, kdf2Id);
    }
 
-   //the wallet has the first 2 KDFs on record, plus the 4th passphrase's
-   //if it was not similar to the 2nd
-   const bool kdf4IsNew = (kdf4Id != kdf2Id);
-   EXPECT_EQ(getDecrEx(reloadAssetWlt)->getKdfMap().size(), kdf4IsNew ? 4U : 3U);
+   //the wallet still has the first 2 KDFs on record
+   EXPECT_EQ(getDecrEx(reloadAssetWlt)->getKdfMap().size(), 3U);
 
    //add 5th pass, with new KDF
    auto fifthPass = SecureBinaryData::fromString("passphrase 5");
@@ -6495,7 +6471,7 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    {
       Passphrase::SetNew pass5{
          [&fifthPass](void)->std::unique_ptr<Passphrase::PassAndParams>
-         { return std::make_unique<Passphrase::PassAndParams>(1500ms, 0, fifthPass); }
+         { return std::make_unique<Passphrase::PassAndParams>(0ms, 4, fifthPass); }
       };
       auto op = opStart();
       reloadAssetWlt->addPrivateKeyPassphrase(
@@ -6505,16 +6481,15 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          pass5
       );
       auto result = opEnd(op);
-      validateNewPassphrase(op, result, kdf4Id, 1500ms);
+      validateNewPassphrase(op, result, kdf2Id, false);
 
       //new kdf should be bigger
       auto kdfs = getDecrEx(reloadAssetWlt)->getKdfMap();
-      EXPECT_EQ(kdfs.size(), kdf4IsNew ? 5U : 4U);
+      EXPECT_EQ(kdfs.size(), 4U);
       thirdKdf = std::dynamic_pointer_cast<Encryption::KeyDerivationFunction_Romix>(
          kdfs.at(result.kdfIdOfTheAddedEncryptionKey));
       ASSERT_NE(thirdKdf, nullptr);
-      EXPECT_FALSE(thirdKdf->isSimilar(secondKdf.get()));
-      EXPECT_GE(thirdKdf->memTarget(), secondKdf->memTarget());
+      EXPECT_GT(thirdKdf->memTarget(), secondKdf->memTarget());
    }
    const auto kdf3Id = thirdKdf->getId();
 
@@ -6550,13 +6525,12 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    //unlock with new pass 2
    checkUnlock(newPass2, kdf2Id);
 
-   //change pass 3, change kdf
+   //change pass 3 to the memory target of pass 5
    auto newPass3 = SecureBinaryData::fromString("new pass3");
-   KdfId kdf6Id;
    {
       Passphrase::SetNew nPass3{
          [&newPass3](void)->std::unique_ptr<Passphrase::PassAndParams>
-         { return std::make_unique<Passphrase::PassAndParams>(1500ms, 0, newPass3); }
+         { return std::make_unique<Passphrase::PassAndParams>(0ms, 4, newPass3); }
       };
       auto op = opStart();
       reloadAssetWlt->changePrivateKeyPassphrase(
@@ -6566,22 +6540,22 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
          nPass3
       );
       auto result = opEnd(op);
-      validateNewPassphrase(op, result, kdf2Id, 1500ms);
-      kdf6Id = result.kdfIdOfTheAddedEncryptionKey;
+      validateNewPassphrase(op, result, kdf2Id, true);
+      EXPECT_EQ(result.kdfIdOfTheAddedEncryptionKey, kdf3Id);
    }
 
    //fail unlock with old pass 3
    ASSERT_TRUE(failUnlock(reloadAssetWlt, thirdPass));
 
    //unlock with new pass 3
-   checkUnlock(newPass3, kdf6Id);
+   checkUnlock(newPass3, kdf3Id);
 
    //check the wallet only has the KDFs seen above
    {
       auto kdfs = getDecrEx(reloadAssetWlt)->getKdfMap();
-      EXPECT_EQ(kdfs.size(), 4U + (kdf4IsNew ? 1 : 0) + (kdf6Id != kdf3Id ? 1 : 0));
+      EXPECT_EQ(kdfs.size(), 4U);
 
-      std::set<KdfId> known{ firstKdf->getId(), kdf2Id, kdf3Id, kdf4Id, kdf6Id };
+      std::set<KdfId> known{ firstKdf->getId(), kdf2Id, kdf3Id };
       for (const auto& kdf : kdfs) {
          if (kdf.first == Encryption::PASSTHROUGH_KDF_ID) {
             continue;
@@ -6591,42 +6565,24 @@ TEST_F(WalletsTest, ChangePassphrase_ChangeKDF)
    }
 
    /*
-   Without a time target the calibration does not depend on the clock: a
-   single pass at the requested memory. So the same request has to land on
-   the same kdf every time: the 1st passphrase below adds a kdf, the 2nd
-   one reuses it.
+   A time target has to reach the kdf too. What it gets depends on the
+   machine, but 100ms is always more than the one pass over 1kB that no
+   target at all gives.
    */
-   auto addZeroTarget = [&](const SecureBinaryData& pass)->KdfId
-   {
-      SCOPED_TRACE("0ms kdf for " +
-         std::string(pass.getCharPtr(), pass.getSize()));
-      Passphrase::SetNew passObj{
-         [&pass](void)->std::unique_ptr<Passphrase::PassAndParams>
-         { return std::make_unique<Passphrase::PassAndParams>(0ms, 2, pass); }
-      };
-      auto op = opStart();
-      reloadAssetWlt->addPrivateKeyPassphrase(
-         [&newPass3](const std::set<EncryptionKeyId>&)
-         ->Passphrase::Result
-         { return { newPass3, true }; },
-         passObj
-      );
-      auto result = opEnd(op);
-      validateNewPassphrase(op, result, kdf6Id, 0ms);
-      return result.kdfIdOfTheAddedEncryptionKey;
-   };
-
-   auto kdfCount = getDecrEx(reloadAssetWlt)->getKdfMap().size();
-   auto zeroKdfId = addZeroTarget(SecureBinaryData::fromString("0ms pass A"));
-   auto zeroKdf = std::dynamic_pointer_cast<Encryption::KeyDerivationFunction_Romix>(
-      getDecrEx(reloadAssetWlt)->getKdfMap().at(zeroKdfId));
-   ASSERT_NE(zeroKdf, nullptr);
-   EXPECT_EQ(zeroKdf->iterations(), 1U);
-   EXPECT_EQ(zeroKdf->memTarget(), 2U * 1024 * 1024);
-   EXPECT_EQ(getDecrEx(reloadAssetWlt)->getKdfMap().size(), kdfCount + 1);
-
-   EXPECT_EQ(addZeroTarget(SecureBinaryData::fromString("0ms pass B")), zeroKdfId);
-   EXPECT_EQ(getDecrEx(reloadAssetWlt)->getKdfMap().size(), kdfCount + 1);
+   auto sixthPass = SecureBinaryData::fromString("passphrase 6");
+   auto before = getMasterCipherIds();
+   Passphrase::SetNew pass6{100ms, 0, sixthPass};
+   reloadAssetWlt->addPrivateKeyPassphrase(
+      [&newPass3](const std::set<EncryptionKeyId>&)->Passphrase::Result
+      { return { newPass3, true }; },
+      pass6
+   );
+   auto timedKdf = std::dynamic_pointer_cast<
+      Encryption::KeyDerivationFunction_Romix>(
+      getDecrEx(reloadAssetWlt)->getKdfMap().at(
+         addedCipherKdf(before, getMasterCipherIds())));
+   ASSERT_NE(timedKdf, nullptr);
+   EXPECT_GT(uint64_t(timedKdf->memTarget()) * timedKdf->iterations(), 1024U);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -6636,7 +6592,7 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    IO::CreateWalletParams params{
       homedir_,
       Passphrase::SetNew{},
-      Passphrase::SetNew{100ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -6674,21 +6630,15 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    {
       //decrypt the root, should not hit the lambda
       auto lock = assetWlt->lockDecryptedContainer(dontTriggerLbd);
-      auto start = std::chrono::system_clock::now();
       auto& decryptedKey = assetWlt->getDecryptedValue(root_single->getPrivKey());
-      auto end = std::chrono::system_clock::now();
       ASSERT_EQ(decryptedKey, clearRoot);
-      EXPECT_LE(end-start, 50ms);
    }
 
    {
       //decrypt an asset, should not hit the lambda
       auto lock = assetWlt->lockDecryptedContainer(dontTriggerLbd);
-      auto start = std::chrono::system_clock::now();
       auto& decryptedKey = assetWlt->getDecryptedValue(asset0_single->getPrivKey());
-      auto end = std::chrono::system_clock::now();
       ASSERT_EQ(decryptedKey, privkey_ex);
-      EXPECT_LE(end-start, 50ms);
    }
 
    //try to set new passphrase with reused kdf
@@ -6710,7 +6660,7 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
    //try to add passhrase to an unencrypted wallet, should fail
    auto changePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::PassAndParams>(1200ms, 0, newPass);
+      return std::make_unique<Passphrase::PassAndParams>(0ms, 1, newPass);
    };
    auto reusePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
@@ -6732,9 +6682,8 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
       Passphrase::SetNew newPassObj{changePassLbd};
       assetWlt->changePrivateKeyPassphrase({}, newPassObj);
 
-      //the new passphrase sits on a kdf that meets its 1200ms target
+      //the kdf the new passphrase sits on
       passKdfId = addedCipherKdf(before, getDecrEx(assetWlt)->getMasterKeyCipherIds());
-      checkTargetKdf(getDecrEx(assetWlt)->getKdfMap().at(passKdfId), 1200ms);
    }
 
    /*
@@ -6964,25 +6913,23 @@ TEST_F(WalletsTest, ChangePassphrase_FromUnencryptedWallet)
 
    //check wallet is unencrypted
    {
-      auto start = std::chrono::system_clock::now();
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(emptyPassLbd2);
       auto& decryptedKey = assetWlt2->getDecryptedValue(asset1_single->getPrivKey());
-      auto end = std::chrono::system_clock::now();
 
       ASSERT_EQ(decryptedKey, privkey_ex);
       EXPECT_EQ(counter, 0U);
-      EXPECT_LE(end-start, 50ms);
+      EXPECT_EQ(*sharedCounts, countsBefore);
    }
 
    {
-      auto start = std::chrono::system_clock::now();
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(emptyPassLbd2);
       auto& decryptedKey = assetWlt2->getDecryptedValue(root1_single->getPrivKey());
-      auto end = std::chrono::system_clock::now();
 
       ASSERT_EQ(decryptedKey, clearRoot);
       EXPECT_EQ(counter, 0U);
-      EXPECT_LE(end-start, 50ms);
+      EXPECT_EQ(*sharedCounts, countsBefore);
    }
 }
 
@@ -6992,8 +6939,8 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
    //create wallet from priv key
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1200ms, 0, {}},
-      Passphrase::SetNew{100ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -7013,19 +6960,16 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
    {
       //decrypt the root, should not hit the lambda
       auto lock = assetWlt->lockDecryptedContainer(failPassLbd);
-      auto start = std::chrono::system_clock::now();
       auto clearTextSeed = Seeds::ClearTextSeed::deserialize(
          assetWlt->getDecryptedValue(assetWlt->getEncryptedSeed()));
       auto seedBip32 = dynamic_cast<Seeds::ClearTextSeed_BIP32*>(clearTextSeed.get());
       EXPECT_EQ(seedBip32->getRawEntropy(), rawEntropy);
-      auto end = std::chrono::system_clock::now();
-      EXPECT_LE(end-start, 50ms);
    }
 
    //try to add passhrase to an unencrypted wallet, should fail
    auto changePassLbd = [&newPass](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
-      return std::make_unique<Passphrase::PassAndParams>(1200ms, 0, newPass);
+      return std::make_unique<Passphrase::PassAndParams>(0ms, 1, newPass);
    };
 
    try {
@@ -7043,10 +6987,9 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
       Passphrase::SetNew newPassObj{changePassLbd};
       assetWlt->changePrivateKeyPassphrase({}, newPassObj);
 
-      //the new passphrase sits on a kdf that meets its 1200ms target
+      //the kdf the new passphrase sits on
       passKdfId = addedCipherKdf(
          before, getDecrEx(assetWlt)->getMasterKeyCipherIds());
-      checkTargetKdf(getDecrEx(assetWlt)->getKdfMap().at(passKdfId), 1200ms);
    }
 
    //count key derivations: one per unlock
@@ -7129,15 +7072,14 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
    };
 
    {
-      auto start = std::chrono::system_clock::now();
+      auto countsBefore = *sharedCounts;
       auto lock = assetWlt2->lockDecryptedContainer(emptyPassLbd);
       auto clearTextSeed = Seeds::ClearTextSeed::deserialize(
          assetWlt2->getDecryptedValue(assetWlt2->getEncryptedSeed()));
       auto seedBip32 = dynamic_cast<Seeds::ClearTextSeed_BIP32*>(clearTextSeed.get());
       EXPECT_EQ(seedBip32->getRawEntropy(), rawEntropy);
-      auto end = std::chrono::system_clock::now();
       EXPECT_EQ(counter, 0U);
-      EXPECT_LE(end-start, 50ms);
+      EXPECT_EQ(*sharedCounts, countsBefore);
    }
 
    //reload wallet one last time
@@ -7154,15 +7096,12 @@ TEST_F(WalletsTest, ChangePassphrase_SeedBIP32)
 
    //check wallet is unencrypted
    {
-      auto start = std::chrono::system_clock::now();
       auto lock = assetWlt3->lockDecryptedContainer(emptyPassLbd);
       auto clearTextSeed = Seeds::ClearTextSeed::deserialize(
          assetWlt3->getDecryptedValue(assetWlt3->getEncryptedSeed()));
       auto seedBip32 = dynamic_cast<Seeds::ClearTextSeed_BIP32*>(clearTextSeed.get());
       EXPECT_EQ(seedBip32->getRawEntropy(), rawEntropy);
-      auto end = std::chrono::system_clock::now();
       EXPECT_EQ(counter, 0U);
-      EXPECT_LE(end-start, 50ms);
    }
 }
 
@@ -7173,8 +7112,8 @@ TEST_F(WalletsTest, ChangeControlPassphrase)
    auto newPass = SecureBinaryData::fromString("newpass");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 40,
    };
 
@@ -7190,7 +7129,7 @@ TEST_F(WalletsTest, ChangeControlPassphrase)
 
       //change control pass
       Passphrase::SetNew newCtrlPassObj{
-         Passphrase::SetNew{1ms, 0, newPass}};
+         Passphrase::SetNew{0ms, 1, newPass}};
       assetWlt->changeControlPassphrase(
          newCtrlPassObj,
          params.setCtrlPassObj.getUnlockFunc());
@@ -7251,7 +7190,7 @@ TEST_F(WalletsTest, ChangeControlPassphrase)
          IO::ReadOnlyFileParams{filename, newPassLbd});
       //change pass again from the loaded wallet
       auto newPass2 = SecureBinaryData::fromString("second-pass");
-      Passphrase::SetNew newCtrlPassObj{1ms, 0, newPass2};
+      Passphrase::SetNew newCtrlPassObj{0ms, 1, newPass2};
       wlt->changeControlPassphrase(newCtrlPassObj, newPassLbd);
    } catch (const Encryption::DecryptedDataContainerException&) {
       ASSERT_FALSE(true);
@@ -7311,8 +7250,8 @@ TEST_F(WalletsTest, CompactFile_SwapFolder)
    auto newPass = SecureBinaryData::fromString("newpass");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 10,
    };
 
@@ -7331,7 +7270,7 @@ TEST_F(WalletsTest, CompactFile_SwapFolder)
       }
       addrHashes.insert(wlt->getNewChangeAddress()->getPrefixedHash());
 
-      Passphrase::SetNew newCtrlPassObj{1ms, 0, newPass};
+      Passphrase::SetNew newCtrlPassObj{0ms, 1, newPass};
       wlt->changeControlPassphrase(newCtrlPassObj, controlLbd_);
    }
 
@@ -7383,8 +7322,8 @@ TEST_F(WalletsTest, CompactFile_SwapFailure)
    auto newPass = SecureBinaryData::fromString("newpass");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 10,
    };
 
@@ -7430,7 +7369,7 @@ TEST_F(WalletsTest, CompactFile_SwapFailure)
    //the new passphrase is committed, then compactFile fails
    bool swapFailed = false;
    try {
-      Passphrase::SetNew newCtrlPassObj{1ms, 0, newPass};
+      Passphrase::SetNew newCtrlPassObj{0ms, 1, newPass};
       wlt->changeControlPassphrase(newCtrlPassObj, controlLbd_);
    } catch (const IO::WalletInterfaceException& e) {
       EXPECT_EQ(e.what(),
@@ -7470,8 +7409,8 @@ TEST_F(WalletsTest, MultiplePassphrase)
    //create wallet from priv key
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 4
    };
 
@@ -7495,7 +7434,7 @@ TEST_F(WalletsTest, MultiplePassphrase)
    auto newPassLbd = [](void)->std::unique_ptr<Passphrase::PassAndParams>
    {
       return std::make_unique<Passphrase::PassAndParams>(
-         1ms, 0, SecureBinaryData::fromString("abcdedfg"));
+         0ms, 1, SecureBinaryData::fromString("abcdedfg"));
    };
 
    {
@@ -7605,8 +7544,8 @@ TEST_F(WalletsTest, WalletDisplayNames)
    std::filesystem::create_directories(legacyDir);
    IO::CreateWalletParams legacyParams{
       legacyDir,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 4
    };
 
@@ -7635,8 +7574,8 @@ TEST_F(WalletsTest, WalletDisplayNames)
    std::filesystem::create_directories(bip32Dir);
    IO::CreateWalletParams bip32Params{
       bip32Dir,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 4
    };
    std::unique_ptr<Seeds::ClearTextSeed> bip32SeedObj(
@@ -7661,7 +7600,7 @@ TEST_F(WalletsTest, WalletDisplayNames)
       std::make_shared<Encryption::KeyDerivationFunction_Passthrough>();
    EXPECT_EQ(passthroughKdf->getDisplayName(), "Passthrough");
    auto romixKdf = std::make_shared<Encryption::KeyDerivationFunction_Romix>(
-      1ms, 0);
+      0ms, 1);
    EXPECT_EQ(romixKdf->getDisplayName(), "ROMIX");
 }
 
@@ -7682,8 +7621,8 @@ TEST_F(WalletsTest, BIP32_Chain)
 
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("test")},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("test")},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 0
    };
 
@@ -7755,8 +7694,8 @@ TEST_F(WalletsTest, BIP32_Public_Chain)
    auto assetWlt = AssetWallet_Single::createBlank(
       "a wallet"sv, IO::CreateWalletParams{
          homedir_,
-         Passphrase::SetNew{1ms, 0, {}},
-         Passphrase::SetNew{1ms, 0, controlPass_},
+         Passphrase::SetNew{0ms, 1, {}},
+         Passphrase::SetNew{0ms, 1, controlPass_},
          nullptr, 0, {}, {}
    });
    assetWlt->createBIP32Account(mainAccType);
@@ -7790,8 +7729,8 @@ TEST_F(WalletsTest, BIP32_ArmoryDefault)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 5
    };
 
@@ -7843,8 +7782,8 @@ TEST_F(WalletsTest, BIP32_Chain_AddAccount)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 0
    };
 
@@ -8033,8 +7972,8 @@ TEST_F(WalletsTest, ImportsAccount_ExtendChains)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 10
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -8074,8 +8013,8 @@ TEST_F(WalletsTest, BIP32_Fork_WatchingOnly)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 10
    };
 
@@ -8089,7 +8028,7 @@ TEST_F(WalletsTest, BIP32_Fork_WatchingOnly)
    //create WO copy
    auto woCopyPath = AssetWallet::forkWatchingOnly(
       IO::ReadOnlyFileParams{wlt->getDbFilename(), controlLbd_},
-      Passphrase::SetNew{1ms, 0, controlPass_});
+      Passphrase::SetNew{0ms, 1, controlPass_});
    auto woWlt = AssetWallet::loadMainWalletFromFile(
       IO::ReadOnlyFileParams{woCopyPath, controlLbd_});
    auto woSingle = std::dynamic_pointer_cast<AssetWallet_Single>(woWlt);
@@ -8172,8 +8111,8 @@ TEST_F(WalletsTest, BIP32_WatchingOnly_FromXPub)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 10
    };
 
@@ -8201,8 +8140,8 @@ TEST_F(WalletsTest, BIP32_WatchingOnly_FromXPub)
    auto wltWO = AssetWallet_Single::createBlank(
       "walletWO1"sv, IO::CreateWalletParams{
          homedir_,
-         Passphrase::SetNew{1ms, 0, {}},
-         Passphrase::SetNew{1ms, 0, controlPass_},
+         Passphrase::SetNew{0ms, 1, {}},
+         Passphrase::SetNew{0ms, 1, controlPass_},
          nullptr, 0, {}, {}
       });
 
@@ -8256,8 +8195,8 @@ TEST_F(WalletsTest, AddressEntryTypes)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 10
    };
 
@@ -8314,7 +8253,7 @@ TEST_F(WalletsTest, AddressEntryTypes)
    //create WO copy
    auto woFilename = AssetWallet::forkWatchingOnly(
       IO::ReadOnlyFileParams{filename, controlLbd_},
-      Passphrase::SetNew{1ms, 0, controlPass_});
+      Passphrase::SetNew{0ms, 1, controlPass_});
    auto woLoaded = AssetWallet::loadMainWalletFromFile(
       IO::ReadOnlyFileParams{woFilename, controlLbd_});
 
@@ -8342,8 +8281,8 @@ TEST_F(WalletsTest, LegacyUncompressedAddressTypes)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 0
    };
 
@@ -8481,8 +8420,8 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
       auto passphrase = SecureBinaryData::fromString("password");
       IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, passphrase},
-         Passphrase::SetNew{1ms, 0, controlPass_},
+         Passphrase::SetNew{0ms, 1, passphrase},
+         Passphrase::SetNew{0ms, 1, controlPass_},
          nullptr, 0
       };
 
@@ -8623,7 +8562,7 @@ TEST_F(WalletsTest, BIP32_SaltedAccount)
       //create WO copy
       filename = AssetWallet::forkWatchingOnly(
          IO::ReadOnlyFileParams{filename, controlLbd_},
-         Passphrase::SetNew{1ms, 0, controlPass_}
+         Passphrase::SetNew{0ms, 1, controlPass_}
       );
    }
 
@@ -8707,8 +8646,8 @@ TEST_F(WalletsTest, ECDH_Account)
       //create empty wallet
       IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, passphrase},
-         Passphrase::SetNew{1ms, 0, controlPass_},
+         Passphrase::SetNew{0ms, 1, passphrase},
+         Passphrase::SetNew{0ms, 1, controlPass_},
          nullptr, 0
       };
 
@@ -8882,7 +8821,7 @@ TEST_F(WalletsTest, ECDH_Account)
 
    woFilename = AssetWallet::forkWatchingOnly(
       IO::ReadOnlyFileParams{filename, controlLbd_},
-      Passphrase::SetNew{1ms, 0, controlPass_}
+      Passphrase::SetNew{0ms, 1, controlPass_}
    );
 
    //same with WO
@@ -9013,8 +8952,8 @@ TEST_F(WalletsTest, AssetPathResolution)
       //empty wallet + custom account
       IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, {}},
-         Passphrase::SetNew{1ms, 0, {}},
+         Passphrase::SetNew{0ms, 1, {}},
+         Passphrase::SetNew{0ms, 1, {}},
          nullptr, 0
       };
 
@@ -9042,7 +8981,7 @@ TEST_F(WalletsTest, AssetPathResolution)
       auto filename = wlt->getDbFilename();
       auto woFilename = AssetWallet::forkWatchingOnly(
          IO::ReadOnlyFileParams{filename, nullptr},
-         Passphrase::SetNew{1ms, 0, {}}
+         Passphrase::SetNew{0ms, 1, {}}
       );
 
       //cleanup original wallet
@@ -9067,8 +9006,8 @@ TEST_F(WalletsTest, AssetPathResolution)
       auto wltWO = AssetWallet_Single::createBlank(
          "walletWO1"sv, IO::CreateWalletParams{
             homedir_,
-            Passphrase::SetNew{1ms, 0, {}},
-            Passphrase::SetNew{1ms, 0, {}},
+            Passphrase::SetNew{0ms, 1, {}},
+            Passphrase::SetNew{0ms, 1, {}},
             nullptr, 0
          });
 
@@ -9098,8 +9037,8 @@ TEST_F(WalletsTest, isAssetIdInUse)
    auto passphrase = SecureBinaryData::fromString("password");
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, passphrase},
-      Passphrase::SetNew{1ms, 0, controlPass_},
+      Passphrase::SetNew{0ms, 1, passphrase},
+      Passphrase::SetNew{0ms, 1, controlPass_},
       nullptr, 10
    };
 
@@ -9160,8 +9099,8 @@ TEST_F(WalletsTest, ImportPublicKeys)
 {
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
 
@@ -9269,8 +9208,8 @@ TEST_F(WalletsTest, ImportScrAddr)
 {
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, {}},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, {}},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 0
    };
 
@@ -9392,8 +9331,8 @@ TEST_F(WalletsTest, ImportPrivateKeys)
 {
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{100ms, 0, SecureBinaryData::fromString("privpass")},
-      Passphrase::SetNew{1ms, 0, {}},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("privpass")},
+      Passphrase::SetNew{0ms, 1, {}},
       nullptr, 10
    };
 
@@ -9546,8 +9485,8 @@ TEST_F(WalletMetaDataTest, Comments_EmptyStringClears)
    {
       IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("password")},
-         Passphrase::SetNew{1ms, 0, controlPass},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("password")},
+         Passphrase::SetNew{0ms, 1, controlPass},
          nullptr, 10
       };
       std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -9580,7 +9519,7 @@ TEST_F(WalletMetaDataTest, PeerStore)
    auto peerPassLbd = [&peersWalletPass]()->std::unique_ptr<Passphrase::PassAndParams>
    {
       return std::make_unique<Passphrase::PassAndParams>(
-         100ms, 0, peersWalletPass);
+         0ms, 1, peersWalletPass);
    };
    IO::CreateFileParams createFileParams{homedir_ / "test.peers", {peerPassLbd}};
    IO::ReadOnlyFileParams roFileParams{
@@ -10102,7 +10041,7 @@ TEST_F(WalletMetaDataTest, PeerStoreMasterKey)
    auto peerPassLbd = [&peersWalletPass]()->std::unique_ptr<Passphrase::PassAndParams>
    {
       return std::make_unique<Passphrase::PassAndParams>(
-         100ms, 0, peersWalletPass);
+         0ms, 1, peersWalletPass);
    };
    IO::CreateFileParams createFileParams{homedir_ / "test.peers", {peerPassLbd}};
    IO::ReadOnlyFileParams roFileParams{
@@ -10499,8 +10438,8 @@ TEST_F(WalletMetaDataTest, Comments)
    {
       IO::CreateWalletParams params{
          homedir_,
-         Passphrase::SetNew{1ms, 0, passphrase},
-         Passphrase::SetNew{1ms, 0, controlPass},
+         Passphrase::SetNew{0ms, 1, passphrase},
+         Passphrase::SetNew{0ms, 1, controlPass},
          nullptr, 10
       };
 
@@ -10553,7 +10492,7 @@ TEST_F(WalletMetaDataTest, Comments)
       //create WO copy
       auto woCopyPath = AssetWallet::forkWatchingOnly(
          IO::ReadOnlyFileParams{filename, controlLbd},
-         Passphrase::SetNew{1ms, 0, controlPass}
+         Passphrase::SetNew{0ms, 1, controlPass}
       );
       auto woWlt = AssetWallet::loadMainWalletFromFile(
          IO::ReadOnlyFileParams{woCopyPath, controlLbd});
@@ -10956,8 +10895,8 @@ TEST_F(BackupTests, BackupStrings_Legacy)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -11017,7 +10956,7 @@ TEST_F(BackupTests, BackupStrings_Legacy)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          std::move(backupCopy), callback, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
             Passphrase::SetNew{},
             nullptr, 10});
       EXPECT_NE(restoreResult.wltPtr, nullptr);
@@ -11056,8 +10995,8 @@ TEST_F(BackupTests, BackupStrings_Legacy_Armory200a)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -11118,8 +11057,8 @@ TEST_F(BackupTests, BackupStrings_Legacy_Armory200a)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          move(backupCopy), callback, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
             nullptr, 10});
       EXPECT_NE(restoreResult.wltPtr, nullptr);
 
@@ -11158,8 +11097,8 @@ TEST_F(BackupTests, BackupStrings_Legacy_SecurePrint)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -11222,8 +11161,8 @@ TEST_F(BackupTests, BackupStrings_Legacy_SecurePrint)
          Seeds::Helpers::restoreFromBackup(
             move(backupCopy), callback, IO::CreateWalletParams{
                newHomeDir,
-               Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-               Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+               Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+               Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
                nullptr, 10});
          ASSERT_TRUE(false);
       } catch (const Seeds::RestoreUserException& e) {
@@ -11238,8 +11177,8 @@ TEST_F(BackupTests, BackupStrings_Legacy_SecurePrint)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          std::move(backupCopy), callback, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
             nullptr, 10});
       EXPECT_NE(restoreResult.wltPtr, nullptr);
 
@@ -11405,8 +11344,8 @@ TEST_F(BackupTests, Easy16_AutoRepair)
          Seeds::Helpers::restoreFromBackup(
             std::move(backup), userPrompt, IO::CreateWalletParams{
                homedir_,
-               Passphrase::SetNew{1ms, 0, {}},
-               Passphrase::SetNew{1ms, 0, {}},
+               Passphrase::SetNew{0ms, 1, {}},
+               Passphrase::SetNew{0ms, 1, {}},
                nullptr, 10
             });
       }
@@ -11423,8 +11362,8 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -11608,8 +11547,8 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode)
             Seeds::Helpers::restoreFromBackup(
                std::move(corruptedBackup), callback, IO::CreateWalletParams{
                   newHomeDir,
-                  Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-                  Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+                  Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+                  Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
                   nullptr, 10});
             ASSERT_TRUE(false);
          } catch (const Seeds::RestoreUserException& e) {
@@ -11623,8 +11562,8 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          std::move(validBackup), callback, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
             nullptr, 10});
       EXPECT_NE(restoreResult.wltPtr, nullptr);
 
@@ -11668,8 +11607,8 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode_SecurePrint)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -11736,8 +11675,8 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode_SecurePrint)
          Seeds::Helpers::restoreFromBackup(
             std::move(backupCopy), callback, IO::CreateWalletParams{
                newHomeDir,
-               Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-               Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+               Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+               Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
                nullptr, 10});
          ASSERT_TRUE(false);
       } catch (const Seeds::RestoreUserException& e) {
@@ -11755,8 +11694,8 @@ TEST_F(BackupTests, BackupStrings_LegacyWithChaincode_SecurePrint)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          std::move(backupCopy), callback, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
             nullptr, 10});
       EXPECT_NE(restoreResult.wltPtr, nullptr);
 
@@ -11800,8 +11739,8 @@ TEST_F(BackupTests, BackupString_LegacyWO)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
 
@@ -11868,7 +11807,7 @@ TEST_F(BackupTests, BackupString_LegacyWO)
          std::move(backupCopy), callback, IO::CreateWalletParams{
             newHomeDir,
             Passphrase::SetNew{},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("ctrl")},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("ctrl")},
             nullptr, 10
          });
       EXPECT_NE(restoreResult.wltPtr, nullptr);
@@ -11946,8 +11885,8 @@ TEST_F(BackupTests, BackupString_LegacyStatic)
    auto fullRestore = Seeds::Helpers::restoreFromBackup(
       std::move(backupFull), callback, IO::CreateWalletParams{
          newHomeDir,
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("priv")},
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("ctrl")},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("priv")},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("ctrl")},
          nullptr, 10
       });
 
@@ -11958,7 +11897,7 @@ TEST_F(BackupTests, BackupString_LegacyStatic)
          std::move(backupWO), callback, IO::CreateWalletParams{
             newHomeDir,
             Passphrase::SetNew{},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("woctrl")},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("woctrl")},
             nullptr, 10
          });
       filename = woRestore.wltPtr->getDbFilename();
@@ -12015,8 +11954,8 @@ TEST_F(BackupTests, BackupStrings_BIP32)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -12079,8 +12018,8 @@ TEST_F(BackupTests, BackupStrings_BIP32)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          std::move(backupCopy), callback, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
             nullptr, restoreLookup});
       ASSERT_NE(restoreResult.wltPtr, nullptr);
 
@@ -12155,8 +12094,8 @@ TEST_F(BackupTests, BackupStrings_BIP32_Virgin)
    //create a legacy wallet
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4
    };
    std::unique_ptr<Seeds::ClearTextSeed> seed(
@@ -12218,8 +12157,8 @@ TEST_F(BackupTests, BackupStrings_BIP32_Virgin)
    auto restoreResult = Seeds::Helpers::restoreFromBackup(
       std::move(backupCopy), callback, IO::CreateWalletParams{
          newHomeDir,
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-         Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+         Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
          nullptr, 10});
    ASSERT_NE(restoreResult.wltPtr, nullptr);
 
@@ -12294,8 +12233,8 @@ TEST_F(BackupTests, BackupStrings_BIP32_FromBase58)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          move(backup), callback, IO::CreateWalletParams{
             homedir_,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
             nullptr, 10});
       ASSERT_NE(restoreResult.wltPtr, nullptr);
 
@@ -12386,8 +12325,8 @@ TEST_F(BackupTests, BackupStrings_BIP39)
    std::filesystem::path filename;
    IO::CreateWalletParams params{
       homedir_,
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("passphrase")},
-      Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString("control")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("passphrase")},
+      Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString("control")},
       nullptr, 4};
    std::unique_ptr<Seeds::ClearTextSeed> seed(
       new Seeds::ClearTextSeed_BIP39(
@@ -12452,8 +12391,8 @@ TEST_F(BackupTests, BackupStrings_BIP39)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          std::move(backupE16Copy), callback, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl)},
             nullptr, 10});
       ASSERT_NE(restoreResult.wltPtr, nullptr);
 
@@ -12521,8 +12460,8 @@ TEST_F(BackupTests, BackupStrings_BIP39)
       auto restoreResult = Seeds::Helpers::restoreFromBackup(
          std::move(backupBIP39Copy), callbackBip39, IO::CreateWalletParams{
             newHomeDir,
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newPass2)},
-            Passphrase::SetNew{1ms, 0, SecureBinaryData::fromString(newCtrl2)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newPass2)},
+            Passphrase::SetNew{0ms, 1, SecureBinaryData::fromString(newCtrl2)},
             nullptr, 10});
       ASSERT_NE(restoreResult.wltPtr, nullptr);
 

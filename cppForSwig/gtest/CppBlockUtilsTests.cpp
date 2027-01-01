@@ -2768,6 +2768,65 @@ TEST_F(BlockUtilsBareWithZCDeathTest, Shutdown_WhileBdmThreadIsBusy)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBareWithZCDeathTest, NoGenesisBlock)
+{
+   /*
+   The block files don't have the genesis block: they are for another network
+   or the first one is missing. The chain has no top then, which ended in a
+   segfault. The headers were written to the db before that, so it wouldn't
+   load the right block files afterwards either.
+
+   The db should report a fatal error instead, and start on the same db once
+   it's given the right blocks. Ran as a death test so a crash is reported as
+   a failure instead of taking down the whole binary.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      const std::vector<std::vector<std::string>> noGenesis{
+         {}, { "1", "2", "3", "4", "5" }};
+      for (const auto& blocks : noGenesis) {
+         TestUtils::setBlocks(blocks, blk0dat_);
+         auto bdm = theBDMt_->bdm();
+         theBDMt_->start(Config::DBSettings::initMode());
+         if (bdm->waitUntilReady(10s) != BDMState::InitializationFailed) {
+            std::_Exit(2);
+         }
+
+         //the clients are told, the error is the last notification
+         std::unique_ptr<BDV_Notification> notif;
+         do {
+            notif = bdm->notificationQueue->pop_front(1s);
+         } while (notif->actionType() != BDV_Error);
+         auto error = dynamic_cast<BDV_Notification_Error*>(notif.get());
+         if (!error->fatal() || error->errStruct.errorStr.find(
+            "no genesis block") == std::string::npos) {
+            std::_Exit(3);
+         }
+
+         //the shutdown has to go all the way after a failed init too
+         theBDMt_->shutdown();
+         if (bdm->zeroConfCont() != nullptr || !theBDMt_->failed()) {
+            std::_Exit(4);
+         }
+         bdm.reset();
+         delete clients_;
+         delete theBDMt_;
+         initBDM();
+      }
+
+      TestUtils::setBlocks({ "0", "1", "2", "3", "4", "5" }, blk0dat_);
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (theBDMt_->bdm()->waitUntilReady(10s) != BDMState::Ready) {
+         std::_Exit(5);
+      }
+      theBDMt_->shutdown();
+      std::_Exit(0);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
+
+////////////////////////////////////////////////////////////////////////////////
 TEST_F(BlockUtilsBareWithZCDeathTest, Shutdown_JoinsBdmThreadBeforeCleanup)
 {
    /*
@@ -2830,6 +2889,55 @@ public:
       extraArgs_.push_back("--ephemeral");
    }
 };
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BlockUtilsBareEphemeralDeathTest, OpenError_WaitsForClient)
+{
+   /*
+   An automated db opens before its client is there: an error at that point
+   has to wait for the start signal, or the client only sees a disconnect.
+   Stopping the db before the start signal isn't a failure.
+   */
+   GTEST_FLAG_SET(death_test_style, "threadsafe");
+   auto body = [this]()
+   {
+      //stopped before the start signal
+      theBDMt_->start(Config::DBSettings::initMode());
+      theBDMt_->bdm()->signalStart(false);
+      if (theBDMt_->bdm()->waitUntilReady(10s) !=
+         BDMState::InitializationFailed) {
+         std::_Exit(2);
+      }
+      theBDMt_->shutdown();
+      if (theBDMt_->failed()) {
+         std::_Exit(3);
+      }
+      delete clients_;
+      delete theBDMt_;
+
+      //a db file that can't be opened
+      std::ofstream(ldbdir_ / "scraddr", std::ios::trunc) <<
+         std::string(10000, 'a');
+      initBDM();
+      auto bdm = theBDMt_->bdm();
+      theBDMt_->start(Config::DBSettings::initMode());
+      if (bdm->waitUntilReady(1s) != BDMState::Initializing) {
+         std::_Exit(4);
+      }
+
+      bdm->signalStart(true);
+      if (bdm->waitUntilReady(10s) != BDMState::InitializationFailed) {
+         std::_Exit(5);
+      }
+      auto notif = bdm->notificationQueue->pop_front(1s);
+      if (!notif->fatal()) {
+         std::_Exit(6);
+      }
+      theBDMt_->shutdown();
+      std::_Exit(theBDMt_->failed() ? 0 : 7);
+   };
+   EXPECT_EXIT(body(), ::testing::ExitedWithCode(0), "");
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(BlockUtilsBareEphemeralDeathTest, ReadTxOpen_DuringInit)
@@ -2968,7 +3076,7 @@ protected:
       auto createWltLbd = []()
       {
          return std::make_unique<Passphrase::PassAndParams>(
-            1ms, 0, SecureBinaryData{});
+            0ms, 1, SecureBinaryData{});
       };
 
       std::string serverPubkey;

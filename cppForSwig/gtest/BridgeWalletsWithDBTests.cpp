@@ -69,7 +69,7 @@ protected:
       auto createWltLbd = []()
       {
          return std::make_unique<Passphrase::PassAndParams>(
-            1ms, 0, SecureBinaryData{});
+            0ms, 1, SecureBinaryData{});
       };
 
       auto serverPeersWlt = NetworkPeers::PeerStore::bootstrapWallet({
@@ -1079,4 +1079,40 @@ TEST_F(BridgeWalletsWithDBTests, AddNewAddress)
       EXPECT_EQ(walletData.useCount, 4);
       EXPECT_EQ(walletData.lookup, 104);
    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+TEST_F(BridgeWalletsWithDBTests, NoGenesisBlock)
+{
+   //the db can't start without the genesis block: the client is told why
+   //before the db goes away
+   loadWallets(bridge_);
+   WebSocketServer::initPeerStore({
+      homedir_ / SERVER_AUTH_PEER_FILENAME, authPeersPassLbd_});
+   startWSServer();
+   ASSERT_TRUE(connectToIp(bridge_, "127.0.0.1", 9001, serverPubkey_));
+   ASSERT_TRUE(registerWallets(bridge_));
+
+   TestUtils::setBlocks({ "1", "2", "3" }, blk0dat_);
+   theBDMt_->start(Config::DBSettings::initMode());
+
+   std::string error;
+   bool disconnected = false;
+   while (!disconnected) {
+      auto reply = waitOnReply();
+      kj::ArrayPtr<const capnp::word> words(
+         reinterpret_cast<const capnp::word*>(reply->data.getPtr()),
+         reply->data.getSize() / sizeof(capnp::word));
+      capnp::FlatArrayMessageReader reader(words);
+      auto fromBridge = reader.getRoot<Codec::Bridge::FromBridge>();
+      ASSERT_EQ(fromBridge.which(), Codec::Bridge::FromBridge::NOTIFICATION);
+
+      auto notif = fromBridge.getNotification();
+      if (notif.which() == Codec::Bridge::Notification::ERROR) {
+         error = std::string{notif.getError()};
+      }
+      disconnected =
+         notif.which() == Codec::Bridge::Notification::DISCONNECTED;
+   }
+   EXPECT_NE(error.find("no genesis block"), std::string::npos) << error;
 }

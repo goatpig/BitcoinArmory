@@ -547,7 +547,7 @@ void Blockchain::loadHeadersFromDB(
       try {
          getGenesisHeader();
       } catch (const std::exception&) {
-         throw std::runtime_error("missing genesis header in db");
+         throw std::runtime_error("missing genesis header in db, rebuild it");
       }
       highestBlockID_.store(highestBlockID + 1);
    }

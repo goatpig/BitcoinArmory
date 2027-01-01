@@ -143,8 +143,7 @@ protected:
 
          auto passReply = promptReply.initSetPassphrase();
          passReply.setPassphrase(passphrase);
-         passReply.setKdfTargetMs(1);
-         passReply.setKdfTargetMB(0);
+         passReply.setKdfTargetMB(1);
 
          auto rawReq = serializeCapnp(message);
          pushRequest(bridge_, rawReq);
@@ -347,7 +346,7 @@ protected:
          homedir_ / SERVER_AUTH_PEER_FILENAME, {
             []() {
                return std::make_unique<Passphrase::PassAndParams>
-               (1ms, 0, SecureBinaryData{});
+               (0ms, 1, SecureBinaryData{});
             }
          }
       });
@@ -357,7 +356,7 @@ protected:
          homedir_ / CLIENT_AUTH_PEER_FILENAME, {
             [pass=clientPeersDbPass_]()
             { return std::make_unique<Passphrase::PassAndParams>
-               (1ms, 0, SecureBinaryData::fromString(pass));
+               (0ms, 1, SecureBinaryData::fromString(pass));
             }
          }
       });

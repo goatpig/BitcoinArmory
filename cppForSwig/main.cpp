@@ -134,5 +134,5 @@ int main(int argc, char* argv[])
    bdmThread.shutdown();
    shutdownBIP151CTX();
    Cryptography::ECDSA::shutdown();
-   return 0;
+   return bdmThread.failed() ? 1 : 0;
 }

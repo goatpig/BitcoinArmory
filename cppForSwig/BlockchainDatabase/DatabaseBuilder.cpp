@@ -284,6 +284,11 @@ bool Builder::init()
 
    LOGINFO << "organizing chain";
    auto reorgState = blockchain_->organize(false, false);
+   if (blockchain_->top() == nullptr) {
+      //don't commit these headers, a db without the genesis block won't load
+      throw std::runtime_error("no genesis block in there. The blocks are for "
+         "another network or the first block file is missing");
+   }
 
    LOGINFO << "commiting new headers";
    blockchain_->putNewHeaders(db_);

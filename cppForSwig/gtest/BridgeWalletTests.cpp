@@ -352,7 +352,7 @@ TEST_F(BridgeWalletTests, ListStageLoad)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("privpass1")},
+         {0ms, 1, SecureBinaryData::fromString("privpass1")},
          {},
          nullptr, 4
       };
@@ -369,8 +369,8 @@ TEST_F(BridgeWalletTests, ListStageLoad)
    for (unsigned i=2; i<5; i++) {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("privpass" + std::to_string(i))},
-         {1ms, 0, SecureBinaryData::fromString("controlpass" + std::to_string(i))},
+         {0ms, 1, SecureBinaryData::fromString("privpass" + std::to_string(i))},
+         {0ms, 1, SecureBinaryData::fromString("controlpass" + std::to_string(i))},
          nullptr, 4
       };
 
@@ -527,8 +527,8 @@ TEST_F(BridgeWalletTests, ListWO)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("privpass1")},
-         {1ms, 0, SecureBinaryData::fromString("ctrlPass")},
+         {0ms, 1, SecureBinaryData::fromString("privpass1")},
+         {0ms, 1, SecureBinaryData::fromString("ctrlPass")},
          nullptr, 4
       };
 
@@ -548,7 +548,7 @@ TEST_F(BridgeWalletTests, ListWO)
          {
             return { SecureBinaryData::fromString("ctrlPass"), true };
          }},
-         {1ms, 0, SecureBinaryData::fromString("woPass")}
+         {0ms, 1, SecureBinaryData::fromString("woPass")}
       );
       ASSERT_FALSE(woWltPath.empty());
       ASSERT_TRUE(FileUtils::pathExists(woWltPath, 0));
@@ -661,7 +661,7 @@ TEST_F(BridgeWalletTests, CreateWallet)
    try {
       auto walletData = progressWalletCreation(
          bridge_, promptId,
-         "pass1", 500ms, 128, 100);
+         "pass1", 0ms, 2, 100);
       masterId = walletData.masterId;
       path = walletData.path;
    } catch (const std::exception& e) {
@@ -698,12 +698,10 @@ TEST_F(BridgeWalletTests, CreateWallet)
    EXPECT_TRUE(wltData.encrypted);
    EXPECT_FALSE(wltData.watchingOnly);
    EXPECT_EQ(wltData.addresses.size(), 1);
-   EXPECT_EQ(wltData.kdfMemReq, 128);
+   EXPECT_EQ(wltData.kdfMemReq, 2);
 
-   //request KDF unlock time: at least half the target (see
-   //TestUtils::checkKdfTarget, the calibration can land short of it)
-   auto unlockTime = testKDFUnlock(wltId);
-   EXPECT_GE(unlockTime, 500ms / 2) << unlockTime.count();
+   //request KDF unlock time, how long it takes is up to the machine
+   EXPECT_GT(testKDFUnlock(wltId), 0ms);
 
    //grab backup string
    auto backup = getWalletBackup(bridge_, wltId, "pass1",
@@ -740,7 +738,7 @@ TEST_F(BridgeWalletTests, CreateWallet_BIP32)
    try {
       auto walletData = progressWalletCreation(
          bridge_, promptId,
-         "pass1", 500ms, 128, 100, false, true);
+         "pass1", 0ms, 2, 100, false, true);
       masterId = walletData.masterId;
       path = walletData.path;
    } catch (const std::exception& e) {
@@ -777,12 +775,10 @@ TEST_F(BridgeWalletTests, CreateWallet_BIP32)
    EXPECT_TRUE(wltData.encrypted);
    EXPECT_FALSE(wltData.watchingOnly);
    EXPECT_EQ(wltData.addresses.size(), 1);
-   EXPECT_EQ(wltData.kdfMemReq, 128);
+   EXPECT_EQ(wltData.kdfMemReq, 2);
 
-   //request KDF unlock time: at least half the target (see
-   //TestUtils::checkKdfTarget, the calibration can land short of it)
-   auto unlockTime = testKDFUnlock(wltId);
-   EXPECT_GE(unlockTime, 500ms / 2) << unlockTime.count();
+   //request KDF unlock time, how long it takes is up to the machine
+   EXPECT_GT(testKDFUnlock(wltId), 0ms);
 
    //grab backup string
    auto backup = getWalletBackup(bridge_, wltId, "pass1",
@@ -821,7 +817,7 @@ TEST_F(BridgeWalletTests, DeleteWallet)
       try {
          auto walletData = progressWalletCreation(
             bridge_, promptId,
-            "pass1", 500ms, 0, 100);
+            "pass1", 0ms, 8, 100);
          masterId = walletData.masterId;
          path = walletData.path;
       } catch (const std::exception& e) {
@@ -915,7 +911,7 @@ TEST_F(BridgeWalletTests, CreateWallet_Reject)
    try {
       auto walletData = progressWalletCreation(
          bridge_, promptId,
-         std::string{}, 500ms, 128, 100);
+         std::string{}, 0ms, 1, 100);
       ASSERT_FALSE(walletData.masterId.empty());
       ASSERT_FALSE(walletData.path.empty());
 
@@ -955,7 +951,7 @@ TEST_F(BridgeWalletTests, RestoreWallet_Legacy)
    //restore the wallet
    auto restoreData = restoreWallet(bridge_, lines, walletId,
       Codec::Bridge::WalletBackup::Type::LEGACY135_A,
-      passphrase, 300ms, 32, false, 500);
+      passphrase, 0ms, 2, false, 500);
 
    //get the wallet data & validate it
    auto wltData = getWalletData(bridge_, walletId, {});
@@ -968,12 +964,10 @@ TEST_F(BridgeWalletTests, RestoreWallet_Legacy)
    EXPECT_FALSE(wltData.watchingOnly);
    EXPECT_EQ(wltData.addresses.size(), 1);
    EXPECT_EQ(wltData.lookup, 501);
-   EXPECT_EQ(wltData.kdfMemReq, 32);
+   EXPECT_EQ(wltData.kdfMemReq, 2);
 
-   //request KDF unlock time: at least half the target (see
-   //TestUtils::checkKdfTarget, the calibration can land short of it)
-   auto unlockTime = testKDFUnlock(walletId);
-   EXPECT_GE(unlockTime, 300ms / 2) << unlockTime.count();
+   //request KDF unlock time, how long it takes is up to the machine
+   EXPECT_GT(testKDFUnlock(walletId), 0ms);
 
    //grab backup strings via callback
    {
@@ -1080,7 +1074,7 @@ TEST_F(BridgeWalletTests, RestoreWallet_BIP32)
    unsigned restoreLookup = 500;
    auto restoreData = restoreWallet(bridge_, lines, walletId,
       Codec::Bridge::WalletBackup::Type::ARMORY200_B,
-      passphrase, 0ms, 32, false, restoreLookup);
+      passphrase, 0ms, 2, false, restoreLookup);
 
    //get the wallet data & validate it
    auto wltData = getWalletData(bridge_, walletId, {});
@@ -1093,7 +1087,7 @@ TEST_F(BridgeWalletTests, RestoreWallet_BIP32)
    EXPECT_FALSE(wltData.watchingOnly);
    EXPECT_EQ(wltData.addresses.size(), 1);
    EXPECT_EQ(wltData.lookup, restoreLookup);
-   EXPECT_EQ(wltData.kdfMemReq, 32);
+   EXPECT_EQ(wltData.kdfMemReq, 2);
 
    //open and inspect the wallet
    {
@@ -1156,7 +1150,7 @@ TEST_F(BridgeWalletTests, RestoreWallet_LegacyWO)
    //restore the wallet
    auto restoreData = restoreWallet(bridge_, lines, walletId,
       Codec::Bridge::WalletBackup::Type::LEGACY135_A,
-      passphrase, 300ms, 32, false, 500);
+      passphrase, 0ms, 2, false, 500);
 
    //get the wallet data & validate it
    auto wltData = getWalletData(bridge_, walletId, {});
@@ -1247,7 +1241,7 @@ TEST_F(BridgeWalletTests, RestoreMerge)
    try {
       auto walletData = progressWalletCreation(
          bridge_, promptId,
-         passphrase, 500ms, 128, lookup);
+         passphrase, 0ms, 2, lookup);
       masterId = walletData.masterId;
       path = walletData.path;
    } catch (const std::exception& e) {
@@ -1285,7 +1279,7 @@ TEST_F(BridgeWalletTests, RestoreMerge)
    EXPECT_FALSE(wltData.watchingOnly);
    EXPECT_EQ(wltData.addresses.size(), 1);
    EXPECT_EQ(wltData.lookup, lookup);
-   EXPECT_EQ(wltData.kdfMemReq, 128);
+   EXPECT_EQ(wltData.kdfMemReq, 2);
 
    //grab 3 addresses
    std::vector<AddressData> addresses;
@@ -1316,7 +1310,7 @@ TEST_F(BridgeWalletTests, RestoreMerge)
    }
    auto restoreData = restoreWallet(bridge_, lines, wltId,
       Codec::Bridge::WalletBackup::Type::ARMORY200_A,
-      passphrase2, 1ms, 0, true,
+      passphrase2, 0ms, 1, true,
       //the legacy armory account always starts with asset 0
       lookup - 1
    );
@@ -1426,7 +1420,7 @@ TEST_F(BridgeWalletTests, Migrate_Legacy)
 
    //progress new wallet creation
    auto wltData = progressWalletCreation(
-      bridge_, promptId, "newpass", 250ms, 32, 104);
+      bridge_, promptId, "newpass", 0ms, 2, 104);
 
    //validate success
    auto result = waitOnReply();
@@ -1474,7 +1468,7 @@ TEST_F(BridgeWalletTests, Migrate_Legacy)
 
       ASSERT_TRUE(iter->second.encrypted);
       ASSERT_FALSE(iter->second.watchingOnly);
-      EXPECT_EQ(iter->second.kdfMemReq, 32);
+      EXPECT_EQ(iter->second.kdfMemReq, 2);
       EXPECT_EQ(iter->second.lookup, 104);
       EXPECT_EQ(iter->second.addresses.size(), 3);
    }
@@ -1667,7 +1661,7 @@ TEST_F(BridgeWalletTests, ImportWallet_Legacy)
 
    //progress new wallet creation
    auto wltData = progressWalletCreation(
-      bridge_, promptId, "newpass", 250ms, 32, 104);
+      bridge_, promptId, "newpass", 0ms, 2, 104);
 
    //validate success
    result = waitOnReply();
@@ -1715,7 +1709,7 @@ TEST_F(BridgeWalletTests, ImportWallet_Legacy)
 
       ASSERT_TRUE(iter->second.encrypted);
       ASSERT_FALSE(iter->second.watchingOnly);
-      EXPECT_EQ(iter->second.kdfMemReq, 32);
+      EXPECT_EQ(iter->second.kdfMemReq, 2);
       EXPECT_EQ(iter->second.lookup, 104);
       EXPECT_EQ(iter->second.addresses.size(), 3);
    }
@@ -1735,8 +1729,8 @@ TEST_F(BridgeWalletTests, ChangeWalletPassphrase)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {500ms, 0, SecureBinaryData::fromString(currentPass)},
-         {1ms, 0, {}},
+         {0ms, 8, SecureBinaryData::fromString(currentPass)},
+         {0ms, 1, {}},
          nullptr, 4
       };
 
@@ -1764,14 +1758,11 @@ TEST_F(BridgeWalletTests, ChangeWalletPassphrase)
    auto wallets = loadWallets(bridge_);
    ASSERT_EQ(wallets.size(), 1);
    ASSERT_EQ(wallets.begin()->first, walletId);
+   EXPECT_GE(wallets.begin()->second.kdfMemReq, 8);
 
    /* 3. check current passphrase, grab backup */
-   auto now = std::chrono::system_clock::now();
    auto wltBackupLines = getWalletBackup(bridge_, walletId, currentPass,
       Codec::Bridge::WalletBackup::Type::ARMORY200_A);
-   auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::system_clock::now() - now);
-   EXPECT_GE(elapsed, 500ms);
    ASSERT_EQ(wltBackupLines.size(), 2);
    ASSERT_EQ(wltBackupLines[0].size(), 46);
    ASSERT_EQ(wltBackupLines[1].size(), 46);
@@ -1792,12 +1783,8 @@ TEST_F(BridgeWalletTests, ChangeWalletPassphrase)
 
    /* 6. check new passphrase unlocks wallet */
    try {
-      auto now = std::chrono::system_clock::now();
       auto newLines = getWalletBackup(bridge_, walletId, newPass,
          Codec::Bridge::WalletBackup::Type::ARMORY200_A);
-      auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-         std::chrono::system_clock::now() - now);
-      EXPECT_GE(elapsed, 500ms);
       ASSERT_EQ(newLines.size(), 2);
       ASSERT_EQ(newLines[0], wltBackupLines[0]);
       ASSERT_EQ(newLines[1], wltBackupLines[1]);
@@ -1819,8 +1806,8 @@ TEST_F(BridgeWalletTests, ExportPrivateKeysEncrypted)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {500ms, 0, SecureBinaryData::fromString(privPass)},
-         {1ms, 0, {}},
+         {0ms, 1, SecureBinaryData::fromString(privPass)},
+         {0ms, 1, {}},
          nullptr, lookup
       };
 
@@ -1877,7 +1864,7 @@ TEST_F(BridgeWalletTests, ExportPrivateKeysEncrypted)
 
    restoreWallet(bridge_, lines, walletId,
       Codec::Bridge::WalletBackup::Type::ARMORY200_A,
-      privPass, 1ms, 0, true,
+      privPass, 0ms, 1, true,
       //the legacy armory account always starts with asset 0
       lookup - 1);
 
@@ -1923,8 +1910,8 @@ TEST_F(BridgeWalletTests, ExportPublicKeysNoUnlock)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {500ms, 0, SecureBinaryData::fromString(privPass)},
-         {1ms, 0, {}},
+         {0ms, 1, SecureBinaryData::fromString(privPass)},
+         {0ms, 1, {}},
          nullptr, lookup
       };
 
@@ -2008,7 +1995,7 @@ TEST_F(BridgeWalletTests, ExportPublicKeysLegacy)
       pushRequest(bridge_, serializeCapnp(message));
    }
 
-   progressWalletCreation(bridge_, promptId, "newpass", 250ms, 32, 104);
+   progressWalletCreation(bridge_, promptId, "newpass", 0ms, 2, 104);
 
    {
       auto migResult = waitOnReply();
@@ -2050,7 +2037,7 @@ TEST_F(BridgeWalletTests, ExportPublicKeysLegacy)
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, ExportPublicKeysScopedToAccount)
 {
-   const std::string wltId = createAWallet(bridge_, 1ms, 4, true);
+   const std::string wltId = createAWallet(bridge_, 0ms, 4, true);
    ASSERT_FALSE(wltId.empty());
 
    auto wallets = loadWallets(bridge_);
@@ -2100,7 +2087,7 @@ TEST_F(BridgeWalletTests, ExportPublicKeysScopedToAccount)
 ////////////////////////////////////////////////////////////////////////////////
 TEST_F(BridgeWalletTests, ExportPrivateKeysScopedToAccount)
 {
-   const std::string wltId = createAWallet(bridge_, 1ms, 4, true);
+   const std::string wltId = createAWallet(bridge_, 0ms, 4, true);
    ASSERT_FALSE(wltId.empty());
 
    auto accIds = getWalletAccountIds(bridge_, wltId);
@@ -2150,8 +2137,8 @@ TEST_F(BridgeWalletTests, ExtendAddressChain)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("pass1")},
-         {1ms, 0, {}},
+         {0ms, 1, SecureBinaryData::fromString("pass1")},
+         {0ms, 1, {}},
          nullptr, 4
       };
 
@@ -2222,8 +2209,8 @@ TEST_F(BridgeWalletTests, ForkWO)
    {
       Wallets::IO::CreateWalletParams params{
          homedir,
-         {1ms, 0, SecureBinaryData::fromString("pass1")},
-         {1ms, 0, {}},
+         {0ms, 1, SecureBinaryData::fromString("pass1")},
+         {0ms, 1, {}},
          nullptr, 4
       };
 

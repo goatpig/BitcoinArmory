@@ -57,7 +57,9 @@ bool BlockDataManagerThread::shutdown()
    if (pimpl == nullptr) {
       return false;
    }
-   if (pimpl->run) {
+   if (pimpl->tID.joinable()) {
+      //the thread clears the run flag when the init fails, the nodes and the
+      //other threads still have to be stopped then
       pimpl->run = false;
       pimpl->bdm->shutdown();
 
@@ -68,6 +70,11 @@ bool BlockDataManagerThread::shutdown()
 
    join();
    return true;
+}
+
+bool BlockDataManagerThread::failed() const
+{
+   return pimpl->failure;
 }
 
 void BlockDataManagerThread::join()
@@ -122,6 +129,16 @@ void BlockDataManagerThread::run()
       }
    };
 
+   //tell the clients the db can't start, this shuts it down too
+   auto reportError = [this, queue=bdm->notificationQueue](
+      const std::string& errStr)
+   {
+      LOGERR << errStr;
+      pimpl->failure = true;
+      queue->push_back(std::make_unique<BDV_Notification_Error>(
+         BDV_NOTIF_BROADCAST, BDM_FATAL_ERROR_CODE, BinaryData{}, errStr));
+   };
+
    //state enum
    enum class Sequence : int
    {
@@ -150,7 +167,12 @@ void BlockDataManagerThread::run()
                }
                bdm->openDatabase();
             } catch (const std::exception& e) {
-               LOGERR << "error during bdm init: " << e.what();
+               if (Config::NetworkSettings::ephemeralPeers()) {
+                  //the client of an automated db isn't there yet. If it never
+                  //comes the server shuts down, which signals this too
+                  bdm->waitOnStartSignal();
+               }
+               reportError(std::format("error during bdm init: {}", e.what()));
                bdmStep = Sequence::BDM_ERROR;
                break;
             }
@@ -220,12 +242,15 @@ void BlockDataManagerThread::run()
                queue->push_back(std::move(notifPtr));
             };
 
-            if (!bdm->doInitialSyncOnLoad(pimpl->mode, loadProgress)) {
-               //db init failed, exit
-               LOGERR << "bdm failed to initialize";
-               bdmStep = Sequence::BDM_ERROR;
-            } else {
+            try {
+               if (!bdm->doInitialSyncOnLoad(pimpl->mode, loadProgress)) {
+                  throw std::runtime_error("scan failed, restart to repair");
+               }
                bdmStep = Sequence::ENABLE_ZC;
+            } catch (const std::exception& e) {
+               reportError(std::format("failed to load the chain from {}: {}",
+                  Config::Pathing::blkFilePath().string(), e.what()));
+               bdmStep = Sequence::BDM_ERROR;
             }
             break;
          }

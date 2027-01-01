@@ -54,4 +54,7 @@ public:
    bool shutdown(void);
    void join(void);
 
+   // true if the db failed to start, check it after shutdown
+   bool failed(void) const;
+
 };
