@@ -842,8 +842,8 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       # Then we throw in the [name,time,size] triplets of some volatile
       # system directories, and the hash of a file in that directory that
       # is expected to have timestamps and system-dependent parameters.
-      # Finally, take a desktop screenshot...
-      # All three of these source are likely to have sufficient entropy alone.
+      # None of this has to be enough alone: it only adds to what the bridge
+      # gets from the system's own generator.
       source1,self.entropyAccum = self.entropyAccum.getvalue(),BytesIO()
 
       if len(source1)==0:
@@ -884,31 +884,13 @@ class ArmoryMainWindow(QtWidgets.QMainWindow):
       except:
          LOGEXCEPT('Error getting extra entropy from filesystem')
 
-      source3 = bytes()
-      try:
-         screen = QtWidgets.QApplication.primaryScreen()
-         pixDesk = screen.grabWindow(0)
-         pixRaw = QtCore.QByteArray()
-         pixBuf = QtCore.QBuffer(pixRaw)
-         pixBuf.open(QtCore.QIODevice.WriteOnly)
-         pixDesk.save(pixBuf, 'PNG')
-         source3 = bytes(pixBuf.buffer())
-      except:
-         LOGEXCEPT('Third source of entropy (desktop screenshot) failed')
-
-      if len(source3)==0:
-         LOGWARN('Failed to get extra entropy from desktop screenshot')
-
       LOGINFO('Adding %d keypress events to the entropy pool', len(source1)//3)
       LOGINFO('Adding %s bytes of filesystem data to the entropy pool',
          bytesToHumanSize(source2.tell()))
-      LOGINFO('Adding %s bytes from desktop screenshot to the entropy pool',
-         bytesToHumanSize(len(str(source3))//2))
 
       allEntropy = BytesIO()
       allEntropy.write(source1)
       allEntropy.write(source2.getvalue())
-      allEntropy.write(source3)
       return HMAC256(b'Armory Entropy', allEntropy.getvalue())
 
    ####################################################
