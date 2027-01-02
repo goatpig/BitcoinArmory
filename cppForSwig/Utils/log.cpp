@@ -56,37 +56,22 @@ void DualStream::truncateFile(const std::filesystem::path& path,
       return;
    }
 
-   // Check the filesize
+   // If it's already smaller than max, we're done
    is.seekg(0, std::ios::end);
-   unsigned long long int fsize = (size_t)is.tellg();
+   auto fsize = (size_t)is.tellg();
+   if (fsize < maxSizeInBytes) {
+      return;
+   }
+
+   // Otherwise, only keep the end of the file
+   std::string lastBytes(maxSizeInBytes, 0);
+   is.seekg(fsize - maxSizeInBytes);
+   is.read(lastBytes.data(), lastBytes.size());
+   lastBytes.resize(is.gcount());
    is.close();
 
-   if(fsize < maxSizeInBytes) {
-      // If it's already smaller than max, we're done
-      return;
-   } else {
-      // Otherwise, seek to <maxSize> before end of log file
-      is.seekg(fsize - maxSizeInBytes);
-
-      // Allocate buffer to hold the rest of the file (about maxSizeInBytes)
-      unsigned long long int bytesToCopy = fsize - is.tellg();
-      char* lastBytes = new char[(unsigned int)bytesToCopy];
-      is.read(lastBytes, bytesToCopy);
-      is.close();
-
-      // Create temporary file and dump the bytes there
-      auto tempfile = path.stem();
-      tempfile += "temp"sv;
-      tempfile += path.extension();
-      std::ofstream os(tempfile, std::ios::out| std::ios::binary);
-      os.write(lastBytes, bytesToCopy);
-      os.close();
-      delete[] lastBytes;
-
-      // Remove the original and rename the temp file to original
-      remove(path);
-      rename(tempfile, path);
-   }
+   std::ofstream os(path, std::ios::out|std::ios::binary);
+   os << lastBytes;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
