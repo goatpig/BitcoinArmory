@@ -18,6 +18,26 @@ Multi-signature transactions are accommodated under-the-hood about 80%, and will
 
 Follow development on projects page: https://github.com/users/goatpig/projects/1/views/1
 
+## Verifying the source of a release
+
+The git tags of 0.95 and later are signed with this key, which is also in [PublicKeys](PublicKeys/goatpig-signing-key.asc):
+
+    745D 707F BA53 968B DF63  AA8D 8C52 1176 4922 589A
+
+Compare the whole fingerprint, here and in a second place such as an older copy of Armory: the name, the email and the last 8 digits can be the same on another key.
+
+    $ gpg --import PublicKeys/goatpig-signing-key.asc
+    $ git tag -v v0.96.5
+    $ git checkout v0.96.5
+
+Before the checkout, the output of `git tag -v` must have all three:
+
+* `tag v0.96.5`, the version you asked for
+* `Good signature`
+* the `Primary key fingerprint` above (gpg leaves it out if you have signed the key yourself)
+
+gpg also warns that the key is not certified: that only means you haven't signed it yourself. This checks the source code, not a package that was built from it.
+
 ## Building Armory From Source
 
 Refer to the build_instructions folder for detailed instructions per OS
