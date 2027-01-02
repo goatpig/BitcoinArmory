@@ -89,6 +89,36 @@ TEST(SettingsUtilsTest, StripQuotes)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+TEST(LogTest, KeepTheEndOfLargeLogs)
+{
+   const std::filesystem::path logPath{"./trimmedLog.txt"};
+   std::string content;
+   for (unsigned i=0; i<1000; i++) {
+      content += std::format("log line #{}\n", i);
+   }
+
+   auto trim = [&](size_t maxSize)->std::string
+   {
+      {
+         std::ofstream os(logPath, std::ios::out | std::ios::binary);
+         os << content;
+      }
+
+      DualStream ds;
+      ds.truncateFile(logPath, maxSize);
+      std::ifstream is(logPath, std::ios::in | std::ios::binary);
+      return { std::istreambuf_iterator<char>(is), {} };
+   };
+
+   //smaller than the max size, nothing to do
+   EXPECT_EQ(trim(content.size() + 1), content);
+
+   EXPECT_EQ(trim(content.size()), content);
+   EXPECT_EQ(trim(500), content.substr(content.size() - 500));
+   std::filesystem::remove(logPath);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // RFC 5869 (HKDF) unit tests for SHA-256.
 class HKDF256Test : public ::testing::Test
 {
