@@ -610,6 +610,9 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
    ####
    def nextFromSetPassphrase(self):
       """Called when setPassphrasePage is complete."""
+      # Enter gets here without the Next button
+      if not self.setPassphrasePage.pageFrame.checkPassphrase():
+         return
       kdfError = self.advancedOptionsTab.getKdfError()
       if kdfError is not None:
          QtWidgets.QMessageBox.critical(self, kdfError[0], kdfError[1],
@@ -619,6 +622,8 @@ class DlgWalletMigration(ArmoryDialog, BridgePrompt):
       self.verifyPassphrasePage.pageFrame.edtPasswd3.clear()
       self.stack.setCurrentWidget(self.verifyPassphrasePage)
       self.resize(self.stack.currentWidget().sizeHint())
+      # or Cancel gets the focus, and the keys that follow
+      self.verifyPassphrasePage.pageFrame.edtPasswd3.setFocus()
 
    ####
    def nextFromVerifyPassphrase(self):

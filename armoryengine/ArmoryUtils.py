@@ -16,9 +16,6 @@ import ast
 from decimal import Decimal, DecimalException, ROUND_DOWN
 import codecs
 from datetime import datetime
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.utils import COMMASPACE, formatdate
 import hashlib
 import inspect
 import locale
@@ -29,7 +26,6 @@ import optparse
 import os
 import platform
 import random
-import smtplib
 from struct import pack, unpack
 import sys
 import threading
@@ -475,7 +471,12 @@ if not CLI_OPTIONS.multisigFile==DEFAULT:
 
 # If this is the first Armory has been run, create directories
 if ARMORY_HOME_DIR and not os.path.exists(ARMORY_HOME_DIR):
-   os.makedirs(ARMORY_HOME_DIR)
+   try:
+      os.makedirs(ARMORY_HOME_DIR)
+   except OSError as err:
+      sys.exit(f'Armory could not create its data folder: {err}')
+if ARMORY_HOME_DIR and not os.access(ARMORY_HOME_DIR, os.W_OK):
+   sys.exit(f'Armory cannot write in its data folder: {ARMORY_HOME_DIR}')
 
 if not os.path.exists(ARMORY_DB_DIR):
    os.makedirs(ARMORY_DB_DIR)
@@ -2690,37 +2691,6 @@ class BlockComponent(object):
 
    def unserialize(self):
       raise NotImplementedError
-
-################################################################################
-# Function that can be used to send an e-mail to multiple recipients.
-def send_email(send_from, server, password, send_to, subject, text):
-   # smtp.sendmail() requires a list of recipients. If we didn't get a list,
-   # create one, and delimit based on a colon.
-   if not type(send_to) == list:
-      send_to = send_to.split(":")
-
-   # Split the server info. Also, use a default port in case the user goofed and
-   # didn't specify a port.
-   server = server.split(":")
-   serverAddr = server[0]
-   serverPort = 587
-   if len(server) > 1:
-      serverPort = int(server[1])
-
-   # Some of this may have to be modded to support non-TLS servers.
-   msg = MIMEMultipart()
-   msg['From'] = send_from
-   msg['To'] = COMMASPACE.join(send_to)
-   msg['Date'] = formatdate(localtime=True)
-   msg['Subject'] = subject
-   msg.attach(MIMEText(text))
-   mailServer = smtplib.SMTP(serverAddr, serverPort)
-   mailServer.ehlo()
-   mailServer.starttls()
-   mailServer.ehlo()
-   mailServer.login(send_from, password)
-   mailServer.sendmail(send_from, send_to, msg.as_string())
-   mailServer.close()
 
 #############################################################################
 def getLastBytesOfFile(filename, nBytes=500*1024):
